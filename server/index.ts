@@ -1,0 +1,231 @@
+import { createServer } from 'node:http'
+import { spawn } from 'node:child_process'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { readFile } from 'node:fs/promises'
+import { extname, resolve, sep } from 'node:path'
+import { getAsset, isSea } from 'node:sea'
+import { fileURLToPath } from 'node:url'
+import { generate, generateImage, generateVideo, login, status } from './providers.ts'
+import type { Config } from './providers.ts'
+import type { Reference } from '../src/types.ts'
+
+const port = Number(process.env.PORT || 4317)
+const host = '127.0.0.1'
+const packaged = isSea()
+const desktop = packaged && process.argv.includes('--desktop')
+const ticket = desktop ? process.env.MUXU_DESKTOP_TICKET : undefined
+delete process.env.MUXU_DESKTOP_TICKET
+if (desktop && !ticket) throw Error('请从桌面工作室启动本地服务。')
+const dist = packaged ? '' : fileURLToPath(new URL('../dist/', import.meta.url))
+const mime: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript',
+  '.mjs': 'text/javascript',
+  '.css': 'text/css',
+  '.png': 'image/png',
+  '.jpeg': 'image/jpeg',
+  '.jpg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.wasm': 'application/wasm',
+  '.bcmap': 'application/octet-stream',
+}
+const dev =
+  !packaged && process.argv.includes('--dev')
+    ? await (
+        await import('vite')
+      ).createServer({
+        server: { middlewareMode: true, hmr: false },
+      })
+    : null
+
+// Secrets stay in the local Node process. No unsafe redirects, remote hosts or shell parameters.
+let config: Config = {}
+const fields = [
+  'geminiKey',
+  'deepseekKey',
+  'codexModel',
+  'geminiModel',
+  'deepseekModel',
+  'imageModel',
+  'videoModel',
+] as const
+
+async function body(req: IncomingMessage) {
+  const parts: Buffer[] = []
+  let size = 0
+  for await (const chunk of req) {
+    if ((size += chunk.length) > 48 * 1024 * 1024) throw Error('请求超过 48 MB，请减少参考文件。')
+    parts.push(chunk)
+  }
+  const data = JSON.parse(Buffer.concat(parts).toString('utf8'))
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('请求格式错误。')
+  return data as Record<string, unknown>
+}
+
+async function api(path: string, data: Record<string, unknown>, signal: AbortSignal) {
+  if (path === '/api/config') {
+    const next = { ...config }
+    if (typeof data.preferGeminiCli === 'boolean') next.preferGeminiCli = data.preferGeminiCli
+    for (const field of fields) {
+      const value = data[field]
+      if (value === undefined) continue
+      if (typeof value !== 'string' || value.length > 512 || /[\r\n]/.test(value))
+        throw Error('设置值不正确。')
+      if (field.endsWith('Model') && value && !/^[a-zA-Z0-9][\w.:-]{0,127}$/.test(value))
+        throw Error('模型 ID 不正确。')
+      next[field] = value.trim() || undefined
+    }
+    config = next
+  }
+  if (path === '/api/status' || path === '/api/config') {
+    const { geminiKey, deepseekKey, preferGeminiCli, ...models } = config
+    return {
+      providers: await status(config),
+      desktop,
+      models,
+      preferGeminiCli,
+      keys: { gemini: !!geminiKey, deepseek: !!deepseekKey },
+    }
+  }
+  const { provider, prompt, ratio, seconds } = data
+  if (path === '/api/login' && (provider === 'codex' || provider === 'gemini')) return login(provider)
+  if (typeof prompt !== 'string' || !prompt.trim()) throw Error('缺少生成内容。')
+  const refs = (data.refs ?? []) as Reference[]
+  if (
+    !Array.isArray(refs) ||
+    refs.length > 10 ||
+    refs.some(
+      (r) =>
+        !r ||
+        typeof r.name !== 'string' ||
+        typeof r.data !== 'string' ||
+        !['image', 'video'].includes(r.type) ||
+        !r.data.startsWith('data:' + r.type + '/'),
+    )
+  )
+    throw Error('参考格式错误。')
+  if (
+    path === '/api/text' &&
+    (provider === 'codex' ||
+      provider === 'gemini' ||
+      provider === 'deepseek' ||
+      provider === 'antigravity' ||
+      provider === 'harness')
+  ) {
+    return generate(provider, prompt, refs, config, signal)
+  }
+  if (typeof ratio !== 'string' || !['21:9', '16:9', '4:3', '1:1', '3:4', '9:16'].includes(ratio))
+    throw Error('画面比例不正确。')
+  if (path === '/api/image') return generateImage(prompt, refs, ratio, config, signal)
+  if (
+    path === '/api/video' &&
+    typeof seconds === 'number' &&
+    Number.isInteger(seconds) &&
+    seconds >= 3 &&
+    seconds <= 15
+  ) {
+    return generateVideo(prompt, refs, ratio, seconds, config, signal)
+  }
+  throw Error('不支持此请求。')
+}
+
+const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+  const authority = req.headers.host
+  if (authority !== host + ':' + port && authority !== 'localhost:' + port) return res.writeHead(403).end()
+  // The native host adds this per-launch header only to its own WebView.
+  if (desktop && req.headers['x-muxu-session'] !== ticket) return res.writeHead(403).end()
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.setHeader('X-Frame-Options', 'DENY')
+  if (desktop) res.setHeader('Cache-Control', 'no-store')
+  const path = req.url!.split('?')[0]
+  if (path.startsWith('/api/')) {
+    if (
+      req.method !== 'POST' ||
+      req.headers.origin !== 'http://' + authority ||
+      req.headers['content-type'] !== 'application/json'
+    )
+      return res.writeHead(403).end()
+    const controller = new AbortController()
+    res.on('close', () => {
+      if (!res.writableEnded) controller.abort()
+    })
+    res.setHeader('Content-Type', 'application/json; charset=utf-8')
+    res.setHeader('Cache-Control', 'no-store')
+    try {
+      const value = await api(path, await body(req), controller.signal)
+      res.end(JSON.stringify({ value }))
+    } catch (err) {
+      const error = err instanceof Error && !(err instanceof SyntaxError) ? err.message : '请求处理失败。'
+      res.writeHead(400).end(JSON.stringify({ error }))
+    }
+    return
+  }
+  if (dev) return dev.middlewares(req, res)
+  const key = path === '/' ? 'index.html' : path.slice(1)
+  const type =
+    key === 'cmaps/LICENSE' || key === 'licenses.txt' ? 'text/plain; charset=utf-8' : mime[extname(key)]
+  if (!type || !path.startsWith('/') || !['GET', 'HEAD'].includes(req.method || ''))
+    return res.writeHead(404).end()
+  try {
+    if (packaged) {
+      // Only serve files embedded at build time, regardless of the current directory.
+      const bytes = Buffer.from(getAsset(key))
+      return res.writeHead(200, { 'Content-Type': type }).end(bytes)
+    }
+    const file = resolve(dist, key)
+    if (!file.startsWith(resolve(dist) + sep)) return res.writeHead(404).end()
+    const bytes = await readFile(file)
+    res.writeHead(200, { 'Content-Type': type }).end(bytes)
+  } catch {
+    res.writeHead(404).end()
+  }
+})
+const origin = 'http://' + host + ':' + port
+const open =
+  !packaged &&
+  process.argv.includes('--open') &&
+  !process.argv.includes('--no-open') &&
+  process.platform === 'win32'
+if (packaged) process.title = '幕序 · 短剧工作室'
+function showStudio() {
+  console.log('幕序 · 短剧工作室  ' + origin)
+  if (open)
+    spawn(
+      resolve(process.env.SystemRoot || 'C:\\Windows', 'System32', 'rundll32.exe'),
+      ['url.dll,FileProtocolHandler', origin],
+      { windowsHide: true, stdio: 'ignore' },
+    ).on('error', () => console.log('请用浏览器打开上方地址。'))
+}
+server.on('error', async (error: NodeJS.ErrnoException) => {
+  if (desktop) {
+    console.log(error.code === 'EADDRINUSE' ? 'PORT_BUSY' : 'START_FAILED')
+    process.exit(1)
+  }
+  if (packaged && process.argv.includes('--supervised')) process.stdin.pause()
+  if ((packaged || open) && error.code === 'EADDRINUSE') {
+    const index = await fetch(origin, { signal: AbortSignal.timeout(2000), redirect: 'error' })
+      .then((r) => r.text())
+      .catch(() => '')
+    if (index.includes('<title>幕序 · 短剧工作室</title>')) return showStudio()
+  }
+  console.error('本地服务无法启动，请检查端口 ' + port + ' 是否已被占用。', error.code)
+  process.exitCode = 1
+  if (open && process.stdin.isTTY) {
+    console.log('按回车键关闭此窗口。')
+    process.stdin.once('data', () => process.stdin.pause())
+  }
+})
+if (desktop || (packaged && process.argv.includes('--supervised'))) {
+  // Closing the parent process also closes its private pipe, even after a crash.
+  process.stdin.once('end', () => {
+    server.close()
+    server.closeAllConnections()
+    setTimeout(() => process.exit(0), 600).unref()
+  })
+  process.stdin.resume()
+}
+server.listen(port, host, () => {
+  if (desktop) console.log('READY')
+  else showStudio()
+})

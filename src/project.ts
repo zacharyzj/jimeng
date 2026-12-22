@@ -1,0 +1,120 @@
+import type { Episode, Project, Provider, Role, Script, Style, Version } from './types.ts'
+
+export const ratios = ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16']
+export const portraits = ['单人物立绘', '特写 + 三视图', '特写 + 无头三视图']
+export const labels: Record<Provider, string> = {
+  codex: 'Codex',
+  antigravity: 'Antigravity',
+  harness: 'DeepSeek Harness',
+  gemini: 'Gemini',
+  deepseek: 'DeepSeek',
+  demo: '离线演示',
+}
+export const roles: Record<Role, string> = { writer: '剧本编剧', analyst: '美术统筹', director: '分镜导演' }
+export const presets: Style[] = [
+  ['都市写实', '自然肤色，现代城市街景，暖色逆光与浅景深，电影胶片质感，真实细腻的表演。'],
+  ['古代宫廷', '朱红宫墙与鎏金纹样，华美织锦，烛光勾勒人物轮廓，端庄对称的构图。'],
+  ['东方奇幻', '青绿山水，云海浮岛，空灵仙境，层叠远山、雾气与飘逸衣纹，水墨质感。'],
+  ['悬疑电影', '雨夜的城市，青蓝冷调与暖橙远光，硬侧光，湿润材质，悬疑电影的克制与张力。'],
+  ['日系动画', '手绘二维动画，清透赛璐璐上色，粉紫色晚霞、细腻高光与富有生活气息的细节。'],
+  ['未来科幻', '写实太空科幻，深蓝与银灰主色，精密工业设计，冷峻硬光，宏大而孤独的环境。'],
+].map(([name, prompt], i) => ({ name, prompt, image: '/styles/' + i + '.jpg' }))
+
+export function emptyEpisode(): Episode {
+  return { title: '', outline: '', body: '', shots: [] }
+}
+export const hasBody = (e: Episode) => !!e.body.trim()
+export const written = (p: Project) => p.episodes.every(hasBody)
+export const planned = (p: Project) => p.episodes.every((e) => !!e.outline.trim())
+export function stage(p: Project) {
+  if (p.episodes.some((e) => e.shots.some((s) => s.video))) return '剪辑'
+  if (p.episodes.some((e) => e.shots.length)) return '分镜'
+  if (p.assets.length) return '制作资产'
+  if (written(p)) return '待分析'
+  return p.episodes.some(hasBody) ? '写正文' : '剧本大纲'
+}
+export function snapshot(p: Script, label: string): Version {
+  return {
+    title: p.title,
+    episodes: p.episodes.map(({ title, outline, body }) => ({ title, outline, body, shots: [] })),
+    time: Date.now(),
+    label,
+  }
+}
+export function record(p: Project, label: string): Project {
+  const prev = p.versions[0]
+  if (
+    prev &&
+    prev.title === p.title &&
+    prev.episodes.length === p.episodes.length &&
+    p.episodes.every(
+      (e, i) =>
+        e.title === prev.episodes[i].title &&
+        e.outline === prev.episodes[i].outline &&
+        e.body === prev.episodes[i].body,
+    )
+  )
+    return p
+  return { ...p, versions: [snapshot(p, label), ...p.versions] }
+}
+export function restore(p: Project, version: Version) {
+  const current = record(p, '恢复前自动保存')
+  return record(
+    {
+      ...current,
+      title: version.title,
+      episodes: version.episodes.map((e, i) => ({
+        ...e,
+        shots: p.episodes[i]?.shots ?? [],
+        shotSource: p.episodes[i]?.shotSource,
+      })),
+      stale: p.assets.length > 0 || undefined,
+    },
+    '恢复 · ' + version.label,
+  )
+}
+export function makeProject(
+  fields: Pick<
+    Project,
+    'title' | 'prompt' | 'audience' | 'agents' | 'style' | 'ratio' | 'references' | 'episodes'
+  >,
+): Project {
+  const project: Project = {
+    ...fields,
+    id: crypto.randomUUID(),
+    updated: Date.now(),
+    memory: '',
+    memoryEnabled: true,
+    versions: [],
+    assets: [],
+    portrait: portraits[1],
+    shotLength: 8,
+    messages: [],
+  }
+  return project.episodes.some((e) => e.body || e.outline || e.title) ? record(project, '导入剧本') : project
+}
+export function scriptText(p: Script) {
+  return (
+    '# ' +
+    p.title +
+    '\n\n' +
+    p.episodes
+      .map((e, i) =>
+        [
+          '## 第 ' + (i + 1) + ' 集 ' + e.title,
+          e.outline && '### 大纲\n\n' + e.outline,
+          e.body && '### 正文\n\n' + e.body,
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+      )
+      .join('\n\n')
+  )
+}
+
+export function download(url: string, name: string) {
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name.replace(/[\\/:*?"<>|]/g, '_')
+  link.click()
+}

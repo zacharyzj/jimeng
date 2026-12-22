@@ -1,0 +1,40 @@
+{
+  "name": "jimeng-studio",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "dev": "node server/index.ts --dev",
+    "start": "node server/index.ts",
+    "format": "prettier --write src server scripts tests *.ts index.html",
+    "check": "tsc --noEmit",
+    "build": "npm run check && vite build",
+    "package:win": "npm run build && node scripts/package-windows.mjs",
+    "test:win": "node scripts/test-desktop.mjs",
+    "test": "node --test tests/*.test.ts server/*.test.ts",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "lucide-react": "^0.577.0",
+    "mammoth": "^1.11.0",
+    "pdfjs-dist": "^5.5.207",
+    "react": "^19.2.4",
+    "react-dom": "^19.2.4",
+    "webm-muxer": "^5.1.4"
+  },
+  "devDependencies": {
+    "@napi-rs/canvas": "^0.1.100",
+    "@playwright/test": "^1.58.2",
+    "@types/node": "^24.10.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "esbuild": "^0.28.2",
+    "prettier": "^3.10.3",
+    "resedit": "^2.0.3",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.1"
+  }
+}

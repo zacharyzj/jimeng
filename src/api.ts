@@ -1,0 +1,32 @@
+import type { Config, status } from '../server/providers.ts'
+import { isTextCLI, type Provider, type TextCLI } from './types.ts'
+
+type Providers = Awaited<ReturnType<typeof status>>
+export type Connections = {
+  desktop?: boolean
+  // Older services may not advertise the two new CLI adapters.
+  providers: Omit<Providers, TextCLI> & Partial<Pick<Providers, TextCLI>>
+  models: Omit<Config, 'geminiKey' | 'deepseekKey' | 'preferGeminiCli'>
+  preferGeminiCli?: boolean
+  keys: { gemini: boolean; deepseek: boolean }
+}
+export function loginPending(id: Provider, connections?: Connections) {
+  return isTextCLI(id) && !!connections?.providers[id]?.unverified
+}
+export function canUse(id: Provider, connections?: Connections) {
+  return id === 'demo' || !!connections?.providers[id]?.ready || loginPending(id, connections)
+}
+export async function api<T = string>(path: string, data: unknown = {}, signal?: AbortSignal): Promise<T> {
+  const response = await fetch('/api/' + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+    signal,
+  })
+  const result = await response.json()
+  if (!response.ok || result.error) throw new Error(result.error || '本地服务响应异常。')
+  return result.value
+}
+export function message(e: unknown) {
+  return e instanceof Error ? e.message : '操作失败，请重试。'
+}

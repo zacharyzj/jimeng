@@ -1,0 +1,104 @@
+.access-form fieldset {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  gap: 12px;
+}
+.access-form small {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.access-form .btn {
+  flex-shrink: 0;
+  font-size: 12px;
+  min-height: 30px;
+  padding: 6px 10px;
+}
+.access-sources {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+  align-items: start;
+  gap: 16px;
+}
+.access-sources .stack {
+  min-width: 0;
+  gap: 10px;
+}
+.access-provider {
+  border: 1px solid var(--line);
+  background: var(--bg);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: grid;
+  gap: 9px;
+}
+.access-provider .access-name {
+  flex-wrap: wrap;
+  gap: 6px 9px;
+  color: var(--muted);
+}
+.access-name strong {
+  color: var(--text);
+  font-size: 14px;
+}
+.access-provider code {
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+.access-ready,
+.access-form [role='status'] {
+  color: var(--accent);
+}
+.access-name .access-pending {
+  color: #ffcf7a;
+}
+.access-form [role='alert'] {
+  color: #ff9a91;
+}
+.access-form [role] {
+  font-size: 13px;
+  line-height: 1.6;
+}
+.access-provider .access-key {
+  flex: 1;
+  position: relative;
+  min-width: 0;
+}
+.access-key svg {
+  position: absolute;
+  top: 50%;
+  left: 11px;
+  transform: translateY(-50%);
+  color: var(--muted);
+  pointer-events: none;
+}
+.access-key input {
+  width: 100%;
+  min-width: 0;
+  padding-left: 34px;
+  font-size: 13px;
+}
+.access-form summary {
+  flex-wrap: wrap;
+  cursor: pointer;
+  font-size: 13px;
+  list-style: none;
+}
+.access-form details[open] summary svg {
+  transform: rotate(180deg);
+}
+.access-models {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+.access-models input {
+  width: 100%;
+  min-width: 0;
+}
+.access-actions {
+  justify-content: flex-end;
+}

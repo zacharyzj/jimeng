@@ -1,0 +1,395 @@
+import { createRoot } from 'react-dom/client'
+import { useEffect, useRef, useState } from 'react'
+import {
+  Blocks,
+  ChevronRight,
+  Clapperboard,
+  FileText,
+  House,
+  LoaderCircle,
+  PanelLeft,
+  Plus,
+  Search,
+  Unplug,
+  X,
+} from 'lucide-react'
+import './base.css'
+import './studio.css'
+import './canvas.css'
+import { Studio, ProjectList } from './Studio.tsx'
+import { Settings } from './Settings.tsx'
+import { Canvas } from './Canvas.tsx'
+import { Library } from './Library.tsx'
+import { api, message } from './api.ts'
+import type { Connections } from './api.ts'
+import { Conflict, loadLocal, removeProject, removeStyle, saveProject, saveStyle } from './store.ts'
+import type { Project, Style } from './types.ts'
+import { Modal } from './ui.tsx'
+
+const menu = [
+  ['projects', '创作', House],
+  ['library', '资产与主题', Blocks],
+  ['studio', '短剧工作室', Clapperboard],
+] as const
+function App() {
+  const [projects, setProjects] = useState<Project[]>([])
+  const [styles, setStyles] = useState<Style[]>([])
+  const [chosen, setChosen] = useState<Style>()
+  const [page, setPage] = useState('studio')
+  const [opened, setOpened] = useState<string[]>([])
+  const [initial, setInitial] = useState('')
+  const [active, setActive] = useState<string[]>([])
+  const [saves, setSaves] = useState<Record<string, string>>({})
+  const [connections, setConnections] = useState<Connections>()
+  const [settings, setSettings] = useState(false)
+  const [deleting, setDeleting] = useState<Project>()
+  const [ready, setReady] = useState(false)
+  const [collapsed, collapse] = useState(false)
+  const [query, setQuery] = useState('')
+  const [hint, setHint] = useState('')
+  const timer = useRef<number>(0)
+  const saving = useRef(new Map<string, Project>())
+  const inCanvas = opened.includes(page)
+  const section = menu.find(([id]) => id === page)
+  const SectionIcon = section?.[2] || House
+  const sorted = [...projects].sort((a, b) => b.updated - a.updated)
+  function notify(text: string) {
+    setHint(text)
+    clearTimeout(timer.current)
+    timer.current = window.setTimeout(() => setHint(''), 4800)
+  }
+  function refresh(next?: Connections) {
+    if (next) {
+      setConnections(next)
+      return
+    }
+    void api<Connections>('status')
+      .then(setConnections)
+      .catch(() => notify('未能连接本地模型服务，请重新启动工作室。'))
+  }
+  useEffect(() => {
+    refresh()
+    loadLocal()
+      .then(([ps, ss]) => {
+        setProjects(ps)
+        setStyles(ss)
+        const last = sessionStorage.getItem('lastProject')
+        if (last && ps.some((p) => p.id === last)) {
+          setOpened([last])
+          setPage(last)
+        }
+      })
+      .catch(() => notify('本地数据库不可用，请检查存储权限和可用空间。'))
+      .finally(() => setReady(true))
+  }, [])
+  useEffect(() => {
+    if (!ready) return
+    if (inCanvas) sessionStorage.setItem('lastProject', page)
+    else sessionStorage.removeItem('lastProject')
+  }, [page, inCanvas, ready])
+  useEffect(() => {
+    // A native window close does not dispatch the browser's beforeunload event.
+    document.documentElement.dataset.busy = String(
+      active.length > 0 || saving.current.size > 0 || Object.values(saves).includes('未保存'),
+    )
+    const warn = (e: BeforeUnloadEvent) => {
+      if (active.length || saving.current.size || Object.values(saves).includes('未保存')) {
+        e.preventDefault()
+        e.returnValue = true
+      }
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [active, saves])
+
+  // Coalesce editor input during an in-flight IndexedDB transaction.
+  async function persist(p: Project) {
+    const queue = saving.current
+    const exists = queue.has(p.id)
+    queue.set(p.id, p)
+    if (exists) return
+    setSaves((last) => ({ ...last, [p.id]: '保存中…' }))
+    try {
+      while (queue.has(p.id)) {
+        const current = queue.get(p.id)!
+        await saveProject(current)
+        if (queue.get(p.id) === current) queue.delete(p.id)
+      }
+      setSaves((last) => ({ ...last, [p.id]: '已保存' }))
+    } catch (error) {
+      queue.delete(p.id)
+      setSaves((last) => ({ ...last, [p.id]: '未保存' }))
+      notify(error instanceof Conflict ? error.message : '本地保存失败，请导出重要内容并检查可用空间。')
+    }
+  }
+  function commit(p: Project) {
+    const current = { ...p, updated: Date.now() }
+    setProjects((ps) => [current, ...ps.filter((item) => item.id !== p.id)])
+    void persist(current)
+  }
+  function open(id: string) {
+    setOpened((ids) => (ids.includes(id) ? ids : [...ids, id]))
+    setPage(id)
+  }
+  function close(id: string) {
+    if (active.includes(id)) return notify('请先停止此项目中正在运行的任务。')
+    if (saves[id] === '未保存') return notify('请先将未保存的内容另存为副本。')
+    setOpened((ids) => ids.filter((item) => item !== id))
+    if (page === id) setPage('studio')
+  }
+  function create(p: Project, generate: boolean) {
+    commit(p)
+    if (generate) setInitial(p.id)
+    open(p.id)
+  }
+  async function duplicate(p: Project) {
+    const copy = { ...p, id: crypto.randomUUID(), title: p.title + '（副本）', updated: Date.now() }
+    try {
+      await saveProject(copy)
+      setProjects((ps) => [copy, ...ps.filter((item) => item.id !== p.id)])
+      setOpened((ids) => ids.map((id) => (id === p.id ? copy.id : id)))
+      setSaves((last) => ({ ...last, [p.id]: '已另存' }))
+      setPage(copy.id)
+      notify('已另存副本。刷新页面可查看另一窗口的原项目。')
+    } catch {
+      notify('无法另存副本，请检查可用空间并导出重要内容。')
+    }
+  }
+  async function remove(p: Project) {
+    if (active.includes(p.id) || saving.current.has(p.id) || saves[p.id] === '未保存') {
+      setDeleting(undefined)
+      return notify('请先完成任务并保存项目。')
+    }
+    try {
+      await removeProject(p.id)
+      close(p.id)
+      setProjects((ps) => ps.filter((item) => item.id !== p.id))
+      setDeleting(undefined)
+    } catch (e) {
+      setDeleting(undefined)
+      notify(message(e))
+    }
+  }
+  function configure() {
+    setSettings(true)
+  }
+  const common = { projects: sorted, open, styles, notify, connections, configure }
+  const compact = collapsed || inCanvas
+  return (
+    <div className={'shell ' + (compact ? 'compact ' : '') + (inCanvas ? 'working' : '')}>
+      <aside className="sidebar">
+        <div className="brand">
+          <button onClick={() => setPage('studio')} title="幕序">
+            <img src="/mark.svg" alt="" />
+            <b>幕序</b>
+          </button>
+          <button className="icon-btn" aria-label="折叠侧栏" onClick={() => collapse(true)}>
+            <PanelLeft />
+          </button>
+        </div>
+        <div className="side-body">
+          {compact && (
+            <button
+              className="side-item"
+              aria-label="展开侧栏"
+              onClick={() => {
+                collapse(false)
+                if (inCanvas) setPage('studio')
+              }}
+            >
+              <PanelLeft />
+            </button>
+          )}
+          {menu.map(([id, label, Icon]) => (
+            <button
+              key={id}
+              title={label}
+              aria-label={label}
+              onClick={() => setPage(id)}
+              className={'side-item ' + (page === id ? 'active' : '')}
+            >
+              <Icon />
+              <span>{label}</span>
+            </button>
+          ))}
+          <div className="recents">
+            <h4>最近打开</h4>
+            {sorted.slice(0, 7).map((p) => (
+              <button key={p.id} onClick={() => open(p.id)}>
+                <FileText size={15} />
+                <span>{p.title}</span>
+              </button>
+            ))}
+            {!projects.length && <small>暂无项目</small>}
+          </div>
+          <div className="spacer" />
+          <button className="side-item connect" title="模型接入" aria-label="模型接入" onClick={configure}>
+            <Unplug />
+            <span>模型接入</span>
+            <ChevronRight size={14} />
+          </button>
+        </div>
+      </aside>
+      <div className="shell-main">
+        <header className="tabbar">
+          {inCanvas && (
+            <button className="icon-btn" title="返回工作室" onClick={() => setPage('studio')}>
+              <House />
+            </button>
+          )}
+          <div className="tab-scroll">
+            {section && (
+              <button className="top-tab current">
+                <SectionIcon size={16} />
+                <span>{section[1]}</span>
+              </button>
+            )}
+            {opened.map((id) => {
+              const project = projects.find((p) => p.id === id)
+              if (!project) return null
+              return (
+                <div key={id} className={'top-tab ' + (page === id ? 'current' : '')}>
+                  <button className="row" onClick={() => setPage(id)}>
+                    {active.includes(id) ? (
+                      <LoaderCircle className="spin" size={15} />
+                    ) : (
+                      <FileText size={15} />
+                    )}
+                    <span>{project.title}</span>
+                  </button>
+                  <button
+                    aria-label={'关闭 ' + project.title}
+                    className="close-tab"
+                    onClick={() => close(id)}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+          <button className="icon-btn" aria-label="新建短剧" onClick={() => setPage('studio')}>
+            <Plus />
+          </button>
+          <div className="spacer" />
+          <button className="model-status" onClick={configure} title="查看模型接入情况">
+            <span className={connections ? 'dot' : 'dot wait'} />
+            {connections ? '本地工作区' : '连接中'}
+          </button>
+        </header>
+        <div className="pages">
+          {!ready ? (
+            <LoaderCircle className="spin" />
+          ) : (
+            <>
+              <div className="page" hidden={page !== 'studio'}>
+                <Studio
+                  {...common}
+                  chosen={chosen}
+                  create={create}
+                  remove={setDeleting}
+                  library={() => setPage('projects')}
+                  addStyle={(s) => {
+                    setStyles((ss) => [s, ...ss])
+                    void saveStyle(s).catch(() => notify('风格保存失败。'))
+                  }}
+                />
+              </div>
+              {page === 'projects' && (
+                <main className="all-projects page">
+                  <div className="row spread wrap">
+                    <h1>创作</h1>
+                    <div className="row">
+                      <label className="search">
+                        <Search size={16} />
+                        <input
+                          aria-label="搜索项目"
+                          placeholder="搜索项目"
+                          value={query}
+                          onChange={(e) => setQuery(e.target.value)}
+                        />
+                      </label>
+                      <button className="primary" onClick={() => setPage('studio')}>
+                        <Plus size={16} />
+                        新建短剧
+                      </button>
+                    </div>
+                  </div>
+                  <h2>我的项目</h2>
+                  <ProjectList
+                    projects={sorted.filter((p) =>
+                      p.title.toLowerCase().includes(query.trim().toLowerCase()),
+                    )}
+                    open={open}
+                    remove={setDeleting}
+                  />
+                  {!sorted.length && (
+                    <div className="project-empty">
+                      <Clapperboard />
+                      在短剧工作室里创作或导入第一份剧本。
+                    </div>
+                  )}
+                </main>
+              )}
+              {page === 'library' && (
+                <Library
+                  {...common}
+                  choose={(s) => {
+                    setChosen({ ...s })
+                    setPage('studio')
+                  }}
+                  removeStyle={(name) => {
+                    void removeStyle(name)
+                      .then(() => setStyles((ss) => ss.filter((s) => s.name !== name)))
+                      .catch(() => notify('删除风格失败。'))
+                  }}
+                />
+              )}
+              {opened.map((id) => {
+                const p = projects.find((x) => x.id === id)
+                return (
+                  p && (
+                    <div key={id} className="page" hidden={id !== page}>
+                      <Canvas
+                        p={p}
+                        visible={page === id}
+                        commit={commit}
+                        duplicate={() => void duplicate(p)}
+                        initial={initial === id}
+                        started={() => setInitial('')}
+                        saved={saves[id] || '已保存'}
+                        {...{ connections, configure, notify }}
+                        onBusy={(busy) =>
+                          setActive((ids) => (busy ? [...ids, id] : ids.filter((x) => x !== id)))
+                        }
+                      />
+                    </div>
+                  )
+                )
+              })}
+            </>
+          )}
+        </div>
+      </div>
+      {settings && <Settings {...{ connections, refresh }} close={() => setSettings(false)} />}
+      {deleting && (
+        <Modal title="删除项目" close={() => setDeleting(undefined)}>
+          <div className="stack">
+            <p>将从本机移除《{deleting.title}》的剧本、历史和全部素材。删除后无法恢复。</p>
+            <button className="btn warn" onClick={() => void remove(deleting)}>
+              确认删除
+            </button>
+          </div>
+        </Modal>
+      )}
+      {hint && (
+        <button className="toast" role="status" onClick={() => setHint('')}>
+          {hint}
+          <X size={15} />
+        </button>
+      )}
+    </div>
+  )
+}
+
+createRoot(document.getElementById('root')!).render(<App />)

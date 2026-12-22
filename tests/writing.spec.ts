@@ -1,0 +1,91 @@
+import { test, expect } from '@playwright/test'
+
+test('创作、逐集确认、编辑和恢复、记忆与刷新、切换项目', async ({ page }, info) => {
+  const external: string[] = []
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await page.route(/\/api\/(text|image|video)$/, (r) => {
+    external.push(r.request().url())
+    return r.abort()
+  })
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click({ timeout: 6000 })
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: '短剧工作室' })).toBeVisible()
+  await page.screenshot({ path: info.outputPath('studio.png') })
+  await click('悬疑电影')
+  await click('试试示例')
+  await page.getByLabel('本次编剧').selectOption('demo')
+  await click('使用离线示例')
+  await click('生成大纲')
+  await expect(page.getByLabel('第 1 集标题')).toHaveValue('十年后的邮戳')
+  await expect(page.getByRole('button', { name: '生成第 1 集正文' })).toBeVisible()
+  await page.screenshot({ path: info.outputPath('outline.png') })
+  const first = page.getByLabel('输入分集大纲', { exact: false }).first()
+  const old = await first.inputValue()
+  await first.fill('码头上，林晚打开那封神秘的来信。')
+  await first.blur()
+  await click('剧本修改历史')
+  await page.getByRole('button', { name: /生成剧本大纲/ }).click()
+  await click('恢复此版本')
+  await expect(first).toHaveValue(old)
+  await click('项目记忆')
+  await page.getByLabel('记忆内容').fill('邮局里有一盏煤油灯')
+  await click('保存记忆')
+  await click('生成第 1 集正文')
+  await expect(page.getByRole('button', { name: '继续写第 2 集正文' })).toBeVisible()
+  await expect(page.getByLabel('在这里写下场景', { exact: false })).toHaveValue(/林晚/)
+  await expect(page.getByText('已保存', { exact: true })).toBeVisible()
+  await page.reload()
+  await click('项目记忆')
+  await expect(page.getByLabel('记忆内容')).toHaveValue('邮局里有一盏煤油灯')
+  await click('保存记忆')
+  await click('一次写完剩余正文')
+  await click('确认生成')
+  await expect(page.getByRole('button', { name: '分析剧本' })).toBeVisible()
+  await page.screenshot({ path: info.outputPath('script.png') })
+  await click('返回工作室')
+  await expect(page.getByRole('button', { name: /潮汐来信 待分析/ })).toBeVisible()
+  await click('上传剧本')
+  await click('粘贴文本')
+  await page.getByLabel('剧本原文').fill('第一集 船长\n林晚：找谁？')
+  await click('进入画布')
+  await expect(page.getByLabel('第 1 集标题')).toHaveValue('船长')
+  await page.locator('.top-tab').getByRole('button', { name: '潮汐来信', exact: true }).click()
+  await expect(page.getByRole('button', { name: '分析剧本' })).toBeVisible()
+  expect(external).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('窄屏工作室、比例切换、参考文件与风格应用', async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/')
+  await page.getByRole('button', { name: '资产与主题', exact: true }).click()
+  await page.getByRole('button', { name: /东方奇幻/ }).click()
+  await page.getByRole('button', { name: '使用风格' }).click()
+  await expect(page.locator('.controls .chip').filter({ hasText: '东方奇幻' })).toBeVisible()
+  await page.getByTitle('画面比例').click()
+  await page.getByRole('button', { name: '16:9' }).click()
+  await page.locator('.composer input[type=file]').setInputFiles({
+    name: '示例.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('不会被上传到网络的文字'),
+  })
+  await expect(page.getByTitle('移除 示例.txt')).toBeVisible()
+  await page.screenshot({ path: info.outputPath('mobile.png') })
+  expect(await page.locator('.page:visible').evaluate((e) => e.scrollWidth - e.clientWidth)).toBe(0)
+  await page.getByRole('button', { name: '生成大纲' }).click()
+  await expect(page.getByRole('button', { name: '生成第 1 集正文' })).toBeVisible()
+  await page.screenshot({ path: info.outputPath('mobile-canvas.png') })
+})
+
+for (const ext of ['docx', 'pdf']) {
+  test('读取中文剧本 ' + ext, async ({ page }) => {
+    const file = 'tests/fixtures/script.' + ext
+    await page.goto('/')
+    await page.getByRole('button', { name: '上传剧本' }).click()
+    await page.locator('.composer input[type=file]').setInputFiles(file)
+    await expect(page.getByLabel('剧本原文')).toHaveValue(/集/)
+    await page.getByRole('button', { name: '进入画布' }).click()
+    await expect(page.getByLabel('切换章节').locator('option')).toHaveCount(3)
+  })
+}
