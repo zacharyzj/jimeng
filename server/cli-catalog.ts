@@ -2,7 +2,7 @@ import { lstat, readFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { run, type Command } from './cli-process.ts'
-import { antigravityEfforts as agyLevels, antigravityStatus } from './antigravity.ts'
+import { antigravityEfforts as agyLevels, antigravityProbeMs, antigravityStatus } from './antigravity.ts'
 import type { ModelOption } from '../src/types.ts'
 
 const codexLevels = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
@@ -71,7 +71,7 @@ async function discover(name: Name, command: Command): Promise<ModelOption[]> {
     const started = Date.now()
     if (!codex && !(await antigravityStatus(command)).ready) return []
     const args = codex ? ['debug', 'models'] : ['models']
-    const budget = codex ? 3500 : Math.max(100, 7000 - (Date.now() - started))
+    const budget = codex ? 10_000 : antigravityProbeMs('models', Date.now() - started)
     const result = await run(command, args, '', tmpdir(), AbortSignal.timeout(budget))
     const options = codex ? codexModels(result) : agyModels(result)
     if (options.length) return options

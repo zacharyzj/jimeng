@@ -1,6 +1,6 @@
 {
   "name": "jimeng-studio",
-  "version": "0.5.0",
+  "version": "0.5.5",
   "private": true,
   "type": "module",
   "engines": {
@@ -32,6 +32,7 @@
     "pdfjs-dist": "^5.5.207",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
+    "undici": "7.30.5",
     "webm-muxer": "^5.1.4"
   },
   "devDependencies": {

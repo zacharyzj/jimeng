@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { copyFile, mkdtemp, readFile, readdir, rm, rmdir } from 'node:fs/promises'
+import { copyFile, mkdtemp, readFile, readdir, realpath, rm } from 'node:fs/promises'
 import { request } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
 assert.equal(process.platform, 'win32', '请在 Windows 上验证打包产物。')
@@ -25,7 +25,7 @@ const json = { origin, 'content-type': 'application/json' }
 
 // Use raw HTTP paths and Host headers, without URL normalization or redirects.
 async function send(path, method = 'GET', headers = {}) {
-  const req = request({ host, port, method, path, headers, signal: AbortSignal.timeout(5000) })
+  const req = request({ host, port, method, path, headers, signal: AbortSignal.timeout(30_000) })
   const response = once(req, 'response')
   req.end(method === 'POST' ? '{}' : undefined)
   const [res] = await response
@@ -59,7 +59,8 @@ async function checkFiles() {
 async function checkApi() {
   const result = await send('/api/status', 'POST', json)
   assert.equal(result.code, 200)
-  const { providers, keys } = JSON.parse(result.body).value
+  const { providers, keys, textTimeoutMinutes } = JSON.parse(result.body).value
+  assert.equal(textTimeoutMinutes, 60, '桌面默认文本任务等待上限应为 60 分钟')
   assert.deepEqual(keys, { deepseek: false, gemini: false })
   for (const id of ['codex', 'gemini', 'deepseek', 'antigravity', 'harness'])
     assert.equal(providers[id].ready, false, id)
@@ -78,7 +79,9 @@ async function checkApi() {
 }
 
 // The child gets a standalone copy and no credentials, CLI path, or Node configuration.
-const cwd = await mkdtemp(join(tmpdir(), '幕序 独立验收-'))
+const temp = await realpath(tmpdir())
+const prefix = '幕序 独立验收-'
+const cwd = await mkdtemp(join(temp, prefix))
 const exe = join(cwd, '测试 工作室.exe')
 const children = []
 async function launch() {
@@ -104,7 +107,7 @@ async function launch() {
 try {
   await copyFile(source, exe)
   const { child } = await launch()
-  const deadline = Date.now() + 20_000
+  const deadline = Date.now() + 60_000
   while (true) {
     assert.equal(child.exitCode, null, '主进程启动后意外退出')
     try {
@@ -133,6 +136,10 @@ try {
     if (child.exitCode === null && child.signalCode === null) child.kill()
   }
   await Promise.all(children.map(({ closed }) => closed))
-  await rm(exe, { force: true })
-  await rmdir(cwd)
+  // The desktop EXE also extracts a versioned runtime in the temporary profile.
+  const directory = await realpath(cwd)
+  assert.equal(directory, cwd)
+  assert.equal(dirname(directory), temp)
+  assert.ok(basename(directory).startsWith(prefix))
+  await rm(directory, { recursive: true, force: true, maxRetries: 12 })
 }

@@ -399,7 +399,19 @@ export async function exportCut(
         url = URL.createObjectURL(shot.synced || shot.video)
         original.gain.value = voices[i] ? 0 : 1
         video.src = url
-        await video.play()
+        // Pausing also rejects a pending play() if the user cancels while
+        // the decoder is still starting up.
+        const stop = () => video.pause()
+        signal.addEventListener('abort', stop, { once: true })
+        try {
+          await video.play()
+        } catch (error) {
+          signal.throwIfAborted()
+          throw error
+        } finally {
+          signal.removeEventListener('abort', stop)
+        }
+        signal.throwIfAborted()
         if (!i && music) backing.start()
         const voice = audio.createBufferSource()
         if (voices[i]) {
@@ -415,8 +427,9 @@ export async function exportCut(
             lastTime = video.currentTime
             lastUpdate = performance.now()
           }
-          if (video.error || performance.now() - lastUpdate > 10_000)
-            throw new Error(`镜头 ${i + 1} 无法播放`)
+          if (video.error) throw new Error(`镜头 ${i + 1} 无法播放`)
+          if (performance.now() - lastUpdate > 60_000)
+            throw new Error(`镜头 ${i + 1} 播放停滞超过 60 秒，请检查原视频后重新导出。`)
           const scale = Math.min(w / video.videoWidth, h / video.videoHeight)
           const vw = video.videoWidth * scale,
             vh = video.videoHeight * scale

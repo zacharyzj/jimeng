@@ -7,7 +7,8 @@ import type { Brief } from './inspiration.ts'
 import { labels } from './project.ts'
 import { providerIds, type AgentOptions, type Provider, type Style } from './types.ts'
 import { optionSummary, invalidOptions } from './agentSettings.ts'
-import { AgentSelect, Modal } from './ui.tsx'
+import { AgentSelect, Modal, RenderTime } from './ui.tsx'
+import { defaultTextTimeout } from './timeouts.ts'
 
 type Props = {
   brief: Brief & { style: Style }
@@ -31,7 +32,8 @@ export function InspirationDialog({
   apply,
 }: Props) {
   const [choice, setChoice] = useState<Provider>()
-  const [busy, setBusy] = useState(false)
+  const [since, setSince] = useState(0)
+  const busy = !!since
   const [error, setError] = useState('')
   const [preview, setPreview] = useState('')
   const request = useRef<AbortController | null>(null)
@@ -56,7 +58,7 @@ export function InspirationDialog({
     if (request.current || !ready) return
     const controller = new AbortController()
     request.current = controller
-    setBusy(true)
+    setSince(Date.now())
     setError('')
     try {
       const value = offline
@@ -75,7 +77,7 @@ export function InspirationDialog({
       if (!controller.signal.aborted) setError(message(err))
     } finally {
       request.current = null
-      if (!controller.signal.aborted) setBusy(false)
+      if (!controller.signal.aborted) setSince(0)
     }
   }
 
@@ -115,6 +117,13 @@ export function InspirationDialog({
               )}
             </label>
             {summary && <small>{summary}</small>}
+            {busy && !offline && (
+              <RenderTime
+                since={since}
+                service={labels[provider]}
+                minutes={connections?.textTimeoutMinutes ?? defaultTextTimeout}
+              />
+            )}
             <small>
               {loginPending(provider, connections) && '登录待验证，生成时将由本机 CLI 确认。'}
               {offline

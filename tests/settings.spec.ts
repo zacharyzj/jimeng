@@ -86,7 +86,7 @@ test('模型接入 · 手动登录、刷新、修改模型和清除密钥', asyn
   expect(unexpected).toEqual([])
 })
 
-test('重启时只恢复自定义模型和 CLI 偏好，密钥不落盘也不会自动提交', async ({ page }) => {
+test('重启时恢复自定义模型和 CLI 偏好，密钥不落盘也不会自动提交', async ({ page }) => {
   const requests: Record<string, unknown>[] = []
   const initial = {
     providers: {
@@ -132,4 +132,98 @@ test('重启时只恢复自定义模型和 CLI 偏好，密钥不落盘也不会
     { geminiKey: 'fake-temporary-key', geminiModel: 'my-test-model', preferGeminiCli: true },
     { geminiModel: 'my-test-model', preferGeminiCli: true },
   ])
+})
+
+test('升级后原先较短的等待上限恢复为 60 分钟，保留模型和 CLI 偏好', async ({ page }) => {
+  const requests: Record<string, unknown>[] = []
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'muxu.service-models.v1',
+      JSON.stringify({
+        textTimeoutMinutes: 30,
+        preferGeminiCli: true,
+        geminiModel: 'my-old-model',
+      }),
+    )
+  })
+  await page.route('**/api/config', (route) => {
+    const input = route.request().postDataJSON()
+    requests.push(input)
+    return route.fulfill({
+      json: {
+        value: {
+          providers: {
+            codex: { ready: false },
+            deepseek: { ready: false },
+            gemini: { ready: true, cli: true },
+          },
+          models: { geminiModel: input.geminiModel },
+          preferGeminiCli: input.preferGeminiCli,
+          textTimeoutMinutes: input.textTimeoutMinutes ?? 60,
+          keys: {},
+        },
+      },
+    })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: '本地工作区' }).click()
+  await expect(page.getByLabel('文本始终使用 Gemini CLI 登录')).toBeChecked()
+  await expect(page.getByLabel('文本任务等待上限')).toHaveValue('60')
+  expect(requests).toEqual([{ preferGeminiCli: true, geminiModel: 'my-old-model' }])
+})
+
+test('文本任务等待上限按分钟保存并在重启后恢复，默认值不额外提交', async ({ page }) => {
+  const requests: Record<string, unknown>[] = []
+  let minutes = 60
+  await page.route('**/api/**', (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/api/config') {
+      const data = route.request().postDataJSON()
+      requests.push(data)
+      if ('textTimeoutMinutes' in data) minutes = data.textTimeoutMinutes
+    } else if (path !== '/api/status') return route.abort()
+    return route.fulfill({
+      json: {
+        value: {
+          providers: { codex: { ready: false }, deepseek: { ready: false }, gemini: { ready: false } },
+          models: {},
+          keys: {},
+          textTimeoutMinutes: minutes,
+        },
+      },
+    })
+  })
+  const open = page.getByRole('button', { name: '本地工作区' })
+  const select = page.getByLabel('文本任务等待上限', { exact: true })
+  async function save() {
+    await page.getByRole('button', { name: '保存设置' }).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+  }
+  await page.goto('/')
+  await open.click()
+  await expect(select).toHaveValue('60')
+  await expect(select.locator('option')).toHaveText([
+    '10 分钟',
+    '20 分钟',
+    '30 分钟',
+    '45 分钟',
+    '60 分钟（默认）',
+  ])
+  await expect(page.getByRole('dialog')).toContainText('每集独立计时')
+  await save()
+  expect(requests).toEqual([{}])
+  await open.click()
+  await select.selectOption('45')
+  await save()
+  minutes = 60
+  await page.reload()
+  await open.click()
+  await expect(select).toHaveValue('45')
+  expect(requests).toEqual([{}, { textTimeoutMinutes: 45 }, { textTimeoutMinutes: 45 }])
+  await select.selectOption('60')
+  await save()
+  await page.reload()
+  await open.click()
+  await expect(select).toHaveValue('60')
+  expect(requests.slice(3)).toEqual([{ textTimeoutMinutes: 60 }])
 })

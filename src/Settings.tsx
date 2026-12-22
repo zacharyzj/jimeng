@@ -5,6 +5,7 @@ import { Modal } from './ui.tsx'
 import { labels } from './project.ts'
 import { comfyImageModels, wanModel } from './media.ts'
 import { saveModelDefaults } from './agentSettings.ts'
+import { defaultTextTimeout, textTimeoutChoices } from './timeouts.ts'
 import { isTextCLI, providerIds } from './types.ts'
 import './settings.css'
 
@@ -28,6 +29,8 @@ const modelFields: [keyof Connections['models'], string][] = [
 export function Settings({ connections, refresh, close }: Props) {
   const [models, setModels] = useState<Connections['models']>({})
   const [preferCli, setPreferCli] = useState<boolean>()
+  const [timeoutMinutes, setTimeoutMinutes] = useState<number>()
+  const activeTimeout = connections?.textTimeoutMinutes ?? defaultTextTimeout
   // Blank means unchanged. Only an explicit removal (null) sends an empty value.
   const [keys, setKeys] = useState<Record<'gemini' | 'deepseek', string | null>>({ gemini: '', deepseek: '' })
   const [busy, setBusy] = useState<'save' | 'refresh' | 'codex' | 'gemini' | 'comfyui' | ''>('')
@@ -43,8 +46,10 @@ export function Settings({ connections, refresh, close }: Props) {
     setBusy(action)
     try {
       if (action === 'save') {
-        const changes: Record<string, string | boolean> = { ...models }
+        const changes: Record<string, string | boolean | number> = { ...models }
         if (preferCli !== undefined) changes.preferGeminiCli = preferCli
+        if (timeoutMinutes !== undefined && timeoutMinutes !== activeTimeout)
+          changes.textTimeoutMinutes = timeoutMinutes
         for (const [provider, value] of Object.entries(keys)) {
           if (value === null || value.trim()) changes[provider + 'Key'] = value?.trim() ?? ''
         }
@@ -214,6 +219,23 @@ export function Settings({ connections, refresh, close }: Props) {
               {providerIds.filter(supportsApiKey).map(providerRow)}
             </div>
           </div>
+          <section className="access-provider">
+            <label className="row spread wrap">
+              <strong>文本任务等待上限</strong>
+              <select
+                aria-label="文本任务等待上限"
+                value={timeoutMinutes ?? activeTimeout}
+                onChange={(e) => setTimeoutMinutes(Number(e.target.value))}
+              >
+                {textTimeoutChoices.map((minutes) => (
+                  <option key={minutes} value={minutes}>
+                    {minutes} 分钟{minutes === defaultTextTimeout && '（默认）'}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <small>仅对单次文本请求生效。逐集审阅时，每集独立计时。</small>
+          </section>
           <section className="local-media-service" aria-label="本机 ComfyUI">
             <strong>ComfyUI 本机</strong>
             <div className="local-models">
@@ -295,7 +317,7 @@ export function Settings({ connections, refresh, close }: Props) {
             </div>
           </details>
           <small>
-            模型 ID 和 Gemini CLI
+            模型 ID、文本等待上限和 Gemini CLI
             偏好保存在本机。手动输入的密钥在退出服务后清除。云端生成会向所选服务发送创作资料，可能产生费用。ComfyUI
             在本机生成图片和视频。
             {connections?.desktop && (

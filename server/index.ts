@@ -14,6 +14,7 @@ import { renderLocal, soundRequest, soundStatus } from './local-render.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Config } from './providers.ts'
 import type { Reference } from '../src/types.ts'
+import { defaultTextTimeout, isTimeout, textTimeoutChoices } from '../src/timeouts.ts'
 
 const port = Number(process.env.PORT || 4317)
 const host = '127.0.0.1'
@@ -79,13 +80,14 @@ async function api(path: string, data: Record<string, unknown>, signal: AbortSig
   if (path === '/api/sound-status') return soundStatus()
   if (path === '/api/sound') return soundRequest(data, signal)
   if (path === '/api/start-comfy') {
-    const current = await comfyStatus()
+    const current = await comfyStatus(signal)
     if (current.port) return current
     signal.throwIfAborted()
     const child = launchComfy(true)
-    for (let i = 0; i < 90; i++) {
+    const until = Date.now() + 180_000
+    while (Date.now() < until) {
       await delay(1000, undefined, { signal })
-      const status = await comfyStatus()
+      const status = await comfyStatus(signal)
       if (status.port) return status
       if (child.exitCode !== null || !child.pid)
         throw Error('启动失败，请检查 8188 端口和 .local/comfy.log。')
@@ -94,6 +96,14 @@ async function api(path: string, data: Record<string, unknown>, signal: AbortSig
   }
   if (path === '/api/config') {
     const next = { ...config }
+    if (data.textTimeoutMinutes !== undefined) {
+      if (
+        typeof data.textTimeoutMinutes !== 'number' ||
+        !textTimeoutChoices.includes(data.textTimeoutMinutes)
+      )
+        throw Error('请选择有效的文本任务等待上限。')
+      next.textTimeoutMinutes = data.textTimeoutMinutes
+    }
     if (typeof data.preferGeminiCli === 'boolean') next.preferGeminiCli = data.preferGeminiCli
     for (const field of fields) {
       const value = data[field]
@@ -107,14 +117,20 @@ async function api(path: string, data: Record<string, unknown>, signal: AbortSig
     config = next
   }
   if (path === '/api/status' || path === '/api/config') {
-    const { geminiKey, deepseekKey, preferGeminiCli, ...models } = config
+    const {
+      geminiKey,
+      deepseekKey,
+      preferGeminiCli,
+      textTimeoutMinutes = defaultTextTimeout,
+      ...models
+    } = config
     const snapshot = config
     const [providers, choices, imageCli, codexCli, comfyui] = await Promise.all([
       status(snapshot),
       loadCatalog(usesGeminiCLI(snapshot), data.refresh === true),
       antigravityImageCommand(data.refresh === true).catch(() => undefined),
       codexImageCommand(data.refresh === true).catch(() => undefined),
-      comfyStatus(),
+      comfyStatus(signal),
     ])
     if (snapshot === config) catalog = choices
     return {
@@ -128,6 +144,7 @@ async function api(path: string, data: Record<string, unknown>, signal: AbortSig
       desktop,
       models,
       preferGeminiCli,
+      textTimeoutMinutes,
       keys: { gemini: !!geminiKey, deepseek: !!deepseekKey },
     }
   }
@@ -199,12 +216,32 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
     })
     res.setHeader('Content-Type', 'application/json; charset=utf-8')
     res.setHeader('Cache-Control', 'no-store')
+    // JSON allows leading whitespace. Send a heartbeat only for slow tasks,
+    // keeping the WebView connection active while a non-streaming CLI thinks.
+    let pulse: NodeJS.Timeout | undefined
     try {
-      const value = await api(path, await body(req), controller.signal)
-      res.end(JSON.stringify({ value }))
+      const input = await body(req)
+      if (['/api/text', '/api/image', '/api/video', '/api/sound', '/api/start-comfy'].includes(path)) {
+        pulse = setInterval(() => {
+          if (!res.destroyed && !res.writableEnded && !res.writableNeedDrain) res.write('\n')
+        }, 25000)
+        pulse.unref()
+      }
+      const value = await api(path, input, controller.signal)
+      if (!res.destroyed) res.end(JSON.stringify({ value }))
     } catch (err) {
-      const error = err instanceof Error && !(err instanceof SyntaxError) ? err.message : '请求处理失败。'
-      res.writeHead(400).end(JSON.stringify({ error }))
+      if (res.destroyed) return
+      const error = isTimeout(err)
+        ? '任务等待超时，请检查服务状态后重试。'
+        : err instanceof Error && !(err instanceof SyntaxError)
+          ? err.message
+          : '请求处理失败。'
+      // A heartbeat has already committed HTTP 200. Clients also check the
+      // JSON error field, including when the transport completed normally.
+      if (!res.headersSent) res.statusCode = 400
+      res.end(JSON.stringify({ error }))
+    } finally {
+      clearInterval(pulse)
     }
     return
   }
@@ -251,7 +288,7 @@ server.on('error', async (error: NodeJS.ErrnoException) => {
   }
   if (packaged && process.argv.includes('--supervised')) process.stdin.pause()
   if ((packaged || open) && error.code === 'EADDRINUSE') {
-    const index = await fetch(origin, { signal: AbortSignal.timeout(2000), redirect: 'error' })
+    const index = await fetch(origin, { signal: AbortSignal.timeout(5000), redirect: 'error' })
       .then((r) => r.text())
       .catch(() => '')
     if (index.includes('<title>幕序 · 短剧工作室</title>')) return showStudio()

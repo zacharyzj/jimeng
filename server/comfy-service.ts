@@ -97,7 +97,7 @@ export async function releaseManagedModels() {
   await fetch('http://127.0.0.1:8188/free', {
     method: 'POST',
     redirect: 'error',
-    signal: AbortSignal.timeout(3000),
+    signal: AbortSignal.timeout(8000),
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ unload_models: true, free_memory: true }),
   })

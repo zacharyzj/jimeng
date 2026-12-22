@@ -63,10 +63,11 @@ export function restore(p: Project, version: Version) {
     {
       ...current,
       title: version.title,
-      episodes: version.episodes.map((e, i) => ({
-        ...e,
-        shots: p.episodes[i]?.shots ?? [],
-        shotSource: p.episodes[i]?.shotSource,
+      episodes: version.episodes.map(({ title, outline, body }, i) => ({
+        ...(current.episodes[i] ?? emptyEpisode()),
+        title,
+        outline,
+        body,
       })),
       stale: p.assets.length > 0 || undefined,
     },

@@ -5,6 +5,23 @@ import { labels } from './project.ts'
 import { providerIds, type Provider } from './types.ts'
 import { canUse, loginPending, type Connections } from './api.ts'
 
+export type WaitInfo = { since: number; service: string; minutes: number; queued?: boolean }
+export function RenderTime({ since, service, minutes, queued }: WaitInfo) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
+  const seconds = Math.max(0, Math.floor((now - since) / 1000))
+  return (
+    <small>
+      {service} · 已等待 {Math.floor(seconds / 60)} 分 {seconds % 60} 秒
+      <br />
+      {queued ? '出队后' : '本次'}上限 {minutes} 分钟
+    </small>
+  )
+}
+
 export function useMediaUrl(source?: string | Blob) {
   const [current, setCurrent] = useState<{ source: Blob; url: string }>()
   useLayoutEffect(() => {

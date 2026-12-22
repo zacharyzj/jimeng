@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { api, message } from './api.ts'
 import { assetsForShot } from './skills.ts'
 import type { Project, Shot } from './types.ts'
-import { Modal } from './ui.tsx'
+import { Modal, RenderTime } from './ui.tsx'
+import { comfyImageTimeout } from './timeouts.ts'
 import { mediaRefs } from './generate.ts'
 import { readReference } from './importFiles.ts'
 import './sound.css'
@@ -27,14 +28,15 @@ export function ShotFrame({
   )
   const [image, setImage] = useState(shot.firstFrame)
   const [error, fail] = useState('')
-  const [busy, pending] = useState(false)
+  const [since, setSince] = useState<number>()
+  const busy = since !== undefined
   const job = useRef<AbortController>(null)
   useEffect(() => () => job.current?.abort(), [])
   async function compose() {
     if (job.current) return
     const task = new AbortController()
     job.current = task
-    pending(true)
+    setSince(Date.now())
     fail('')
     try {
       const picked = [actor, background].map((id) => available.find((a) => a.id === id)).filter((a) => !!a)
@@ -57,7 +59,7 @@ export function ShotFrame({
     } catch (e) {
       if (!task.signal.aborted) fail(message(e))
     } finally {
-      pending(false)
+      setSince(undefined)
       job.current = null
     }
   }
@@ -128,6 +130,14 @@ export function ShotFrame({
             </label>
           </div>
         </fieldset>
+        {busy && (
+          <div className="snd-row">
+            <RenderTime since={since} service="本机 ComfyUI" minutes={comfyImageTimeout} queued />
+            <button className="pr-btn" onClick={() => job.current?.abort()}>
+              停止合成
+            </button>
+          </div>
+        )}
         {image && <img className="pr-large" style={{ maxHeight: '32vh' }} src={image} alt="镜头首帧预览" />}
         {error && <small className="warn">{error}</small>}
         <div className="snd-row">

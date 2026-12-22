@@ -1,6 +1,7 @@
 import type { Connections } from './api.ts'
 import { fallbackCatalog } from './modelCatalog.ts'
 import { roles } from './project.ts'
+import { defaultTextTimeout, textTimeoutChoices } from './timeouts.ts'
 import {
   providerIds,
   type AgentOptions,
@@ -16,7 +17,7 @@ import {
 export type AgentSettings = Pick<Project, 'agents' | 'agentOptions'> & { mediaAgents: MediaAgents }
 export const roleIds = Object.keys(roles) as Role[]
 const defaultKey = 'muxu.agent-defaults.v1'
-const modelKey = 'muxu.service-models.v1'
+const modelKey = 'muxu.service-models.v2'
 const customId = /^[a-zA-Z0-9][\w.:-]{0,127}$/
 const effortLabels = new Map(
   Object.entries({
@@ -82,8 +83,11 @@ export function saveAgentDefaults({ agents, agentOptions, mediaAgents }: AgentSe
 // Whitelist the non-secret fields in both directions. Never persist API keys
 // or allow arbitrary local storage entries to be replayed to the service.
 function publicDefaults(data: Record<string, unknown>) {
-  const result: Record<string, string | boolean> = {}
+  const result: Record<string, string | boolean | number> = {}
   if (typeof data.preferGeminiCli === 'boolean') result.preferGeminiCli = data.preferGeminiCli
+  const minutes = data.textTimeoutMinutes
+  if (typeof minutes === 'number' && minutes !== defaultTextTimeout && textTimeoutChoices.includes(minutes))
+    result.textTimeoutMinutes = minutes
   for (const field of ['codexModel', 'geminiModel', 'deepseekModel', 'imageModel', 'videoModel']) {
     const value = data[field]
     if (typeof value === 'string' && customId.test(value)) result[field] = value
@@ -91,13 +95,20 @@ function publicDefaults(data: Record<string, unknown>) {
   return result
 }
 
-export function saveModelDefaults({ models, preferGeminiCli }: Connections) {
-  localStorage.setItem(modelKey, JSON.stringify(publicDefaults({ ...models, preferGeminiCli })))
+export function saveModelDefaults({ models, preferGeminiCli, textTimeoutMinutes }: Connections) {
+  const defaults = publicDefaults({ ...models, preferGeminiCli, textTimeoutMinutes })
+  localStorage.setItem(modelKey, JSON.stringify(defaults))
 }
 
 export function loadModelDefaults() {
   try {
-    return publicDefaults(JSON.parse(localStorage.getItem(modelKey) || '{}'))
+    const current = localStorage.getItem(modelKey)
+    if (current) return publicDefaults(JSON.parse(current))
+    // On upgrade, keep model IDs and CLI preferences but start with the new
+    // 60-minute budget. Subsequent changes use the current settings key.
+    const previous = publicDefaults(JSON.parse(localStorage.getItem('muxu.service-models.v1') || '{}'))
+    delete previous.textTimeoutMinutes
+    return previous
   } catch {
     return {}
   }

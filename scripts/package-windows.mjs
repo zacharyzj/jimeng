@@ -80,6 +80,10 @@ try {
     platform: 'node',
     target: 'node25',
     format: 'esm',
+    // Bundled CommonJS HTTP client imports Node built-ins in the ESM executable.
+    banner: {
+      js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);",
+    },
     bundle: true,
     external: ['vite'],
   })

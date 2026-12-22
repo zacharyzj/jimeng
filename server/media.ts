@@ -24,7 +24,7 @@ export function checkedMedia(kind: MediaKind, request: MediaRequest) {
     if (kind === 'image') {
       if (resolution || (model && model !== 'z-image-turbo' && model !== 'flux-2-klein-4b'))
         throw Error('请选择 Z-Image Turbo 或 FLUX.2 Klein 4B，图片尺寸随画幅确定。')
-      return { provider, model: model || 'z-image-turbo', resolution: undefined }
+      return { provider, model: model || 'z-image-turbo', resolution: undefined } as const
     }
     if (model && model !== wanModel.id) throw Error('当前仅支持 Wan 2.2 TI2V 5B 工作流。')
     if (resolution && !wanModel.resolutions.includes(resolution)) throw Error('本机视频支持 480p 或 720p。')
@@ -33,15 +33,16 @@ export function checkedMedia(kind: MediaKind, request: MediaRequest) {
     const selected = geminiMediaModels[kind].find((m) => m.id === model)
     if (resolution && !selected?.resolutions.includes(resolution)) throw Error('所选模型不支持此分辨率。')
   }
-  return { provider, model: model || undefined, resolution: resolution || undefined }
+  return { provider, model: model || undefined, resolution: resolution || undefined } as const
 }
 
 // Only query the tool inventory after the CLI has confirmed a local login.
 // Concurrent login checks across status, model discovery and media share one probe.
 export async function antigravityImageCommand(force = false) {
+  const started = Date.now()
   const command = findCLI('antigravity')
   if (!command || !(await cliStatus('antigravity')).ready) return
-  if (await agyImageAvailable(command, force)) return command
+  if (await agyImageAvailable(command, force, started)) return command
 }
 
 export async function codexImageCommand(force = false) {

@@ -1,7 +1,16 @@
 import { strict as assert } from 'node:assert'
 import { tmpdir } from 'node:os'
 import { test } from 'node:test'
-import { antigravityStatus, antigravityText } from './antigravity.ts'
+import { antigravityProbeMs, antigravityStatus, antigravityText } from './antigravity.ts'
+
+test('Antigravity 发现工具和模型时给慢启动留出余量，两阶段共用 20 秒上限', () => {
+  assert.equal(antigravityProbeMs('models', 100), 14_000)
+  assert.equal(antigravityProbeMs('image', 100), 16_000)
+  for (const kind of ['models', 'image'] as const) {
+    assert.equal(antigravityProbeMs(kind, 9500), 10_500)
+    assert.equal(antigravityProbeMs(kind, 21_000), 100)
+  }
+})
 
 // A local stand-in exercises stdin, stdout, stderr and actual process exit
 // codes. It never starts agy or uses the user's account.

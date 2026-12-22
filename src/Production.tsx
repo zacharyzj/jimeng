@@ -12,6 +12,7 @@ import {
   MapPin,
   Mic,
   Maximize2,
+  MessageSquareText,
   Pencil,
   Play,
   Plus,
@@ -31,6 +32,8 @@ import { download } from './project.ts'
 import { Modal, useMediaUrl } from './ui.tsx'
 import { SoundPanel } from './SoundPanel.tsx'
 import { ShotFrame } from './ShotFrame.tsx'
+import { inImageScope } from './imagePlan.ts'
+import type { BatchOptions } from './ImageBatch.tsx'
 import { startAt } from './sound.ts'
 import './production.css'
 
@@ -39,6 +42,14 @@ type Props = {
   tab: 'assets' | 'shots' | 'edit'
   index: number
   setIndex: (i: number) => void
+  selected: number
+  select: (i: number) => void
+  discussAsset: (id: string) => void
+  assetId?: string
+  assetView: BatchOptions
+  setAssetView: (value: BatchOptions) => void
+  activeAssets: string[]
+  openBatch: () => void
   update: (patch: Partial<Project>) => void
   busy: boolean
   run: (action: 'image' | 'shots' | 'video', id?: string) => void
@@ -69,15 +80,51 @@ function Empty({ children }: { children: ReactNode }) {
   )
 }
 
-function AssetLibrary({ p, run, update, busy, notify }: Props) {
+function AssetLibrary({
+  p,
+  run,
+  update,
+  busy,
+  notify,
+  discussAsset,
+  assetId,
+  assetView,
+  setAssetView,
+  activeAssets,
+  openBatch,
+  setIndex,
+}: Props) {
   const [kind, filter] = useState<keyof typeof labels>('all')
   const [query, search] = useState('')
   const [draft, edit] = useState<Asset>()
   const [view, inspect] = useState<Asset>()
   const [loading, setLoading] = useState(false)
-  const visible = p.assets.filter(
+  const { scope } = assetView
+  const scoped = p.assets.filter((a) => inImageScope(a, scope))
+  const names = [...new Set(p.assets.filter((a) => a.kind === 'character').map((a) => a.name))]
+  const value =
+    scope.kind === 'episode' ? String(scope.episode) : scope.kind === 'character' ? 'c:' + scope.name : 'all'
+  function switchView(id: string) {
+    if (id !== 'all' && !id.startsWith('c:')) setIndex(Number(id) - 1)
+    setAssetView({
+      scope:
+        id === 'all'
+          ? { kind: 'all' }
+          : id.startsWith('c:')
+            ? { kind: 'character', name: id.slice(2) }
+            : { kind: 'episode', episode: Number(id) },
+      mode: 'single',
+      extras: true,
+    })
+  }
+  const visible = scoped.filter(
     (a) => (kind === 'all' || kind === a.kind) && title(a).toLowerCase().includes(query.trim().toLowerCase()),
   )
+  const counted = kind === 'all' ? scoped : scoped.filter((a) => a.kind === kind)
+  useEffect(() => {
+    filter(assetView.mode === 'sample' || !assetView.extras ? 'character' : 'all')
+    search('')
+  }, [assetView])
   const exists = draft && p.assets.some((a) => a.id === draft.id)
 
   async function upload(a: Asset, file?: File) {
@@ -91,7 +138,11 @@ function AssetLibrary({ p, run, update, busy, notify }: Props) {
       const im = new Image()
       im.src = data
       await im.decode()
-      update({ assets: p.assets.map((item) => (item.id === a.id ? { ...item, image: data } : item)) })
+      update({
+        assets: p.assets.map((item) =>
+          item.id === a.id ? { ...item, image: data, imageOutdated: false } : item,
+        ),
+      })
     } catch {
       notify('图片无法读取，请换一张再试')
     } finally {
@@ -105,23 +156,59 @@ function AssetLibrary({ p, run, update, busy, notify }: Props) {
         <div>
           <h2>制作资产库</h2>
           <small>
-            已配图 {p.assets.filter((a) => a.image).length} / {p.assets.length}　{p.portrait}
+            {kind !== 'all' && kinds[kind]}已配图 {counted.filter((a) => a.image).length} / {counted.length}　
+            {p.portrait}
           </small>
         </div>
-        <button
-          className="pr-btn"
-          disabled={busy || loading}
-          onClick={() => edit(blankAsset(kind === 'all' ? 'character' : kind))}
-        >
-          <Plus />
-          添加资产
-        </button>
+        <div className="pr-row">
+          <button
+            className="pr-btn"
+            disabled={busy || loading}
+            onClick={() => edit(blankAsset(kind === 'all' ? 'character' : kind))}
+          >
+            <Plus />
+            添加资产
+          </button>
+          <button
+            className="pr-btn pr-main"
+            disabled={busy || loading || !p.assets.length}
+            onClick={openBatch}
+          >
+            <Sparkles />
+            批量生图
+          </button>
+        </div>
       </div>
       <div className="pr-head">
+        <select
+          className="ib-view"
+          disabled={busy || loading}
+          aria-label="资产查看范围"
+          value={value}
+          onChange={(e) => switchView(e.target.value)}
+        >
+          <option value="all">全剧资产</option>
+          <optgroup label="按集查看">
+            {p.episodes.map((ep, i) => (
+              <option key={i} value={i + 1}>
+                第 {i + 1} 集 · {ep.title}
+              </option>
+            ))}
+          </optgroup>
+          {!!names.length && (
+            <optgroup label="按角色查看">
+              {names.map((n) => (
+                <option key={n} value={'c:' + n}>
+                  {n}
+                </option>
+              ))}
+            </optgroup>
+          )}
+        </select>
         <div className="pr-filter">
           {(Object.keys(labels) as (keyof typeof labels)[]).map((k) => (
             <button key={k} aria-pressed={kind === k} onClick={() => filter(k)}>
-              {labels[k]} <span>{p.assets.filter((a) => k === 'all' || a.kind === k).length}</span>
+              {labels[k]} <span>{scoped.filter((a) => k === 'all' || a.kind === k).length}</span>
             </button>
           ))}
         </div>
@@ -139,10 +226,19 @@ function AssetLibrary({ p, run, update, busy, notify }: Props) {
         {visible.map((a) => {
           const Icon = icons[a.kind]
           return (
-            <article className="pr-card" key={a.id}>
+            <article className={'pr-card' + (assetId === a.id ? ' discussing' : '')} key={a.id}>
               <div className="pr-row">
                 <Icon />
                 <strong title={title(a)}>{title(a)}</strong>
+                <button
+                  className="pr-icon"
+                  disabled={busy || loading}
+                  title="与美术讨论"
+                  aria-label="与美术讨论"
+                  onClick={() => discussAsset(a.id)}
+                >
+                  <MessageSquareText />
+                </button>
                 <button
                   className="pr-icon"
                   disabled={busy || loading}
@@ -155,7 +251,12 @@ function AssetLibrary({ p, run, update, busy, notify }: Props) {
               <small>
                 {kinds[a.kind]}　{a.episodes.length ? `第 ${a.episodes.join('、')} 集` : '全剧'}
               </small>
-              {a.image ? (
+              {activeAssets.includes(a.id) && !a.image ? (
+                <div className="pr-art pr-placeholder ib-active">
+                  <Sparkles size={24} />
+                  正在制作
+                </div>
+              ) : a.image ? (
                 <button className="pr-art" title="查看大图" onClick={() => inspect(a)}>
                   <img src={a.image} alt={title(a)} loading="lazy" />
                   <Maximize2 />
@@ -167,6 +268,7 @@ function AssetLibrary({ p, run, update, busy, notify }: Props) {
                 </div>
               )}
               <p title={a.description}>{a.description || '暂未填写描述'}</p>
+              {a.imageOutdated && <small className="warn">描述已变更，当前图片仍为旧版。</small>}
               <div className="pr-row">
                 <label className="pr-btn" title="上传本地图片">
                   <Upload />
@@ -224,10 +326,13 @@ function AssetLibrary({ p, run, update, busy, notify }: Props) {
             onSubmit={(e) => {
               e.preventDefault()
               const asset = { ...draft, name: draft.name.trim(), variant: draft.variant.trim() }
+              if (asset.image && p.assets.find((a) => a.id === asset.id)?.description !== asset.description)
+                asset.imageOutdated = true
               update({
                 assets: exists ? p.assets.map((a) => (a.id === asset.id ? asset : a)) : [...p.assets, asset],
               })
               if (kind !== 'all') filter(asset.kind)
+              if (!inImageScope(asset, scope)) switchView('all')
               search('')
               edit(undefined)
             }}
@@ -306,6 +411,7 @@ function AssetLibrary({ p, run, update, busy, notify }: Props) {
                   onClick={() => {
                     if (!confirm(`删除资产「${title(draft)}」及其图片？`)) return
                     update({ assets: p.assets.filter((a) => a.id !== draft.id) })
+                    if (scope.kind === 'character' && scoped.length === 1) switchView('all')
                     edit(undefined)
                   }}
                 >
@@ -422,6 +528,11 @@ function ShotForm({
               .map((n) => n.trim())
               .filter(Boolean),
             video: undefined,
+            videoOutdated: undefined,
+            videoPrompt:
+              shot.camera === draft.camera && shot.description === draft.description
+                ? draft.videoPrompt
+                : undefined,
             synced: undefined,
             dubbing: shot.dialogue === draft.dialogue ? shot.dubbing : undefined,
           })
@@ -487,6 +598,9 @@ function ShotForm({
             保存镜头
           </button>
         </div>
+        {shot.videoPrompt && (draft.camera !== shot.camera || draft.description !== shot.description) && (
+          <small className="warn">修改画面或运镜后将使用新分镜，替换原视频返工提示词。</small>
+        )}
       </form>
     </Modal>
   )
@@ -494,7 +608,7 @@ function ShotForm({
 
 function Studio(props: Props & { back: () => void }) {
   const { p, tab, index, setIndex, run, update, busy, notify, back } = props
-  const [selected, select] = useState(0)
+  const { selected, select } = props
   const [draft, edit] = useState<Shot>()
   const [playing, play] = useState(false)
   const [sound, openSound] = useState(false)
@@ -719,6 +833,28 @@ function Studio(props: Props & { back: () => void }) {
               </div>
             )}
             <div className="pr-player">
+              {shot.videoOutdated && (
+                <small className="warn">镜头已修改。当前仍为旧片，请核对视频、配音和口型。</small>
+              )}
+              {shot.videoPrompt && (
+                <details className="retake-prompt">
+                  <summary>视频返工提示词</summary>
+                  <p>{shot.videoPrompt}</p>
+                  <button
+                    className="pr-btn"
+                    disabled={locked}
+                    onClick={() =>
+                      save(
+                        shots.map((s) =>
+                          s.id === shot.id ? { ...s, videoPrompt: undefined, videoOutdated: !!s.video } : s,
+                        ),
+                      )
+                    }
+                  >
+                    恢复分镜提示词
+                  </button>
+                </details>
+              )}
               {shot.video ? (
                 <video
                   key={shot.id}

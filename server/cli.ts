@@ -5,7 +5,7 @@ import { homedir, tmpdir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import sea from 'node:sea'
 
-import { cliEnv, run, type Command } from './cli-process.ts'
+import { cliEnv, codexProbeMs, run, type Command } from './cli-process.ts'
 import { antigravityStatus, antigravityText } from './antigravity.ts'
 import { harnessStatus, harnessText } from './harness.ts'
 
@@ -93,7 +93,7 @@ export async function cliStatus(name: CLI) {
       detail: ready ? '检测到 Gemini CLI 登录缓存' : '请登录 Gemini CLI 或配置 API Key',
     }
   }
-  const ready = await run(command, ['login', 'status'], '', tmpdir(), AbortSignal.timeout(7000)).then(
+  const ready = await run(command, ['login', 'status'], '', tmpdir(), AbortSignal.timeout(codexProbeMs)).then(
     () => true,
     () => false,
   )
@@ -125,7 +125,7 @@ export async function login(name: CLI): Promise<string> {
     const child = spawn(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], {
       windowsHide: true,
       stdio: 'ignore',
-      timeout: 10000,
+      timeout: 20_000,
       env: { ...cliEnv(), STUDIO_CLI: command.exe, STUDIO_ARGS: args.map((a) => '"' + a + '"').join(' ') },
     })
     const fail = () => reject(new Error('无法打开登录窗口，请在终端执行 ' + manual + '。'))

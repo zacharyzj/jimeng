@@ -104,8 +104,8 @@ def download(path, url, size, digest):
             bounds = ["--range", f"{start}-{end}"] if size > block else []
             subprocess.run([
                 curl, "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
-                "--connect-timeout", "25", "--retry", "4", "--retry-all-errors",
-                "--speed-time", "80", "--speed-limit", "2048", "--max-filesize", str(count),
+                "--connect-timeout", "60", "--retry", "4", "--retry-all-errors",
+                "--speed-time", "180", "--speed-limit", "2048", "--max-filesize", str(count),
                 *bounds, "--output", part, url,
             ], check=True)
         if part.stat().st_size != count:

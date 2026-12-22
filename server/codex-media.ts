@@ -1,7 +1,7 @@
 import { lstat, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
-import { run, type Command } from './cli-process.ts'
+import { codexProbeMs, run, type Command } from './cli-process.ts'
 
 type Reference = { mime_type: string; data: string }
 
@@ -18,7 +18,7 @@ async function chatGPTLogin(command: Command, signal: AbortSignal) {
 }
 
 async function probe(command: Command) {
-  const signal = AbortSignal.timeout(7000)
+  const signal = AbortSignal.timeout(codexProbeMs)
   const [signedIn, features] = await Promise.all([
     chatGPTLogin(command, signal),
     run(command, ['features', 'list'], '', tmpdir(), signal),
@@ -192,7 +192,9 @@ export async function codexImage(
   })
   // Always recheck the active login. The capability cache is for discovery only.
   if (
-    !(await chatGPTLogin(command, AbortSignal.any([signal, AbortSignal.timeout(7000)])).catch(() => false))
+    !(await chatGPTLogin(command, AbortSignal.any([signal, AbortSignal.timeout(codexProbeMs)])).catch(
+      () => false,
+    ))
   ) {
     signal.throwIfAborted()
     throw Error(loginError)

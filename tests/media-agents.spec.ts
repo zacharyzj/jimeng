@@ -80,6 +80,18 @@ test('角色和场景在 Klein 合成专用首帧，Wan 优先使用已确认的
   await click('生成第 1 集分镜')
   await click('编辑分镜')
   await click('设置首帧')
+  await page.route(
+    '**/api/image',
+    async (route) => {
+      await expect(page.getByText(/出队后上限 60 分钟/)).toBeVisible()
+      await click('停止合成')
+      await route.abort()
+    },
+    { times: 1 },
+  )
+  await click('本机合成首帧')
+  await expect(page.getByRole('button', { name: '本机合成首帧' })).toBeEnabled()
+  await expect(page.getByRole('button', { name: '应用首帧' })).toBeDisabled()
   await click('本机合成首帧')
   await click('应用首帧')
   expect(calls[0]).toMatchObject({

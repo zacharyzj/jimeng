@@ -48,6 +48,7 @@ const windows = process.env.SystemRoot
 const powershell = join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
 const children = []
 const log = join(cwd, '独立数据', 'MuxuStudio', 'startup.log')
+const reviewOrder = join(cwd, 'review-order.txt')
 
 async function launch(step) {
   // Normal packaging uses no model keys or actual CLIs. The optional account
@@ -68,6 +69,22 @@ async function launch(step) {
       if (model === -1 || process.argv[model + 1] !== 'gpt-6.3-astra') process.exit(3)
       if (!process.argv.includes('model_reasoning_effort="high"')) process.exit(4)
       const prompt = require('node:fs').readFileSync(0, 'utf8')
+      if (prompt.includes('逐集审阅全剧并改一改第二集的灯光')) {
+        const first = prompt.includes('舱门打开。')
+        const second = prompt.includes('主控室熄灯。')
+        if (first === second || prompt.includes('门口伏笔') !== second) process.exit(5)
+        const episode = first ? '1' : '2'
+        if (!prompt.includes('"当前集":' + episode)) process.exit(6)
+        require('node:fs').appendFileSync(${JSON.stringify(reviewOrder)}, episode)
+        if (first) {
+          console.log(JSON.stringify({reply:'第一集建议',summary:'门口伏笔',edits:[]}))
+          process.exit(0)
+        }
+        console.log(JSON.stringify({reply:'用红灯制造悬念。', summary:'红灯预警', edits:[
+          {episode:2, field:'body', before:'主控室熄灯。', after:'主控室只剩一盏红灯。'}
+        ]}))
+        process.exit(0)
+      }
       for (const part of ['未来科幻', '太空科幻', '3 集', '9:16', '剧本提示词']) {
         if (!prompt.includes(part)) process.exit(2)
       }
@@ -118,7 +135,7 @@ async function waitForExit(instance) {
 async function openDesktop(step) {
   const instance = await launch(step)
   const prefix = 'PASS ' + step + ' '
-  for (let i = 0; i < 200; ++i) {
+  for (let i = 0; i < 500; ++i) {
     assert.equal(instance.child.exitCode, null, '桌面进程启动后意外退出')
     const startup = await readFile(log, 'utf8').catch(() => '')
     const pass = startup.split(/\r?\n/).find((line) => line.startsWith(prefix))
@@ -172,9 +189,10 @@ try {
   await closeDesktop(first)
   const second = await openDesktop('reopen')
   assert.equal(second.result, first.result, '原项目未能重新打开')
+  assert.equal(await readFile(reviewOrder, 'utf8'), '12', '编剧应按顺序各审阅一集')
   await closeDesktop(second)
   console.log(
-    '桌面版验收通过，已验证 GUI 窗口、三位助手与图片和视频设置重启恢复、模拟 CLI 参数与示例、项目持久化、重复启动与退出清理。',
+    '桌面版验收通过，已验证 GUI 窗口、三位助手与图片和视频设置重启恢复、模拟 CLI 参数与示例、编剧逐集审阅与改稿、项目持久化、重复启动与退出清理。',
   )
   if (checkComponents) {
     await copyFile(

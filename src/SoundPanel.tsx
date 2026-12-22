@@ -3,12 +3,14 @@ import { LoaderCircle, Mic, Music, AudioLines } from 'lucide-react'
 import { api, message } from './api.ts'
 import type { Episode, Shot } from './types.ts'
 import { readDataURL } from './importFiles.ts'
-import { useMediaUrl, Modal } from './ui.tsx'
+import { useMediaUrl, Modal, RenderTime } from './ui.tsx'
 import { voices, type SoundTool, type SoundStatus } from './sound.ts'
+import { musicTimeout, speechTimeout, syncTimeout } from './timeouts.ts'
 import './sound.css'
 
 type Props = { episode: Episode; shot: Shot; commit: (patch: Partial<Episode>) => void; close: () => void }
 const names = { speech: 'Qwen3-TTS', sync: 'MuseTalk', music: 'ACE-Step' }
+const limits = { speech: speechTimeout, sync: syncTimeout, music: musicTimeout }
 const tasks = { speech: '生成配音', sync: '同步口型', music: '生成音乐' }
 const controls = { speech: Mic, sync: AudioLines, music: Music }
 export function SoundPanel({ episode, shot, commit, close }: Props) {
@@ -26,7 +28,8 @@ export function SoundPanel({ episode, shot, commit, close }: Props) {
   const [volume, changeVolume] = useState(episode.music?.volume ?? 0.2)
   const [error, fail] = useState('')
   const [notice, note] = useState('')
-  const [busy, working] = useState<SoundTool>()
+  const [job, setJob] = useState<{ kind: SoundTool; since: number }>()
+  const busy = job?.kind
   const [refresh, scan] = useState(0)
   const abort = useRef<AbortController>(null)
   const speech = useMediaUrl(shot.dubbing?.audio)
@@ -58,7 +61,7 @@ export function SoundPanel({ episode, shot, commit, close }: Props) {
     abort.current = c
     fail('')
     note('')
-    working(kind)
+    setJob({ kind, since: Date.now() })
     try {
       let data: Record<string, unknown>
       if (kind === 'speech') data = { kind, text: text.trim(), voice }
@@ -84,7 +87,7 @@ export function SoundPanel({ episode, shot, commit, close }: Props) {
       fail(c.signal.aborted ? '已取消本机任务。' : message(e))
     } finally {
       abort.current = null
-      working(undefined)
+      setJob(undefined)
     }
   }
   function action(kind: SoundTool, disabled: boolean) {
@@ -100,7 +103,11 @@ export function SoundPanel({ episode, shot, commit, close }: Props) {
           {kind === busy ? <LoaderCircle className="spin" /> : <Icon />}
           {busy === kind ? '本机处理中…' : tasks[kind]}
         </button>
-        <small>{status?.[kind]?.detail || '正在检查本地组件…'}</small>
+        {job?.kind === kind ? (
+          <RenderTime since={job.since} service={names[kind]} minutes={limits[kind]} queued />
+        ) : (
+          <small>{status?.[kind]?.detail || '正在检查本地组件…'}</small>
+        )}
       </div>
     )
   }

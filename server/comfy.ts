@@ -1,5 +1,8 @@
 import { randomUUID, randomInt } from 'node:crypto'
 import timers from 'node:timers/promises'
+import { withDeadline } from './deadline.ts'
+import { modelFetch } from './model-transport.ts'
+import { comfyImageTimeout, comfyVideoTimeout } from '../src/timeouts.ts'
 import {
   imageFiles,
   imageNodes,
@@ -29,12 +32,11 @@ type Port = (typeof ports)[number]
 async function local(port: Port, path: string, signal: AbortSignal, init: RequestInit = {}) {
   signal.throwIfAborted()
   try {
-    const response = await fetch('http://127.0.0.1:' + port + path, {
-      ...init,
+    const response = await modelFetch(
+      'http://127.0.0.1:' + port + path,
+      { ...init, credentials: 'omit' },
       signal,
-      redirect: 'error',
-      credentials: 'omit',
-    })
+    )
     if (response.ok) return response
     await response.body?.cancel()
   } catch {
@@ -123,10 +125,12 @@ async function probe(port: Port, signal: AbortSignal): Promise<ComfyStatus | und
   }
 }
 
-export async function comfyStatus(): Promise<ComfyStatus> {
-  const results = await Promise.all(
-    ports.map((port) => probe(port, AbortSignal.timeout(4000)).catch(() => undefined)),
-  )
+export async function comfyStatus(parent?: AbortSignal): Promise<ComfyStatus> {
+  parent?.throwIfAborted()
+  const timeout = AbortSignal.timeout(12_000)
+  const signal = parent ? AbortSignal.any([parent, timeout]) : timeout
+  const results = await Promise.all(ports.map((port) => probe(port, signal).catch(() => undefined)))
+  parent?.throwIfAborted()
   const main = results.find((r) => r?.ready) ?? results.find(Boolean) ?? { ready: false, detail: unavailable }
   const images = Object.fromEntries(
     imageIds.map((id) => {
@@ -201,7 +205,7 @@ function resultFile(record: any, token: string, png: boolean) {
 
 async function execute(input: VideoInput, signal: AbortSignal, smoke = false) {
   signal.throwIfAborted()
-  const state = await comfyStatus()
+  const state = await comfyStatus(signal)
   signal.throwIfAborted()
   const port = ports.find((n) => n === state.port)
   if (!state.ready || !port) throw Error(state.detail)
@@ -223,25 +227,26 @@ type ImageInput = {
 export async function comfyImage(input: ImageInput, signal: AbortSignal, smoke = false) {
   if (input.refs.length > (input.model === 'z-image-turbo' ? 0 : 2))
     throw Error('Z-Image Turbo 仅支持文生图，FLUX.2 Klein 最多使用两张参考图。')
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(30 * 60_000)])
-  deadline.throwIfAborted()
-  const state = (await comfyStatus()).images?.[input.model]
-  const port = ports.find((p) => p === state?.port)
-  if (!state?.ready || !port) throw Error(state?.detail || '请确认本机图片模型是否已安装。')
-  const token = randomUUID()
-  const images: string[] = []
-  for (const frame of input.refs) images.push(await upload(port, frame, randomUUID(), deadline))
-  const brief = {
-    model: input.model,
-    prompt: input.prompt,
-    seed: randomInt(0, 2 ** 32),
-    prefix: 'muxu/' + token,
-    images,
-    ratio: input.ratio,
-  }
-  const graph = smoke ? imageSmokeWorkflow(brief) : imageWorkflow(brief)
-  const bytes = await submit(port, token, graph, deadline, true)
-  return 'data:image/png;base64,' + bytes.toString('base64')
+  return withDeadline(signal, comfyImageTimeout, 'ComfyUI 图片生成', async (deadline) => {
+    const state = (await comfyStatus(deadline)).images?.[input.model]
+    deadline.throwIfAborted()
+    const port = ports.find((p) => p === state?.port)
+    if (!state?.ready || !port) throw Error(state?.detail || '请确认本机图片模型是否已安装。')
+    const token = randomUUID()
+    const images: string[] = []
+    for (const frame of input.refs) images.push(await upload(port, frame, randomUUID(), deadline))
+    const brief = {
+      model: input.model,
+      prompt: input.prompt,
+      seed: randomInt(0, 2 ** 32),
+      prefix: 'muxu/' + token,
+      images,
+      ratio: input.ratio,
+    }
+    const graph = smoke ? imageSmokeWorkflow(brief) : imageWorkflow(brief)
+    const bytes = await submit(port, token, graph, deadline, true)
+    return 'data:image/png;base64,' + bytes.toString('base64')
+  })
 }
 
 async function submit(port: Port, token: string, graph: object, signal: AbortSignal, png: boolean) {
@@ -300,7 +305,7 @@ async function submit(port: Port, token: string, graph: object, signal: AbortSig
   } finally {
     if (signal.aborted) {
       // This route only cancels our job. Never fall back to a global interrupt.
-      await local(port, '/api/jobs/' + job + '/cancel', AbortSignal.timeout(2500), { method: 'POST' })
+      await local(port, '/api/jobs/' + job + '/cancel', AbortSignal.timeout(5000), { method: 'POST' })
         .then((r) => r.body?.cancel())
         .catch(() => {})
     }
@@ -308,15 +313,10 @@ async function submit(port: Port, token: string, graph: object, signal: AbortSig
 }
 
 export async function comfyVideo(input: VideoInput, signal: AbortSignal) {
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(45 * 60_000)])
-  try {
+  return withDeadline(signal, comfyVideoTimeout, 'ComfyUI 视频生成', async (deadline) => {
     const bytes = await execute(input, deadline)
     return 'data:video/mp4;base64,' + bytes.toString('base64')
-  } catch (error) {
-    if (deadline.aborted && !signal.aborted)
-      throw Error('ComfyUI 视频生成超过 45 分钟，请检查本机队列或改用更短镜头。')
-    throw error
-  }
+  })
 }
 
 // Local CLI diagnostic only. No API request can change the workflow into a

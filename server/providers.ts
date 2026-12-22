@@ -1,4 +1,8 @@
 import timers from 'node:timers/promises'
+import { modelFetch } from './model-transport.ts'
+import { withDeadline } from './deadline.ts'
+import { defaultTextTimeout, imageTimeout, videoTimeout, isTimeout } from '../src/timeouts.ts'
+import { labels } from '../src/project.ts'
 import type { AgentOptions, Reference } from '../src/types.ts'
 import { cliStatus, cliText } from './cli.ts'
 import { agyImage } from './agy-media.ts'
@@ -10,6 +14,7 @@ import { geminiMediaModels } from '../src/media.ts'
 export { login } from './cli.ts'
 
 export type Config = {
+  textTimeoutMinutes?: number
   geminiKey?: string
   preferGeminiCli?: boolean
   deepseekKey?: string
@@ -74,9 +79,10 @@ async function request(url: string, options: RequestInit, signal: AbortSignal) {
   signal.throwIfAborted()
   let response: Response
   try {
-    response = await fetch(url, { ...options, redirect: 'error', signal })
-  } catch {
+    response = await modelFetch(url, options, signal)
+  } catch (error) {
     signal.throwIfAborted()
+    if (isTimeout(error)) throw error
     throw new Error('连接模型服务失败，请检查网络。')
   }
   if (!response.ok) {
@@ -87,8 +93,10 @@ async function request(url: string, options: RequestInit, signal: AbortSignal) {
       402: '请检查账户余额。',
       403: '请检查账户权限和可用地区。',
       404: '找不到指定模型或文件。',
+      408: '服务端请求超时，请检查网络后重试。',
       413: '请压缩参考素材。',
       429: '请求过于频繁或额度不足。',
+      504: '模型服务的网关超时，请检查任务状态后再重试。',
     }
     throw new Error(
       '模型请求失败（' + response.status + '），' + (messages[response.status] || '请稍后再试。'),
@@ -100,8 +108,9 @@ async function request(url: string, options: RequestInit, signal: AbortSignal) {
 async function json(response: Response, signal: AbortSignal) {
   try {
     return await response.json()
-  } catch {
+  } catch (error) {
     signal.throwIfAborted()
+    if (isTimeout(error)) throw error
     throw new Error('模型响应不完整，请稍后重试。')
   }
 }
@@ -241,11 +250,6 @@ async function deepseek(
   return typeof choice?.message?.content === 'string' ? choice.message.content.trim() : ''
 }
 
-function timeout(signal: AbortSignal, minutes: number) {
-  signal.throwIfAborted()
-  return AbortSignal.any([signal, AbortSignal.timeout(minutes * 60_000)])
-}
-
 export async function generate(
   provider: Provider,
   prompt: string,
@@ -254,36 +258,43 @@ export async function generate(
   signal: AbortSignal,
   options: AgentOptions = {},
 ): Promise<string> {
-  const deadline = timeout(signal, 5)
-  const attachments = media(refs)
-  if ((provider === 'antigravity' || provider === 'harness') && attachments.length) {
-    throw new Error('此 CLI 仅接收文字，请移除图片和视频或选择其他编剧。')
-  }
-  if (provider !== 'gemini' && attachments.some((ref) => ref.type === 'video')) {
-    throw new Error('参考视频需要选择 Gemini 编剧，或先移除视频。')
-  }
-  let result: string
-  if (provider === 'antigravity' || provider === 'harness') {
-    result = await cliText(provider, prompt, [], options.model, deadline, options.effort)
-  } else if (provider === 'deepseek') result = await deepseek(prompt, attachments, config, deadline, options)
-  else if (provider === 'gemini' && !usesGeminiCLI(config)) {
-    result = await gemini(prompt, attachments, config, deadline, undefined, options)
-  } else if (provider === 'codex' || provider === 'gemini') {
-    const id =
-      provider === 'codex'
-        ? config.codexModel || process.env.CODEX_MODEL
-        : config.geminiModel || process.env.GEMINI_MODEL
-    result = await cliText(
-      provider,
-      prompt,
-      attachments,
-      options.model || model(id),
-      deadline,
-      options.effort,
-    )
-  } else throw new Error('请选择已支持的模型。')
-  if (!result) throw new Error('模型未返回正文，请调整提示词后重试。')
-  return result
+  return withDeadline(
+    signal,
+    config.textTimeoutMinutes ?? defaultTextTimeout,
+    labels[provider] + ' 文字生成',
+    async (deadline) => {
+      const attachments = media(refs)
+      if ((provider === 'antigravity' || provider === 'harness') && attachments.length) {
+        throw new Error('此 CLI 仅接收文字，请移除图片和视频或选择其他编剧。')
+      }
+      if (provider !== 'gemini' && attachments.some((ref) => ref.type === 'video')) {
+        throw new Error('参考视频需要选择 Gemini 编剧，或先移除视频。')
+      }
+      let result: string
+      if (provider === 'antigravity' || provider === 'harness') {
+        result = await cliText(provider, prompt, [], options.model, deadline, options.effort)
+      } else if (provider === 'deepseek')
+        result = await deepseek(prompt, attachments, config, deadline, options)
+      else if (provider === 'gemini' && !usesGeminiCLI(config)) {
+        result = await gemini(prompt, attachments, config, deadline, undefined, options)
+      } else if (provider === 'codex' || provider === 'gemini') {
+        const id =
+          provider === 'codex'
+            ? config.codexModel || process.env.CODEX_MODEL
+            : config.geminiModel || process.env.GEMINI_MODEL
+        result = await cliText(
+          provider,
+          prompt,
+          attachments,
+          options.model || model(id),
+          deadline,
+          options.effort,
+        )
+      } else throw new Error('请选择已支持的模型。')
+      if (!result) throw new Error('模型未返回正文，请调整提示词后重试。')
+      return result
+    },
+  )
 }
 
 export async function generateImage(
@@ -294,7 +305,7 @@ export async function generateImage(
   signal: AbortSignal,
   request: MediaRequest = {},
 ): Promise<string> {
-  const deadline = timeout(signal, 5)
+  signal.throwIfAborted()
   const { provider, model, resolution } = checkedMedia('image', request)
   const attachments = media(refs)
   if (provider === 'comfyui') {
@@ -302,26 +313,28 @@ export async function generateImage(
     if (attachments.some((a) => a.type !== 'image')) throw Error('本机生图只接收图片参考。')
     return comfyImage({ model, prompt, ratio, refs: attachments }, signal)
   }
-  if (provider === 'codex') {
-    if (attachments.length > 2 || attachments.some((r) => r.type !== 'image'))
-      throw Error('Codex 生图只接收风格图和一张角色参考图。')
-    const command = await codexImageCommand()
-    deadline.throwIfAborted()
-    if (!command) throw Error('请使用 ChatGPT 账号登录 Codex CLI 并确认已启用图片工具。')
-    return codexImage(command, prompt, attachments, ratio, deadline)
-  }
-  if (provider === 'antigravity') {
-    if (attachments.length > 2 || attachments.some((r) => r.type !== 'image'))
-      throw Error('Antigravity 生图只接收风格图和一张角色参考图。')
-    const command = await antigravityImageCommand()
-    deadline.throwIfAborted()
-    if (!command) throw Error('未检测到 Antigravity 生图工具，请确认 CLI 登录后刷新状态。')
-    return agyImage(command, prompt, attachments, ratio, deadline)
-  }
-  return gemini(prompt, attachments, model ? { ...config, imageModel: model } : config, deadline, {
-    type: 'image',
-    aspect_ratio: ratio,
-    image_size: resolution,
+  return withDeadline(signal, imageTimeout, labels[provider] + ' 图片生成', async (deadline) => {
+    if (provider === 'codex') {
+      if (attachments.length > 2 || attachments.some((r) => r.type !== 'image'))
+        throw Error('Codex 生图只接收风格图和一张角色参考图。')
+      const command = await codexImageCommand()
+      deadline.throwIfAborted()
+      if (!command) throw Error('请使用 ChatGPT 账号登录 Codex CLI 并确认已启用图片工具。')
+      return codexImage(command, prompt, attachments, ratio, deadline)
+    }
+    if (provider === 'antigravity') {
+      if (attachments.length > 2 || attachments.some((r) => r.type !== 'image'))
+        throw Error('Antigravity 生图只接收风格图和一张角色参考图。')
+      const command = await antigravityImageCommand()
+      deadline.throwIfAborted()
+      if (!command) throw Error('未检测到 Antigravity 生图工具，请确认 CLI 登录后刷新状态。')
+      return agyImage(command, prompt, attachments, ratio, deadline)
+    }
+    return gemini(prompt, attachments, model ? { ...config, imageModel: model } : config, deadline, {
+      type: 'image',
+      aspect_ratio: ratio,
+      image_size: resolution,
+    })
   })
 }
 
@@ -348,11 +361,13 @@ export async function generateVideo(
   }
   if (refs.filter((ref) => ref.type === 'image').length > 6) throw new Error('每个镜头最多使用 6 张参考图。')
   const [width, height] = ratio.split(':').map(Number)
-  return gemini(prompt, media(refs), model ? { ...config, videoModel: model } : config, timeout(signal, 12), {
-    type: 'video',
-    resolution,
-    delivery: 'uri',
-    aspect_ratio: height > width ? '9:16' : '16:9',
-    duration: duration + 's',
-  })
+  return withDeadline(signal, videoTimeout, 'Gemini 视频生成', (deadline) =>
+    gemini(prompt, media(refs), model ? { ...config, videoModel: model } : config, deadline, {
+      type: 'video',
+      resolution,
+      delivery: 'uri',
+      aspect_ratio: height > width ? '9:16' : '16:9',
+      duration: duration + 's',
+    }),
+  )
 }

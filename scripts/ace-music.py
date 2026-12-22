@@ -48,14 +48,14 @@ FILES = {
 
 def download(url, path, byte_range=None):
     cmd = [CURL, "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
-           "--retry", "4", "--retry-all-errors", "--connect-timeout", "20",
-           "--speed-time", "45", "--speed-limit", "4096", "-o", path]
+           "--retry", "4", "--retry-all-errors", "--connect-timeout", "60",
+           "--speed-time", "180", "--speed-limit", "4096", "-o", path]
     if byte_range:
         start, end = byte_range
         cmd += ["--range", f"{start}-{end}", "--max-filesize", str(end - start + 1),
                 "--write-out", "%{http_code}"]
     with TRANSFERS:
-        result = subprocess.run([*cmd, url], capture_output=True, timeout=1200)
+        result = subprocess.run([*cmd, url], capture_output=True, timeout=3600)
     if result.returncode:
         message = result.stderr.decode(errors="replace").strip()[-300:]
         raise RuntimeError(f"下载失败，可重试续传。{message}")

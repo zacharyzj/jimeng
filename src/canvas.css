@@ -458,7 +458,7 @@
   .directions .row {
     white-space: nowrap;
   }
-  .directions small {
+  .directions > .row small {
     display: none;
   }
   .choices {

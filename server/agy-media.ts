@@ -3,6 +3,7 @@ import { lstat, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { run, type Command } from './cli-process.ts'
+import { antigravityProbeMs } from './antigravity.ts'
 
 // Run in the signed-in CLI account, with no fallback to an API key or extra
 // credits. Use the standard mode: auto mode can read outside the workspace.
@@ -45,9 +46,10 @@ async function workspace<T>(task: (dir: string) => Promise<T>) {
 
 // Empty stdin requests only the initialization envelope, never a model turn.
 // https://antigravity.google/docs/cli/headless/#streaming-json
-async function probe(command: Command) {
+async function probe(command: Command, started: number) {
   return workspace(async (dir) => {
-    const output = await run(command, args, '', dir, AbortSignal.timeout(8000))
+    const budget = antigravityProbeMs('image', Date.now() - started)
+    const output = await run(command, args, '', dir, AbortSignal.timeout(budget))
     const start = JSON.parse(output.split('\n', 1)[0])
     return (
       start?.event === 'init' &&
@@ -60,12 +62,12 @@ async function probe(command: Command) {
 type Probe = { key: string; result: Promise<boolean>; expires?: number }
 let cached: Probe | undefined
 
-export function agyImageAvailable(command: Command, force = false): Promise<boolean> {
+export function agyImageAvailable(command: Command, force = false, started = Date.now()): Promise<boolean> {
   const key = JSON.stringify([command, homedir()])
   if (cached?.key === key && (!cached.expires || (!force && cached.expires > Date.now()))) {
     return cached.result
   }
-  const entry: Probe = { key, result: probe(command).catch(() => false) }
+  const entry: Probe = { key, result: probe(command, started).catch(() => false) }
   cached = entry
   entry.result.then((ok) => {
     if (ok) entry.expires = Date.now() + 5 * 60_000

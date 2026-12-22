@@ -44,7 +44,7 @@ internal static class Service
     internal static async Task WaitUntilReady(Process child)
     {
         var reading = child.StandardOutput.ReadLineAsync();
-        if (await Task.WhenAny(reading, Task.Delay(20000)) != reading)
+        if (await Task.WhenAny(reading, Task.Delay(60000)) != reading)
             throw new TimeoutException("本地服务启动超时。请关闭后重试。");
         string status = await reading;
         if (status == "PORT_BUSY")

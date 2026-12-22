@@ -43,9 +43,9 @@ scene 和 characters 使用资产中的地点和角色原名（不要把造型�
 格式 {"shots":[{"scene":"地点","characters":["姓名"],"camera":"中景，平视缓推","description":"画面","dialogue":"","seconds":4}]}`,
 }
 
-function visualContext(p: Project) {
+export function visualContext(p: Project, ratio = p.ratio) {
   return {
-    画幅: p.ratio,
+    画幅: ratio,
     风格: p.style.name,
     美术要求: p.style.prompt,
     项目记忆: p.memoryEnabled && p.memory ? p.memory : undefined,
@@ -123,7 +123,7 @@ function rows(value: unknown, field: string): Row[] {
   return value.map(row)
 }
 
-function readObject(raw: string) {
+export function readObject(raw: string) {
   // Some CLI models wrap their JSON in a code fence or a short introduction.
   const json = raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)
   try {
@@ -200,34 +200,36 @@ export function parseResult(p: Project, task: Task, index: number, raw: string):
   return { episodes }
 }
 
+export function characterComposition(p: Project): string {
+  const views = p.portrait.includes('无头')
+    ? '左侧头肩特写，右侧同套服装用无头服装展示架呈现正、侧、背三视图'
+    : p.portrait.includes('三视图')
+      ? '左侧头肩特写，右侧同一人物全身正、侧、背三视图，五官、服饰、身材严格一致'
+      : '单人物全身立绘，自然站姿，头脚完整'
+  return `人物造型设定图，${views}，纯色背景，均匀布光，准确展现衣料和配饰。`
+}
+
 export function imagePrompt(p: Project, asset: Asset): string {
-  let composition: string
-  if (asset.kind === 'character') {
-    const views = p.portrait.includes('无头')
-      ? '左侧头肩特写，右侧同套服装用无头服装展示架呈现正、侧、背三视图'
-      : p.portrait.includes('三视图')
-        ? '左侧头肩特写，右侧同一人物全身正、侧、背三视图，五官、服饰、身材严格一致'
-        : '单人物全身立绘，自然站姿，头脚完整'
-    composition = `人物造型设定图，${views}，纯色背景，均匀布光，准确展现衣料和配饰。`
-  } else {
-    composition =
-      asset.kind === 'scene'
+  const composition =
+    asset.kind === 'character'
+      ? characterComposition(p)
+      : asset.kind === 'scene'
         ? '影视场景空镜，空间关系清晰，交代前景、中景和背景，不要出现人物。'
         : '影视道具定妆照，物件完整，材质细节真实，纯色背景。'
-  }
   const ratio = asset.kind !== 'character' ? p.ratio : p.portrait.includes('三视图') ? '16:9' : '3:4'
   return [
     composition,
     '只出一张图，不加标题、标注、水印。',
-    JSON.stringify({ ...visualContext(p), 画幅: ratio, 设计: design(asset) }),
+    JSON.stringify({ ...visualContext(p, ratio), 设计: design(asset) }),
   ].join('\n')
 }
 
 export function assetsForShot(p: Project, shot: Shot): Asset[] {
   const episode = p.episodes.findIndex((e) => e.shots.some((s) => s.id === shot.id))
+  const description = shot.videoPrompt?.trim() || shot.description
   const selected = new Map<string, Asset>()
   const score = (a: Asset) =>
-    (a.variant && shot.description.includes(a.variant) ? 8 : 0) +
+    (a.variant && description.includes(a.variant) ? 8 : 0) +
     (shot.scene && a.description.includes(shot.scene) ? 4 : 0) +
     (a.episodes.length ? 2 : 0) +
     (a.image ? 1 : 0)
@@ -235,7 +237,7 @@ export function assetsForShot(p: Project, shot: Shot): Asset[] {
     if (a.episodes.length && episode >= 0 && !a.episodes.includes(episode + 1)) continue
     if (a.kind === 'scene' && shot.scene !== a.name) continue
     if (a.kind === 'character' && !shot.characters.includes(a.name)) continue
-    if (a.kind === 'prop' && !shot.description.includes(a.name) && !shot.dialogue.includes(a.name)) continue
+    if (a.kind === 'prop' && !description.includes(a.name) && !shot.dialogue.includes(a.name)) continue
     const key = a.kind + ':' + a.name
     const current = selected.get(key)
     if (!current || score(a) > score(current)) selected.set(key, a)
@@ -243,7 +245,35 @@ export function assetsForShot(p: Project, shot: Shot): Asset[] {
   return [...selected.values()]
 }
 
+export function defaultVideoPrompt(shot: Shot): string {
+  return [shot.description, shot.camera].filter(Boolean).join('。')
+}
+
+export function wanPrompt(p: Project, shot: Shot, instruction: string, visuals: Asset[]): string {
+  const custom = shot.videoPrompt?.trim()
+  const direction = [
+    custom || defaultVideoPrompt(shot),
+    shot.scene,
+    instruction,
+    custom && shot.characters.join('、'),
+    custom && shot.dialogue,
+    p.style.prompt,
+  ]
+    .filter(Boolean)
+    .join('。')
+  // Bound supporting context without cutting off a retake or its one-off instructions.
+  return [
+    direction,
+    ...visuals.slice(0, 3).map((a) => a.name + ' ' + a.description),
+    p.memoryEnabled && p.memory,
+  ]
+    .filter(Boolean)
+    .join('。')
+    .slice(0, custom ? direction.length + 950 : 950)
+}
+
 export function videoPrompt(p: Project, shot: Shot): string {
+  const custom = shot.videoPrompt?.trim()
   return [
     '拍摄这一个短剧镜头。根据画面描述选用对应造型，人物、服饰及环境与设定一致。遵循运镜和对白，不加字幕、水印。',
     JSON.stringify({
@@ -251,8 +281,7 @@ export function videoPrompt(p: Project, shot: Shot): string {
       时长秒: shot.seconds,
       地点: shot.scene,
       人物: shot.characters,
-      运镜: shot.camera,
-      画面: shot.description,
+      ...(custom ? { 画面与运镜: custom } : { 运镜: shot.camera, 画面: shot.description }),
       对白: shot.dialogue,
       视觉设定: assetsForShot(p, shot).map(design),
     }),

@@ -33,9 +33,11 @@ test('本机对白、旁白和音乐随项目保存，口型失败保留原片�
       },
     }),
   )
-  await page.route('**/api/sound', (r) => {
+  await page.route('**/api/sound', async (r) => {
     const data = r.request().postDataJSON()
     calls.push(data.kind)
+    const wait = page.locator('.snd-action small').filter({ hasText: '已等待' })
+    await expect(wait).toContainText(data.kind === 'sync' ? '出队后上限 90 分钟' : '出队后上限 60 分钟')
     if (data.kind === 'sync') {
       expect(data.video).toMatch(/^data:video\/webm/)
       expect(data.audio).toMatch(/^data:audio\/wav/)

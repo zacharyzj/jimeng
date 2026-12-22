@@ -7,6 +7,13 @@ const unsupported = /unknown (?:flag|option)|flag provided but not defined|unrec
 const signedOut = /not (?:signed|logged) in|authentication required|unauthenticated|未登录/i
 export const antigravityEfforts = ['none', 'low', 'medium', 'high', 'xhigh', 'max']
 
+// Both discoveries follow the same sign-in probe. Give slow installations
+// extra startup time without stacking two full deadlines on a refresh.
+export function antigravityProbeMs(kind: 'models' | 'image', elapsedMs: number) {
+  const limit = kind === 'models' ? 14_000 : 16_000
+  return Math.max(100, Math.min(limit, 20_000 - elapsedMs))
+}
+
 // Status and model discovery can start in parallel on first launch. Share
 // that particular login probe, but always check again on the next refresh.
 const loginProbes = new Map<string, ReturnType<typeof readLogin>>()
@@ -22,7 +29,7 @@ export function antigravityStatus(command: Command) {
 // agy login --status is a status-only operation. Its output can contain the
 // user's identity, so classify the exit status without returning any output.
 async function readLogin(command: Command) {
-  const signal = AbortSignal.timeout(5000)
+  const signal = AbortSignal.timeout(10_000)
   let code: number | null = null
   let diagnostic = ''
   try {

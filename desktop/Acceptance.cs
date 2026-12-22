@@ -8,7 +8,7 @@ internal static class Acceptance
 {
     private static async Task Check(CoreWebView2 web, string condition)
     {
-        for (int i = 0; i < 150; i++)
+        for (int i = 0; i < 300; i++)
         {
             if (await web.ExecuteScriptAsync("Boolean(" + condition + ")") == "true") return;
             await Task.Delay(100);
@@ -118,7 +118,35 @@ internal static class Acceptance
             await Check(web, "document.querySelector('.inspiration select')?.value==='codex' && !document.querySelector('.inspiration .primary').disabled");
             await web.ExecuteScriptAsync("document.querySelector('.inspiration .primary').click()");
             await Check(web, "document.querySelector('[aria-label=创作构想]').value.includes('《星舰失重》')");
+            await VerifyWriterChat(web);
         }
         Program.Trace("PASS " + step + " " + title);
+    }
+
+    private static async Task VerifyWriterChat(CoreWebView2 web)
+    {
+        await web.ExecuteScriptAsync(@"window.fillTestText=(el,text)=>{
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,text);
+            el.dispatchEvent(new Event('input',{bubbles:true}));
+        }; document.querySelector('.writing-tabs button:last-child').click()");
+        await Check(web, "document.querySelector('.composer .drop .btn:last-child')");
+        await web.ExecuteScriptAsync("document.querySelector('.composer .drop .btn:last-child').click()");
+        await Check(web, "document.querySelector('[aria-label=剧本原文]')");
+        await web.ExecuteScriptAsync(@"fillTestText(document.querySelector('[aria-label=剧本原文]'),
+            '第1集 失重\n舱门打开。\n第2集 寂静\n主控室熄灯。')");
+        await Check(web, "!document.querySelector('.composer .submit').disabled");
+        await web.ExecuteScriptAsync("document.querySelector('.composer .submit').click()");
+        await Check(web, "document.querySelector('[aria-label=发送给编剧]')");
+        await web.ExecuteScriptAsync("fillTestText(document.querySelector('.chat-input textarea'),'逐集审阅全剧并改一改第二集的灯光')");
+        await Check(web, "!document.querySelector('.chat-send').disabled");
+        await web.ExecuteScriptAsync("document.querySelector('.chat-send').click()");
+        await Check(web, "document.querySelector('dialog .primary')?.textContent==='确认发送'");
+        await Check(web, "document.querySelector('dialog [aria-label=起始集]')?.value==='1' && document.querySelector('dialog [aria-label=结束集]')?.value==='2'");
+        await web.ExecuteScriptAsync("document.querySelector('dialog .primary').click()");
+        await Check(web, "document.querySelector('.proposal .primary')?.disabled===false && document.querySelector('.grow').value==='舱门打开。' && document.body.textContent.includes('第一集建议')");
+        await web.ExecuteScriptAsync("document.querySelector('.proposal .primary').click()");
+        await Check(web, "document.querySelector('dialog .compare')?.textContent.includes('一盏红灯')");
+        await web.ExecuteScriptAsync("document.querySelector('dialog .primary').click()");
+        await Check(web, "document.querySelector('.grow').value==='主控室只剩一盏红灯。' && document.documentElement.dataset.busy==='false'");
     }
 }

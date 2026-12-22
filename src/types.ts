@@ -32,6 +32,7 @@ export type Asset = {
   description: string
   episodes: number[] // 1-based
   image?: string
+  imageOutdated?: boolean
 }
 export type Shot = {
   id: string
@@ -42,6 +43,8 @@ export type Shot = {
   dialogue: string
   seconds: number
   video?: Blob
+  videoPrompt?: string
+  videoOutdated?: boolean
   firstFrame?: string
   dubbing?: import('./sound.ts').Dubbing
   synced?: Blob
@@ -56,6 +59,48 @@ export type Episode = {
 }
 export type Script = { title: string; episodes: Episode[] }
 export type Version = Script & { time: number; label: string }
+export type ScriptField = 'title' | 'outline' | 'body'
+// Chat and model-facing episode numbers start at 1. Media is always addressed by stable local id.
+export type WriterTarget = { kind: 'script'; scope: 'all' | number; focus: number; outline: boolean }
+export type ProductionTarget =
+  { kind: 'assets'; asset?: string } | { kind: 'shots' | 'video'; episode: number; shot?: string }
+export type ChatTarget = WriterTarget | ProductionTarget
+type Change = {
+  label: string
+  original: string
+  value: string
+  decision?: 'applied' | 'discarded'
+}
+export type WriterChange = Change & { kind: 'script'; episode: number; field: ScriptField }
+export type ProductionChange = Change &
+  (
+    | { kind: 'assets'; id: string; field: 'description' }
+    | {
+        kind: 'shots'
+        episode: number
+        id: string
+        field: 'camera' | 'description' | 'scene' | 'dialogue' | 'seconds' | 'characters'
+        originalVideoPrompt?: string
+      }
+    | { kind: 'video'; episode: number; id: string; field: 'videoPrompt' }
+  )
+export type ChatChange = WriterChange | ProductionChange
+// Messages are append-only. All episode replies in a review reference the same user message.
+export type ReviewQueue = {
+  questionIndex: number
+  start: number
+  end: number
+  next: number
+  outline: boolean
+}
+export type AgentReply = {
+  provider: Provider
+  target: ChatTarget
+  label: string
+  changes: ChatChange[]
+  review?: { questionIndex: number; summary: string }
+}
+export type ProjectMessage = { role: 'user' | 'assistant'; text: string; chat?: AgentReply; thread?: string }
 export type Project = Script & {
   id: string
   updated: number
@@ -76,6 +121,7 @@ export type Project = Script & {
   media?: 'demo' | 'gemini'
   portrait: string
   shotLength: number
-  messages: { role: 'user' | 'assistant'; text: string }[]
+  messages: ProjectMessage[]
+  scriptReview?: ReviewQueue
 }
 export type Task = 'outline' | 'body' | 'analyze' | 'shots'

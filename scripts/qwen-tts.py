@@ -64,8 +64,8 @@ def download(url, dest, size, digest):
         curl = Path(os.environ["SystemRoot"]) / "System32/curl.exe"
         subprocess.run([
             curl, "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
-            "--connect-timeout", "30", "--retry", "5", "--retry-all-errors",
-            "--speed-time", "90", "--speed-limit", "1024", "--max-filesize", str(size),
+            "--connect-timeout", "60", "--retry", "5", "--retry-all-errors",
+            "--speed-time", "180", "--speed-limit", "1024", "--max-filesize", str(size),
             "--continue-at", "-", "--output", part, url,
         ], check=True)
     if not matches(part, size, digest):
@@ -106,7 +106,7 @@ def install_runtime():
         subprocess.run([PYTHON, "-I", "-m", "ensurepip", "--upgrade"], check=True)
         pip = [PYTHON, "-I", "-m", "pip", "--isolated", "--cache-dir", HOME / "pip-cache"]
         subprocess.run([*pip, "install", "--index-url", "https://pypi.org/simple",
-                        "--timeout", "120", "--retries", "5", "--only-binary=:all:",
+                        "--timeout", "240", "--retries", "5", "--only-binary=:all:",
                         "--no-binary=sox", *requirements], check=True)
         subprocess.run([*pip, "check"], check=True)
     else:

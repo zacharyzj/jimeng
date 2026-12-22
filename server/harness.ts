@@ -103,7 +103,7 @@ export async function harnessStatus(command: Command) {
   try {
     dir = await mkdtemp(join(tmpdir(), 'muxu-dsh-'))
     const args = await harnessArgs(dir, true)
-    const result = await run(command, args, '', dir, AbortSignal.timeout(10000), { env: harnessEnv(dir) })
+    const result = await run(command, args, '', dir, AbortSignal.timeout(20_000), { env: harnessEnv(dir) })
     if (result.split(/\r?\n/).includes('MUXU_DSH:credential-stored')) {
       return { cli: true, ready: true, detail: '已检测到 DeepSeek Harness 本地登录' }
     }

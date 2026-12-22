@@ -31,6 +31,16 @@ function nodes() {
   return info
 }
 
+function imageInfo(id: ComfyImageModel) {
+  const data = nodes()
+  delete data.SaveVideo
+  for (const name of imageNodes[id]) data[name] ??= { input: { required: {} } }
+  data.UNETLoader.input.required.unet_name = [[imageFiles[id].unet]]
+  data.CLIPLoader.input.required.clip_name = [[imageFiles[id].clip]]
+  data.VAELoader.input.required.vae_name = [[imageFiles[id].vae]]
+  return Response.json(data)
+}
+
 type RequestLog = { url: URL; init: RequestInit }
 type OutputFile = { filename: string; subfolder: string; type: string }
 function output(file: OutputFile, key = 'videos', id = wanOutput) {
@@ -103,16 +113,7 @@ test('两种本机图片模型与视频独立检测，按对应端口生成并�
   const { server, calls } = mockComfy(t)
   const ids: ComfyImageModel[] = ['z-image-turbo', 'flux-2-klein-4b']
   server.override = ({ url }, file) => {
-    if (url.pathname === '/object_info') {
-      const id = ids[url.port === '8188' ? 0 : 1]
-      const data = nodes()
-      delete data.SaveVideo
-      for (const name of imageNodes[id]) data[name] ??= { input: { required: {} } }
-      data.UNETLoader.input.required.unet_name = [[imageFiles[id].unet]]
-      data.CLIPLoader.input.required.clip_name = [[imageFiles[id].clip]]
-      data.VAELoader.input.required.vae_name = [[imageFiles[id].vae]]
-      return Response.json(data)
-    }
+    if (url.pathname === '/object_info') return imageInfo(ids[url.port === '8188' ? 0 : 1])
     if (url.pathname.startsWith('/history/'))
       return output({ ...file, filename: file.filename.replace('.mp4', '.png') }, 'images')
     if (url.pathname === '/view')
@@ -329,6 +330,32 @@ test('用户取消时只取消服务端确认的指定任务，取消接口不�
   assert.equal(first(cancel).init.signal?.aborted, false)
   assert.deepEqual(paths().slice(paths().indexOf('/prompt')), ['/prompt', '/history/' + job, cancel])
 })
+
+for (const [kind, minutes] of [
+  ['图片', 60],
+  ['视频', 90],
+] as const) {
+  test('ComfyUI ' + kind + '超时后只取消当前任务并提示等待时长', async (t) => {
+    const { server, paths } = mockComfy(t)
+    const timer = new AbortController()
+    const timeout = AbortSignal.timeout
+    t.mock.method(AbortSignal, 'timeout', (ms: number) =>
+      ms === minutes * 60_000 ? timer.signal : timeout(ms),
+    )
+    server.override = ({ url }) => {
+      if (kind === '图片' && url.pathname === '/object_info') return imageInfo('z-image-turbo')
+      if (url.pathname.startsWith('/history/')) return Response.json({})
+    }
+    server.onWait = () => timer.abort(new DOMException('timeout', 'TimeoutError'))
+    const task =
+      kind === '图片'
+        ? comfyImage({ model: 'z-image-turbo', prompt: '码头', ratio: '16:9', refs: [] }, signal)
+        : comfyVideo(shot, signal)
+    await assert.rejects(task, new RegExp('ComfyUI ' + kind + '生成等待超时.*' + minutes + ' 分钟'))
+    assert.equal(paths().at(-1), '/api/jobs/' + job + '/cancel')
+    assert.equal(signal.aborted, false)
+  })
+}
 
 test('显存溢出和节点错误给出可操作提示，不向用户回传服务端诊断或首帧路径', async (t) => {
   const { server, paths } = mockComfy(t)

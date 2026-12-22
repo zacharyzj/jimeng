@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 
 export type Command = { exe: string; args: string[]; env?: Record<string, string> }
+// Sign-in status and the parallel image capability check should have the same budget.
+export const codexProbeMs = 14_000
 const windows = process.platform === 'win32'
 
 type RunOptions = {

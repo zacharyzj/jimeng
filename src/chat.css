@@ -1,0 +1,198 @@
+.directions.chat-input {
+  display: block;
+  padding: 10px 11px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+.chat-input:focus-within {
+  border-color: #d5fb7266;
+}
+.chat-input .chat-row {
+  gap: 6px;
+}
+.chat-input .chat-model {
+  min-width: 0;
+  flex: 1;
+  justify-content: flex-start;
+  text-align: left;
+  gap: 5px;
+}
+.chat-model span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-row select {
+  max-width: 42%;
+  padding: 5px 2px 5px 6px;
+  font-size: 12px;
+  background: #2b2c31;
+  color: #d5d7dc;
+  text-overflow: ellipsis;
+  border-radius: 7px;
+}
+.chat-row .chat-send {
+  width: 29px;
+  height: 29px;
+  padding: 0;
+  flex: none;
+  border-radius: 50%;
+}
+.chat-row .chat-send:disabled {
+  opacity: 1;
+  background: #41434a;
+  color: #aaaeb6;
+}
+.chat-modes {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--panel);
+  margin-bottom: 9px;
+}
+.chat-modes button {
+  flex: 1;
+  font-size: 12px;
+  padding: 5px 0;
+  border-radius: 6px;
+  color: var(--muted);
+}
+.chat-modes button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--lime-bg);
+}
+.bubble.chat-answer > small {
+  gap: 6px;
+  color: var(--accent);
+  margin-bottom: 5px;
+}
+.chat-answer p,
+.chat-request p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.chat-request {
+  max-height: 25vh;
+  overflow: auto;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--bg);
+}
+.review-range {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+.review-range label {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+.review-range + p b {
+  color: var(--accent);
+}
+.chat-input .resume-review {
+  width: 100%;
+  margin-bottom: 10px;
+  background: var(--lime-bg);
+  color: var(--accent);
+  padding: 7px;
+}
+.proposal {
+  margin-top: 12px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.proposal button {
+  padding: 7px 11px;
+  font-size: 12px;
+}
+.changes {
+  max-height: 54dvh;
+  overflow: auto;
+  padding-right: 5px;
+}
+.changes section + section {
+  margin-top: 20px;
+}
+.changes label {
+  overflow-wrap: anywhere;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 9px;
+}
+.changes input {
+  margin: 0 2px 0 0;
+  width: 16px;
+  height: 16px;
+}
+.compare {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.compare > div {
+  border-radius: 10px;
+  background: var(--bg);
+  padding: 12px 15px;
+}
+.compare p {
+  margin-top: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.compare mark {
+  color: #ffc4b9;
+  background: #ff978918;
+}
+.compare > div + div mark {
+  color: var(--accent);
+  background: var(--lime-bg);
+}
+.pr .pr-card.discussing {
+  border-color: #d5fb7299;
+}
+.pr .pr-card.discussing button[title='与美术讨论'] {
+  color: var(--accent);
+  background: var(--lime-bg);
+}
+.retake-prompt {
+  width: 100%;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.retake-prompt summary {
+  color: var(--accent);
+  cursor: pointer;
+}
+.pr .retake-prompt p {
+  margin: 8px 0;
+  white-space: pre-wrap;
+}
+@media (max-width: 825px) {
+  .helper {
+    grid-template-columns: minmax(0, 1fr) 225px;
+  }
+  .chat-input textarea {
+    height: 54px;
+    margin-bottom: 5px;
+  }
+}
+@media (max-width: 560px) {
+  .helper:has(.chat-modes) {
+    min-height: 320px;
+  }
+  .directions.chat-input {
+    padding: 7px 10px;
+  }
+  .chat-input textarea {
+    height: 42px;
+  }
+  .compare {
+    grid-template-columns: 1fr;
+  }
+}

@@ -1,10 +1,12 @@
 import { spawn } from 'node:child_process'
-import { existsSync, realpathSync } from 'node:fs'
+import fs, { realpathSync } from 'node:fs'
 import { mkdtemp, mkdir, readFile, rm, writeFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { componentRoot as root } from './component-root.ts'
 import { releaseManagedModels } from './comfy-service.ts'
+import { withDeadline } from './deadline.ts'
 import { voices, type SoundTool } from '../src/sound.ts'
+import { musicTimeout, speechTimeout, syncTimeout } from '../src/timeouts.ts'
 
 // Share one GPU queue across all open projects. Queued jobs never start after a cancellation.
 let tail = Promise.resolve()
@@ -24,7 +26,10 @@ const local = join(root, '.local')
 const python = join(local, 'python311', 'Scripts', 'python.exe')
 const scripts = { speech: 'qwen-tts', sync: 'musetalk', music: 'ace-music' } as const
 const labels = { speech: 'Qwen3-TTS', sync: 'MuseTalk', music: 'ACE-Step' }
+const tasks = { speech: '本机配音', sync: '本机口型同步', music: '本机背景音乐生成' }
+const limits = { speech: speechTimeout, sync: syncTimeout, music: musicTimeout }
 const command = (kind: SoundTool) => join(root, 'scripts', scripts[kind] + '.py')
+const installed = (kind: SoundTool) => root && fs.existsSync(python) && fs.existsSync(command(kind))
 const missing = (kind: SoundTool) => ({
   ready: false,
   detail:
@@ -119,10 +124,9 @@ export async function soundStatus() {
   return Object.fromEntries(
     await Promise.all(
       (Object.keys(scripts) as SoundTool[]).map(async (kind) => {
-        const result =
-          root && existsSync(python) && existsSync(command(kind))
-            ? await invoke(kind, 'status', {}, AbortSignal.timeout(12000)).catch(() => undefined)
-            : undefined
+        const result = installed(kind)
+          ? await invoke(kind, 'status', {}, AbortSignal.timeout(20_000)).catch(() => undefined)
+          : undefined
         return [kind, result?.ready ? { ready: true, detail: labels[kind] + ' 已就绪' } : missing(kind)]
       }),
     ),
@@ -145,6 +149,7 @@ function decode(data: unknown, kind: 'audio' | 'video') {
 }
 
 export async function soundRequest(data: Record<string, unknown>, signal: AbortSignal) {
+  signal.throwIfAborted()
   const { kind, text, voice, seconds, prompt } = data
   if (kind !== 'speech' && kind !== 'sync' && kind !== 'music') throw Error('未知的本机制作任务。')
   const args: Record<string, unknown> = {}
@@ -171,9 +176,8 @@ export async function soundRequest(data: Record<string, unknown>, signal: AbortS
       throw Error('请提供音乐描述和 10 至 120 秒的时长。')
     Object.assign(args, { prompt: prompt.trim(), seconds })
   } else if (!data.audio || !data.video) throw Error('请先生成本镜头的视频和配音。')
-  if (!root || !existsSync(python) || !existsSync(command(kind))) throw Error(missing(kind).detail)
-  return renderLocal(signal, async () => {
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(30 * 60_000)])
+  if (!installed(kind)) throw Error(missing(kind).detail)
+  const work = async (deadline: AbortSignal) => {
     const state = await invoke(kind, 'status', {}, deadline)
     if (!state.ready) throw Error(missing(kind).detail)
     const dir = join(local, 'jobs')
@@ -212,5 +216,6 @@ export async function soundRequest(data: Record<string, unknown>, signal: AbortS
     } finally {
       await rm(job, { recursive: true, force: true, maxRetries: 3 })
     }
-  })
+  }
+  return renderLocal(signal, () => withDeadline(signal, limits[kind], tasks[kind], work))
 }

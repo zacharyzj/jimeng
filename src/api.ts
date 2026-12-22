@@ -1,4 +1,5 @@
 import type { Config, status } from '../server/providers.ts'
+import { isTimeout } from './timeouts.ts'
 import { isTextCLI, type ComfyStatus, type ModelOption, type Provider, type TextCLI } from './types.ts'
 
 type Providers = Awaited<ReturnType<typeof status>>
@@ -8,8 +9,9 @@ export type Connections = {
   catalog?: Partial<Record<Exclude<Provider, 'demo'>, ModelOption[]>>
   // Older services may not advertise the two new CLI adapters.
   providers: Omit<Providers, TextCLI> & Partial<Pick<Providers, TextCLI>>
-  models: Omit<Config, 'geminiKey' | 'deepseekKey' | 'preferGeminiCli'>
+  models: Omit<Config, 'geminiKey' | 'deepseekKey' | 'preferGeminiCli' | 'textTimeoutMinutes'>
   preferGeminiCli?: boolean
+  textTimeoutMinutes?: number
   keys: { gemini: boolean; deepseek: boolean }
 }
 export function loginPending(id: Provider, connections?: Connections) {
@@ -30,5 +32,6 @@ export async function api<T = string>(path: string, data: unknown = {}, signal?:
   return result.value
 }
 export function message(e: unknown) {
+  if (isTimeout(e)) return '任务等待超时，请检查网络和模型服务状态后重试。'
   return e instanceof Error ? e.message : '操作失败，请重试。'
 }

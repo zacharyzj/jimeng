@@ -2,13 +2,25 @@ import { api } from './api.ts'
 import { demoResult } from './demo.ts'
 import { readDataURL } from './importFiles.ts'
 import { previewImage, previewVideo } from './preview.ts'
-import { assetsForShot, buildPrompt, imagePrompt, parseResult, videoPrompt } from './skills.ts'
+import { assetsForShot, buildPrompt, imagePrompt, parseResult, videoPrompt, wanPrompt } from './skills.ts'
 import { hasBody, record } from './project.ts'
 import { mediaAgent } from './media.ts'
+import { canReuseImage, sameLook, planImages, type ImageUnit } from './imagePlan.ts'
+import { outfitSheet, splitOutfitSheet } from './outfitSheet.ts'
 import { isTextCLI, type Asset, type Project, type Provider, type Reference, type Task } from './types.ts'
 
 export type Action = Task | 'image' | 'video'
-export type Step = { action: Action; index: number; id?: string; label: string }
+export type Step = { action: Action; index: number; id?: string; label: string; unit?: ImageUnit }
+
+export function imageSteps(p: Project, index: number, units: ImageUnit[]): Step[] {
+  const byId = new Map(p.assets.map((asset) => [asset.id, asset]))
+  return units.map((unit) => {
+    const asset = byId.get(unit.ids[0])!
+    const variants = [asset.variant, unit.second && byId.get(unit.second[0])?.variant].filter(Boolean)
+    const label = [asset.name, variants.join(' / ')].filter(Boolean).join(' · ')
+    return { action: 'image', index, id: asset.id, unit, label: (unit.reuse ? '复用 ' : '制作 ') + label }
+  })
+}
 
 function roleFor(action: Task) {
   return action === 'analyze' ? 'analyst' : action === 'shots' ? 'director' : 'writer'
@@ -24,8 +36,9 @@ export function optionsFor(p: Project, action: Action) {
 
 export function steps(p: Project, action: Action, index: number, id?: string, all = false): Step[] {
   if (action === 'image') {
+    if (!id) return imageSteps(p, index, planImages(p.assets, { kind: 'all' }, 'single'))
     return p.assets
-      .filter((a) => (id ? a.id === id : !a.image))
+      .filter((a) => a.id === id)
       .map((a) => ({
         index,
         action,
@@ -91,7 +104,7 @@ export async function mediaRefs(refs: Reference[]) {
 }
 
 async function videoBlob(data: string) {
-  if (!/^data:video\/(mp4|webm);base64,/.test(data)) throw Error('未收到可用的视频文件。')
+  if (!/^data:video\/(mp4|webm);base64,\S/.test(data)) throw Error('未收到可用的视频文件。')
   return (await fetch(data)).blob()
 }
 
@@ -106,12 +119,45 @@ async function produce(
   if (action === 'image') {
     const agent = mediaAgent(p, 'image')
     const textOnly = provider === 'comfyui' && agent.model !== 'flux-2-klein-4b'
-    const asset = p.assets.find((a) => a.id === id)!
+    const unit = step.unit
+    const byId = new Map(p.assets.map((a) => [a.id, a]))
+    const asset = byId.get(id!)
+    const second = unit?.second && byId.get(unit.second[0])
+    const changed = '资产清单已变动，请重新选择待生成的造型。'
+    if (!asset || (unit?.second && !second)) throw Error(changed)
+    if (unit) {
+      const validate = (target: Asset, ids: string[]) => {
+        if (ids[0] !== target.id || target.image) throw Error(changed)
+        for (const copy of ids.slice(1)) {
+          const other = byId.get(copy)
+          if (!other || other.image || !sameLook(target, other)) throw Error(changed)
+        }
+      }
+      validate(asset, unit.ids)
+      if (second) validate(second, unit.second!)
+      if (unit.reuse) {
+        const source = byId.get(unit.reuse)
+        if (second || !source || !canReuseImage(source, asset)) throw Error(changed)
+        return {
+          assets: p.assets.map((a) =>
+            unit.ids.includes(a.id) ? { ...a, image: source.image, imageOutdated: undefined } : a,
+          ),
+        }
+      }
+    }
+    const sheet = second && outfitSheet(p, asset, second)
     const portrait = asset.kind === 'character' && p.portrait.includes('三视图')
-    const ratio = portrait ? '16:9' : asset.kind === 'character' ? '3:4' : p.ratio
+    const ratio = sheet?.ratio ?? (portrait ? '16:9' : asset.kind === 'character' ? '3:4' : p.ratio)
     const previous =
       asset.kind === 'character'
-        ? p.assets.find((a) => a.kind === 'character' && a.name === asset.name && a.id !== id && a.image)
+        ? p.assets.find(
+            (a) =>
+              a.kind === 'character' &&
+              a.name.trim() === asset.name.trim() &&
+              a.id !== id &&
+              a.image &&
+              !a.imageOutdated,
+          )
         : null
     const image =
       provider === 'demo'
@@ -121,10 +167,12 @@ async function produce(
             {
               ...agent,
               prompt:
-                (provider === 'comfyui' && !textOnly
-                  ? '图1仅提供画面风格。' + (previous ? '图2是同一角色，保持面部特征一致。' : '') + '\n'
+                (!textOnly && (provider === 'comfyui' || previous)
+                  ? '图1仅提供画面风格。' +
+                    (previous ? '图2是同一角色，保持面部特征一致。服装以本次设计为准。' : '') +
+                    '\n'
                   : '') +
-                imagePrompt(p, asset) +
+                (sheet?.prompt ?? imagePrompt(p, asset)) +
                 '\n' +
                 instruction,
               ratio,
@@ -134,12 +182,32 @@ async function produce(
             },
             signal,
           )
-    return { assets: p.assets.map((a) => (a.id === id ? { ...a, image } : a)) }
+    if (!sheet && !/^data:image\/[\w.+-]+;base64,\S/.test(image)) throw Error('未收到可用的图片文件。')
+    signal.throwIfAborted()
+    // Commit both halves together, only after the entire sheet decodes and splits.
+    const [firstImage, secondImage] =
+      sheet && second
+        ? provider === 'demo'
+          ? [image, await previewImage(p, second)]
+          : await splitOutfitSheet(image, sheet.axis)
+        : [image]
+    return {
+      assets: p.assets.map((a) => {
+        const result =
+          a.id === id || unit?.ids.includes(a.id)
+            ? firstImage
+            : unit?.second?.includes(a.id)
+              ? secondImage
+              : undefined
+        return result ? { ...a, image: result, imageOutdated: undefined } : a
+      }),
+    }
   }
   if (action === 'video') {
     const episode = p.episodes[index]
     const shot = episode.shots.find((s) => s.id === id)!
-    const visuals = assetsForShot(p, shot).filter((a) => a.image)
+    const designs = assetsForShot(p, shot)
+    const visuals = designs.filter((a) => a.image)
     if (provider === 'comfyui') {
       // The first frame anchors the whole clip. Prefer a scene over concept
       // sheets with several views of the same person, and use props last.
@@ -160,18 +228,7 @@ async function produce(
               ...mediaAgent(p, 'video'),
               prompt:
                 provider === 'comfyui'
-                  ? [
-                      shot.description,
-                      shot.camera,
-                      shot.scene,
-                      instruction,
-                      p.style.prompt,
-                      ...visuals.slice(0, 3).map((a) => a.name + ' ' + a.description),
-                      p.memoryEnabled && p.memory,
-                    ]
-                      .filter(Boolean)
-                      .join('。')
-                      .slice(0, 950)
+                  ? wanPrompt(p, shot, instruction, shot.videoPrompt?.trim() ? designs : visuals)
                   : videoPrompt(p, shot) + '\n' + instruction,
               ratio: p.ratio,
               seconds: shot.seconds,
@@ -179,7 +236,9 @@ async function produce(
             },
             signal,
           ).then(videoBlob)
-    const shots = episode.shots.map((s) => (s.id === id ? { ...s, video, synced: undefined } : s))
+    const shots = episode.shots.map((s) =>
+      s.id === id ? { ...s, video, synced: undefined, videoOutdated: undefined } : s,
+    )
     return { episodes: p.episodes.map((e, i) => (i === index ? { ...e, shots } : e)) }
   }
   if (provider === 'comfyui') throw Error('ComfyUI 仅支持生成图片和视频。')
@@ -227,7 +286,7 @@ export async function perform(p: Project, step: Step, instruction: string, signa
           b.variant === a.variant &&
           a.description === b.description,
       )
-      return old ? { ...a, image: old.image } : a
+      return old ? { ...a, image: old.image, imageOutdated: old.imageOutdated } : a
     })
   }
   if (step.action === 'body' && p.assets.length) next.stale = true
