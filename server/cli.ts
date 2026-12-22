@@ -168,6 +168,7 @@ export async function cliText(
   refs: { mime_type: string; data: string }[],
   model: string | undefined,
   signal: AbortSignal,
+  effort?: string,
 ): Promise<string> {
   const command = findCLI(name)
   if (!command) throw new Error('请先安装 ' + name + ' CLI 并登录。')
@@ -183,9 +184,10 @@ export async function cliText(
       files.push(filename)
     }
     const input = '你是短剧编创助手。只直接输出所需内容，禁止调用工具和执行命令。\n' + prompt
-    if (name === 'antigravity') return await antigravityText(command, input, dir, signal)
-    if (name === 'harness') return await harnessText(command, input, dir, signal)
+    if (name === 'antigravity') return await antigravityText(command, input, dir, signal, model, effort)
+    if (name === 'harness') return await harnessText(command, input, dir, signal, model, effort)
     if (name === 'codex') {
+      if (effort) options.push('-c', 'model_reasoning_effort=' + JSON.stringify(effort))
       const args = [...codexOptions, ...options, ...files.flatMap((file) => ['--image', file]), '-']
       return await run(command, args, input, dir, signal)
     }
@@ -199,6 +201,19 @@ export async function cliText(
       JSON.stringify({
         hooksConfig: { enabled: false },
         tools: { core: [] },
+        modelConfigs:
+          model && effort
+            ? {
+                customOverrides: [
+                  {
+                    match: { model },
+                    modelConfig: {
+                      generateContentConfig: { thinkingConfig: { thinkingLevel: effort.toUpperCase() } },
+                    },
+                  },
+                ],
+              }
+            : undefined,
       }),
     )
     const args = [

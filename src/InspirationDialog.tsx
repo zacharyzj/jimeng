@@ -5,12 +5,14 @@ import type { Connections } from './api.ts'
 import { inspirationPrompt, offlineInspiration, readInspiration } from './inspiration.ts'
 import type { Brief } from './inspiration.ts'
 import { labels } from './project.ts'
-import { providerIds, type Provider, type Style } from './types.ts'
+import { providerIds, type AgentOptions, type Provider, type Style } from './types.ts'
+import { optionSummary, invalidOptions } from './agentSettings.ts'
 import { AgentSelect, Modal } from './ui.tsx'
 
 type Props = {
   brief: Brief & { style: Style }
   writer: Provider
+  writerOptions?: AgentOptions
   connections?: Connections
   configure: () => void
   close: () => void
@@ -18,7 +20,16 @@ type Props = {
   apply: (value: string) => void
 }
 
-export function InspirationDialog({ brief, writer, connections, configure, close, occupied, apply }: Props) {
+export function InspirationDialog({
+  brief,
+  writer,
+  writerOptions,
+  connections,
+  configure,
+  close,
+  occupied,
+  apply,
+}: Props) {
   const [choice, setChoice] = useState<Provider>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -31,7 +42,10 @@ export function InspirationDialog({ brief, writer, connections, configure, close
     providerIds.find((id) => loginPending(id, connections))
   const provider = choice ?? (writer === 'demo' ? (available ?? (connections ? 'demo' : 'codex')) : writer)
   const offline = provider === 'demo'
-  const ready = canUse(provider, connections)
+  const options = provider === writer ? writerOptions : undefined
+  const summary = optionSummary(provider, options, connections)
+  const invalid = invalidOptions(provider, options, connections)
+  const ready = canUse(provider, connections) && !invalid
 
   function cancel() {
     request.current?.abort()
@@ -48,7 +62,11 @@ export function InspirationDialog({ brief, writer, connections, configure, close
       const value = offline
         ? offlineInspiration(brief)
         : readInspiration(
-            await api('text', { provider, prompt: inspirationPrompt(brief), refs: [] }, controller.signal),
+            await api(
+              'text',
+              { ...options, provider, prompt: inspirationPrompt(brief), refs: [] },
+              controller.signal,
+            ),
           )
       if (controller.signal.aborted) return
       if (occupied) setPreview(value)
@@ -96,17 +114,20 @@ export function InspirationDialog({ brief, writer, connections, configure, close
                 />
               )}
             </label>
+            {summary && <small>{summary}</small>}
             <small>
               {loginPending(provider, connections) && '登录待验证，生成时将由本机 CLI 确认。'}
               {offline
                 ? (available ? '' : '尚未接入编剧 Agent。') + '使用所选风格的本地示例，不调用模型。'
                 : !connections
                   ? '正在检查模型接入情况，也可以选择离线演示。'
-                  : !ready
-                    ? '请先接入 ' + labels[provider] + '，或切换到其他编剧。'
-                    : '仅发送风格名称与描述、观众、集数和画面比例。调用 ' +
-                      labels[provider] +
-                      ' 可能产生费用。'}
+                  : invalid
+                    ? '当前列表不支持已保存的编剧设置，请返回「生成设置」修改。'
+                    : !ready
+                      ? '请先接入 ' + labels[provider] + '，或切换到其他编剧。'
+                      : '仅发送风格名称与描述、观众、集数和画面比例。调用 ' +
+                        labels[provider] +
+                        ' 可能产生费用。'}
               {occupied && ' 已有创作构想，生成后可先预览。'}
             </small>
             {error && (

@@ -14,7 +14,7 @@ export function cliEnv() {
   const env = { ...process.env }
   for (const key of Object.keys(env)) {
     if (
-      /^(DEEPSEEK_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|ELECTRON_RUN_AS_NODE|MUXU_DESKTOP_TICKET|NODE_OPTIONS)$/i.test(
+      /^(DEEPSEEK_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|OPENAI_API_KEY|CODEX_API_KEY|ANTHROPIC_API_KEY|ELECTRON_RUN_AS_NODE|MUXU_DESKTOP_TICKET|NODE_OPTIONS)$/i.test(
         key,
       )
     )

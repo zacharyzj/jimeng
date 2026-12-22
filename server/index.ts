@@ -5,7 +5,13 @@ import { readFile } from 'node:fs/promises'
 import { extname, resolve, sep } from 'node:path'
 import { getAsset, isSea } from 'node:sea'
 import { fileURLToPath } from 'node:url'
-import { generate, generateImage, generateVideo, login, status } from './providers.ts'
+import { generate, generateImage, generateVideo, login, status, usesGeminiCLI } from './providers.ts'
+import { loadCatalog, checkedOptions, transportCatalog } from './catalog.ts'
+import { antigravityImageCommand, codexImageCommand } from './media.ts'
+import { comfyStatus } from './comfy.ts'
+import { installed, launchComfy } from './comfy-service.ts'
+import { renderLocal, soundRequest, soundStatus } from './local-render.ts'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { Config } from './providers.ts'
 import type { Reference } from '../src/types.ts'
 
@@ -35,12 +41,18 @@ const dev =
     ? await (
         await import('vite')
       ).createServer({
-        server: { middlewareMode: true, hmr: false },
+        server: {
+          middlewareMode: true,
+          hmr: { host: '127.0.0.1', port: 21000 + port },
+          watch: { ignored: ['**/.local/**', '**/release/**'] },
+          fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/.local/**'] },
+        },
       })
     : null
 
 // Secrets stay in the local Node process. No unsafe redirects, remote hosts or shell parameters.
 let config: Config = {}
+let catalog = transportCatalog(usesGeminiCLI(config))
 const fields = [
   'geminiKey',
   'deepseekKey',
@@ -64,6 +76,22 @@ async function body(req: IncomingMessage) {
 }
 
 async function api(path: string, data: Record<string, unknown>, signal: AbortSignal) {
+  if (path === '/api/sound-status') return soundStatus()
+  if (path === '/api/sound') return soundRequest(data, signal)
+  if (path === '/api/start-comfy') {
+    const current = await comfyStatus()
+    if (current.port) return current
+    signal.throwIfAborted()
+    const child = launchComfy(true)
+    for (let i = 0; i < 90; i++) {
+      await delay(1000, undefined, { signal })
+      const status = await comfyStatus()
+      if (status.port) return status
+      if (child.exitCode !== null || !child.pid)
+        throw Error('启动失败，请检查 8188 端口和 .local/comfy.log。')
+    }
+    throw Error('ComfyUI 尚在启动，请稍后刷新状态，或查看 .local/comfy.log。')
+  }
   if (path === '/api/config') {
     const next = { ...config }
     if (typeof data.preferGeminiCli === 'boolean') next.preferGeminiCli = data.preferGeminiCli
@@ -80,8 +108,23 @@ async function api(path: string, data: Record<string, unknown>, signal: AbortSig
   }
   if (path === '/api/status' || path === '/api/config') {
     const { geminiKey, deepseekKey, preferGeminiCli, ...models } = config
+    const snapshot = config
+    const [providers, choices, imageCli, codexCli, comfyui] = await Promise.all([
+      status(snapshot),
+      loadCatalog(usesGeminiCLI(snapshot), data.refresh === true),
+      antigravityImageCommand(data.refresh === true).catch(() => undefined),
+      codexImageCommand(data.refresh === true).catch(() => undefined),
+      comfyStatus(),
+    ])
+    if (snapshot === config) catalog = choices
     return {
-      providers: await status(config),
+      providers,
+      catalog: choices,
+      media: {
+        antigravityImage: !!imageCli,
+        codexImage: !!codexCli,
+        comfyui: { ...comfyui, canStart: !comfyui.port && installed() },
+      },
       desktop,
       models,
       preferGeminiCli,
@@ -113,11 +156,14 @@ async function api(path: string, data: Record<string, unknown>, signal: AbortSig
       provider === 'antigravity' ||
       provider === 'harness')
   ) {
-    return generate(provider, prompt, refs, config, signal)
+    return generate(provider, prompt, refs, config, signal, checkedOptions(provider, data, catalog))
   }
   if (typeof ratio !== 'string' || !['21:9', '16:9', '4:3', '1:1', '3:4', '9:16'].includes(ratio))
     throw Error('画面比例不正确。')
-  if (path === '/api/image') return generateImage(prompt, refs, ratio, config, signal)
+  if (path === '/api/image') {
+    const make = () => generateImage(prompt, refs, ratio, config, signal, data)
+    return provider === 'comfyui' ? renderLocal(signal, make) : make()
+  }
   if (
     path === '/api/video' &&
     typeof seconds === 'number' &&
@@ -125,7 +171,8 @@ async function api(path: string, data: Record<string, unknown>, signal: AbortSig
     seconds >= 3 &&
     seconds <= 15
   ) {
-    return generateVideo(prompt, refs, ratio, seconds, config, signal)
+    const make = () => generateVideo(prompt, refs, ratio, seconds, config, signal, data)
+    return provider === 'comfyui' ? renderLocal(signal, make) : make()
   }
   throw Error('不支持此请求。')
 }

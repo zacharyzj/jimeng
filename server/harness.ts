@@ -25,7 +25,7 @@ export async function apply(ctx) {
 
 const textOnly = `
 export const inject = ['tools', 'deepseekAccount', 'agentDefaultModel']
-export async function apply(ctx) {
+export async function apply(ctx, expected) {
   try {
     const {status} = await ctx.deepseekAccount.getState()
     if (status !== 'credential-stored') {
@@ -33,7 +33,10 @@ export async function apply(ctx) {
       ctx.get('appExit')(1)
       return
     }
-    if (ctx.agentDefaultModel.currentSelection().provider !== 'deepseek-account') {
+    const selected = ctx.agentDefaultModel.currentSelection()
+    if (selected.provider !== 'deepseek-account' || selected.model !== expected.model ||
+        (expected.reasoningEffort && selected.reasoningEffort !== expected.reasoningEffort)) {
+      process.stderr.write('MUXU_DSH:selection-mismatch\\n')
       ctx.get('appExit')(1)
       return
     }
@@ -46,22 +49,29 @@ export async function apply(ctx) {
 }
 `
 
-export async function harnessArgs(dir: string, probe: boolean) {
+export async function harnessArgs(dir: string, probe: boolean, model?: string, effort?: string) {
   const plugin = join(dir, 'studio.mjs')
   const patch = join(dir, 'studio.yml')
+  // Each headless invocation starts a new agent. Do not call saveSelection(),
+  // which would overwrite the user's own Harness profile.
+  const selection = {
+    provider: 'deepseek-account',
+    model: model || 'deepseek-flash',
+    ...(effort ? { reasoningEffort: effort } : {}),
+  }
   const rows: unknown[] = [
     ...['credentials', 'authorization', 'deepseek-account'].map((id) => ({ id, disabled: false })),
     ...['session-title-llm', 'agent-instructions', 'skill-filesystem', 'tool-web'].map((id) => ({
       id,
       disabled: true,
     })),
-    { id: 'agent-default-model', config: { provider: 'deepseek-account', model: 'deepseek-flash' } },
+    { id: 'agent-default-model', config: selection },
     { id: 'session-persistence-jsonl', config: { root: join(dir, 'sessions') } },
     {
       id: 'system-prompt',
       config: { personaPrefix: '你是中文短剧编创助手。只输出用户要求的正文，不使用工具。' },
     },
-    { insert: [{ id: 'muxu-writing', name: pathToFileURL(plugin).href }] },
+    { insert: [{ id: 'muxu-writing', name: pathToFileURL(plugin).href, config: selection }] },
   ]
   if (probe) {
     // No task runner or model provider is needed just to query the local state.
@@ -113,15 +123,24 @@ export async function harnessStatus(command: Command) {
   }
 }
 
-export async function harnessText(command: Command, input: string, cwd: string, signal: AbortSignal) {
+export async function harnessText(
+  command: Command,
+  input: string,
+  cwd: string,
+  signal: AbortSignal,
+  model?: string,
+  effort?: string,
+) {
   signal.throwIfAborted()
-  const args = await harnessArgs(cwd, false)
+  const args = await harnessArgs(cwd, false, model, effort)
   let signedOut = false
+  let mismatch = false
   try {
     const answer = await run(command, args, input, cwd, signal, {
       env: harnessEnv(cwd),
       onStderr: (text) => {
         signedOut = text.includes('MUXU_DSH:signed-out')
+        mismatch = text.includes('MUXU_DSH:selection-mismatch')
       },
     })
     if (answer) return answer
@@ -129,5 +148,6 @@ export async function harnessText(command: Command, input: string, cwd: string, 
     signal.throwIfAborted()
   }
   if (signedOut) throw new Error('请在 DeepSeek Harness 登录账号，然后刷新状态。')
+  if (mismatch) throw new Error('DeepSeek Harness 未能应用所选模型或思考强度，请检查版本和模型设置。')
   throw new Error('DeepSeek Harness 未能完成生成，请检查 CLI 版本、账号状态或可用额度。')
 }

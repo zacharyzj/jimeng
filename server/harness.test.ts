@@ -51,6 +51,10 @@ test('Harness 只从 stdin 读取文本，未登录、取消与异常退出不�
   )
   assert.equal(await harnessText(cmd, value, cwd, signal), '剧本正文')
   const rows = JSON.parse(await readFile(join(cwd, 'studio.yml'), 'utf8'))
+  assert.deepEqual(rows.find((r: { id: string }) => r.id === 'agent-default-model').config, {
+    provider: 'deepseek-account',
+    model: 'deepseek-flash',
+  })
   assert.equal(
     rows.find((r: { id: string }) => r.id === 'session-persistence-jsonl').config.root,
     join(cwd, 'sessions'),
@@ -67,16 +71,54 @@ test('Harness 只从 stdin 读取文本，未登录、取消与异常退出不�
   await assert.rejects(harnessText(cmd, value, cwd, AbortSignal.abort()), { name: 'AbortError' })
 })
 
+test('Harness 每次生成使用独立账号模型和思考强度，重置为默认时不沿用上一轮设置', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), '幕序 分工-'))
+  t.after(() => rm(cwd, { recursive: true, force: true, maxRetries: 3 }))
+  const cmd = fake("console.log(JSON.stringify(row('agent-default-model').config))")
+  for (const [model, effort] of [
+    ['deepseek-v4-pro', 'max'],
+    ['deepseek-flash', 'off'],
+    ['deepseek-v4-pro', 'low'],
+    ['deepseek-flash', 'high'],
+    ['deepseek-v4-pro', ''],
+  ]) {
+    const result = await harnessText(cmd, '写作', cwd, AbortSignal.timeout(4000), model, effort)
+    assert.deepEqual(JSON.parse(result), {
+      provider: 'deepseek-account',
+      model,
+      ...(effort ? { reasoningEffort: effort } : {}),
+    })
+  }
+  await assert.rejects(
+    harnessText(
+      fake("console.error('MUXU_DSH:selection-mismatch');process.exitCode=1"),
+      '写作',
+      cwd,
+      AbortSignal.timeout(4000),
+      'deepseek-v4-pro',
+      'max',
+    ),
+    /模型或思考强度/,
+  )
+})
+
 test('Harness 仅在账号路由和无工具保护就绪后允许启动文字任务', async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), '幕序 保护-'))
   t.after(() => rm(cwd, { recursive: true, force: true, maxRetries: 3 }))
-  await harnessArgs(cwd, false)
+  await harnessArgs(cwd, false, 'deepseek-v4-pro', 'max')
+  const rows = JSON.parse(await readFile(join(cwd, 'studio.yml'), 'utf8'))
+  const expected = rows.find((r: { insert?: unknown[] }) => r.insert).insert[0].config
+  assert.deepEqual(expected, {
+    provider: 'deepseek-account',
+    model: 'deepseek-v4-pro',
+    reasoningEffort: 'max',
+  })
   const plugin = await import(pathToFileURL(join(cwd, 'studio.mjs')).href)
   const called: string[] = []
   let guard: () => string = () => ''
   const ctx = {
     deepseekAccount: { getState: async () => ({ status: 'credential-stored' }) },
-    agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek-official' }) },
+    agentDefaultModel: { currentSelection: () => ({ ...expected, provider: 'deepseek-official' }) },
     get: () => () => called.push('exit'),
     provide: (key: string) => called.push(key),
     tools: {
@@ -87,10 +129,17 @@ test('Harness 仅在账号路由和无工具保护就绪后允许启动文字任
     },
     on: () => {},
   }
-  await plugin.apply(ctx)
-  ctx.agentDefaultModel.currentSelection = () => ({ provider: 'deepseek-account' })
-  await plugin.apply(ctx)
-  assert.deepEqual(called, ['exit', 'guard', 'muxuTextOnly'])
+  const diagnostics = t.mock.method(process.stderr, 'write', () => true)
+  await plugin.apply(ctx, expected)
+  ctx.agentDefaultModel.currentSelection = () => ({ ...expected, model: 'deepseek-flash' })
+  await plugin.apply(ctx, expected)
+  ctx.agentDefaultModel.currentSelection = () => ({ ...expected, reasoningEffort: 'high' })
+  await plugin.apply(ctx, expected)
+  ctx.agentDefaultModel.currentSelection = () => expected
+  await plugin.apply(ctx, expected)
+  assert.equal(diagnostics.mock.callCount(), 3)
+  diagnostics.mock.restore()
+  assert.deepEqual(called, ['exit', 'exit', 'exit', 'guard', 'muxuTextOnly'])
   assert.ok(guard())
 })
 

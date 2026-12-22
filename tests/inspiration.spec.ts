@@ -75,7 +75,7 @@ test('载入示例遵循当前编剧，自定义风格失败可重试，确认�
   await page.locator('.style-upload input').setInputFiles('public/styles/0.jpg')
   await click('保存并使用')
   await page.getByTitle('生成设置').click()
-  await page.getByLabel('剧本编剧').selectOption('deepseek')
+  await page.getByLabel('剧本编剧', { exact: true }).selectOption('deepseek')
   await click('完成')
   await idea.fill('私有构想')
   await click('载入示例')

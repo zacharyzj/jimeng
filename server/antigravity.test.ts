@@ -47,6 +47,30 @@ test('Antigravity 单轮流式协议只取最终正文，拒绝工具调用且�
   assert.equal(await antigravityText(fake(script), text, tmpdir(), AbortSignal.timeout(5000)), '最终剧本')
 })
 
+test('Antigravity 将本次模型与档位作为独立参数传入，不修改 CLI 偏好', async () => {
+  const signal = AbortSignal.timeout(5000)
+  const check = [
+    "const assert = require('node:assert/strict');",
+    "assert.deepEqual(args.slice(0,4),['--model','gemini-4-neon','--effort','xhigh']);",
+    "assert.equal(args.filter(a=>a==='--effort').length,1);",
+    "assert.equal(JSON.parse(input).message.content,'--effort low');",
+    "console.log(JSON.stringify({event:'result',result:{status:'SUCCESS',response:'结果'}}));",
+  ].join('\n')
+  assert.equal(
+    await antigravityText(fake(check), '--effort low', tmpdir(), signal, 'gemini-4-neon', 'xhigh'),
+    '结果',
+  )
+  const fixed = fake(
+    "if(args.includes('--effort'))process.exit(1);console.log(JSON.stringify({event:'result',result:{status:'SUCCESS',response:args[1]}}));",
+  )
+  assert.equal(
+    await antigravityText(fixed, '测试', tmpdir(), signal, 'gemini-pro-orchestrator'),
+    'gemini-pro-orchestrator',
+  )
+  await assert.rejects(antigravityText(fixed, '测试', tmpdir(), signal, '--settings'), /模型 ID/)
+  await assert.rejects(antigravityText(fixed, '测试', tmpdir(), signal, 'gemini-4-neon', 'bogus'), /思考强度/)
+})
+
 test('Antigravity 不保留失败结果、过程消息或账号诊断，取消时不启动进程', async () => {
   for (const script of [
     "console.log('private');",

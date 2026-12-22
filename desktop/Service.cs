@@ -29,6 +29,7 @@ internal static class Service
             RedirectStandardOutput = true,
             RedirectStandardError = true
         };
+        options.EnvironmentVariables["MUXU_STUDIO_HOME"] = Program.Home;
         if (desktop)
         {
             options.EnvironmentVariables["PORT"] = Program.Port.ToString();

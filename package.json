@@ -1,6 +1,6 @@
 {
   "name": "jimeng-studio",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -8,6 +8,15 @@
   },
   "scripts": {
     "dev": "node server/index.ts --dev",
+    "comfy:setup": "node scripts/setup-comfy.mjs",
+    "comfy:images": "node scripts/setup-comfy.mjs images",
+    "comfy:start": "node scripts/start-comfy.mjs",
+    "comfy:test": "node scripts/test-comfy.mjs",
+    "local:speech": "node scripts/setup-local.mjs speech",
+    "local:sync": "node scripts/setup-local.mjs sync",
+    "local:music": "node scripts/setup-local.mjs music",
+    "local:link": "node scripts/link-local.mjs",
+    "package:tools": "node scripts/package-local-tools.mjs",
     "start": "node server/index.ts",
     "format": "prettier --write src server scripts tests *.ts index.html",
     "check": "tsc --noEmit",

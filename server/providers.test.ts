@@ -34,6 +34,36 @@ test('DeepSeek passes inline images and a custom model, never a key in the URL o
   assert.doesNotMatch(JSON.stringify(calls[0].body), /secret/)
 })
 
+test('concurrent roles override DeepSeek independently and leave the service default intact', async (t) => {
+  const calls = mockAPI(t, { choices: [{ message: { content: '剧本' } }] })
+  const shared = { ...config, deepseekModel: 'default-model' }
+  await Promise.all([
+    generate('deepseek', '编剧', [], shared, signal, { model: 'deepseek-v4-pro', effort: 'max' }),
+    generate('deepseek', '导演', [], shared, signal, { model: 'deepseek-flash', effort: 'off' }),
+    generate('deepseek', '美术', [], shared, signal),
+  ])
+  assert.deepEqual(
+    calls.map(({ body }) => [body.model, body.thinking, body.reasoning_effort]),
+    [
+      ['deepseek-v4-pro', { type: 'enabled' }, 'max'],
+      ['deepseek-flash', { type: 'disabled' }, undefined],
+      ['default-model', undefined, undefined],
+    ],
+  )
+  assert.equal(shared.deepseekModel, 'default-model')
+})
+
+test('Gemini uses a role-specific model and thinking level only for that request', async (t) => {
+  const calls = mockAPI(t, { steps: [{ type: 'model_output', content: [{ type: 'text', text: '大纲' }] }] })
+  const shared = { ...config, geminiModel: 'default-model' }
+  await generate('gemini', '编剧', [], shared, signal, { model: 'gemini-4-neon', effort: 'medium' })
+  await generate('gemini', '导演', [], shared, signal)
+  assert.equal(calls[0].body.model, 'gemini-4-neon')
+  assert.deepEqual(calls[0].body.generation_config, { thinking_level: 'medium' })
+  assert.equal(calls[1].body.model, 'default-model')
+  assert.equal(calls[1].body.generation_config, undefined)
+})
+
 test('Gemini reads only model output and forwards reference image and video', async (t) => {
   const calls = mockAPI(t, {
     status: 'completed',
@@ -85,6 +115,75 @@ test('Gemini media uses the requested format and vertical framing, and returns d
       { type: 'video', delivery: 'uri', aspect_ratio: '9:16', duration: '12s' },
     ],
   )
+})
+
+test('image and video agents use independent models and correctly named resolution fields', async (t) => {
+  const calls = mockAPI(t, {
+    steps: [
+      {
+        type: 'model_output',
+        content: [
+          { type: 'image', mime_type: 'image/png', data: 'YQ==' },
+          { type: 'video', mime_type: 'video/mp4', data: 'Yg==' },
+        ],
+      },
+    ],
+  })
+  const shared = { ...config, imageModel: 'my-image', videoModel: 'my-video' }
+  const image = { provider: 'gemini', model: 'gemini-nano-banana-2.1', resolution: '2K' }
+  const video = { provider: 'gemini', model: 'gemini-omni-1.2-flash', resolution: '1080p' }
+  const outputs = await Promise.all([
+    generateImage('角色', [photo], '3:4', shared, signal, image),
+    generateVideo('分镜', [photo], '21:9', 6, shared, signal, video),
+  ])
+  assert.deepEqual(outputs, [photo.data, clip.data])
+  assert.deepEqual(
+    calls.map((c) => c.body.model),
+    [image.model, video.model],
+  )
+  assert.deepEqual(calls[0].body.response_format, { type: 'image', aspect_ratio: '3:4', image_size: '2K' })
+  assert.deepEqual(calls[1].body.response_format, {
+    type: 'video',
+    aspect_ratio: '16:9',
+    duration: '6s',
+    delivery: 'uri',
+    resolution: '1080p',
+  })
+  assert.deepEqual(
+    calls.map((c) => c.body.store),
+    [false, true],
+  )
+  assert.equal(shared.imageModel, 'my-image')
+  assert.equal(shared.videoModel, 'my-video')
+})
+
+test('unsupported media requests fail before any network request or service fallback', async (t) => {
+  const calls = mockAPI(t, {})
+  for (const provider of ['codex', 'antigravity', 'demo', 'harness', 'unknown', null]) {
+    await assert.rejects(generateVideo('镜头', [], '9:16', 4, config, signal, { provider }), /不支持视频/)
+  }
+  await assert.rejects(
+    generateImage('人物', [clip], '3:4', config, signal, { provider: 'antigravity' }),
+    /参考图/,
+  )
+  await assert.rejects(
+    generateImage('人物', [], '3:4', config, signal, { provider: 'antigravity', model: 'other' }),
+    /内置图片工具/,
+  )
+  await assert.rejects(
+    generateVideo('镜头', [], '9:16', 4, config, signal, { model: 'gemini-nano-banana-3' }),
+    /类型/,
+  )
+  for (const request of [
+    { model: 'gemini-nano-banana-2.1', resolution: '8K' },
+    { model: 'gemini-nano-banana-3', resolution: '720p' },
+    { model: '--settings' },
+    { model: 42 },
+    { resolution: '2K' },
+    { provider: 'codex', resolution: '1K' },
+  ])
+    await assert.rejects(generateImage('场景', [], '9:16', config, signal, request))
+  assert.equal(calls.length, 0)
 })
 
 const videoResult = (uri: string) =>
@@ -217,6 +316,7 @@ test('CLI uses isolated files, fixed options and stdin without shell or @path ex
       const response = JSON.stringify({
         args, input: fs.readFileSync(0, 'utf8'), cwd: process.cwd(), key: process.env.DEEPSEEK_API_KEY,
         image: fs.readFileSync('reference-0.png', 'utf8'),
+        settings: args.includes('--prompt') && JSON.parse(fs.readFileSync('.gemini/settings.json', 'utf8')),
         policy: args.includes('--admin-policy') && fs.readFileSync(args[args.indexOf('--admin-policy') + 1], 'utf8')
       })
       console.log(args.includes('--prompt') ? JSON.stringify({ response }) : response)
@@ -239,7 +339,14 @@ test('CLI uses isolated files, fixed options and stdin without shell or @path ex
   assert.equal(connected.ready, true)
   assert.match(connected.detail, /CLI/)
   for (const name of ['codex', 'gemini'] as const) {
-    const result = JSON.parse(await generate(name, '/auth @private & echo demo', [photo], preference, signal))
+    const model = name === 'codex' ? 'gpt-6.3-astra' : 'gemini-3.1-pro-preview'
+    const result = JSON.parse(
+      await generate(name, '/auth @private & echo demo', [photo], preference, signal, {
+        model,
+        effort: 'high',
+      }),
+    )
+    assert.equal(result.args[result.args.indexOf('--model') + 1], model)
     assert.doesNotMatch(result.args.join(' '), /echo|private/)
     assert.match(result.input, /echo demo/)
     assert.equal(result.image, 'a')
@@ -249,9 +356,16 @@ test('CLI uses isolated files, fixed options and stdin without shell or @path ex
       assert.doesNotMatch(result.input, /@private/)
       assert.match(result.input, /@reference-0.png/)
       assert.match(result.policy, /deny/)
+      assert.deepEqual(result.settings.modelConfigs.customOverrides, [
+        {
+          match: { model },
+          modelConfig: { generateContentConfig: { thinkingConfig: { thinkingLevel: 'HIGH' } } },
+        },
+      ])
     } else {
       assert.ok(result.args.includes('read-only'))
       assert.ok(result.args.includes('--ignore-user-config'))
+      assert.ok(result.args.includes('model_reasoning_effort="high"'))
     }
   }
   assert.equal(calls.length, 0)

@@ -85,3 +85,51 @@ test('模型接入 · 手动登录、刷新、修改模型和清除密钥', asyn
   expect(logins).toEqual(['codex'])
   expect(unexpected).toEqual([])
 })
+
+test('重启时只恢复自定义模型和 CLI 偏好，密钥不落盘也不会自动提交', async ({ page }) => {
+  const requests: Record<string, unknown>[] = []
+  const initial = {
+    providers: {
+      codex: { ready: false },
+      deepseek: { ready: false },
+      gemini: { ready: true, cli: true },
+    },
+    models: {},
+    keys: {},
+  }
+  await page.route('**/api/**', async (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/api/status') return route.fulfill({ json: { value: initial } })
+    if (path !== '/api/config') return route.abort()
+    const data = route.request().postDataJSON()
+    requests.push(data)
+    return route.fulfill({
+      json: {
+        value: {
+          ...initial,
+          preferGeminiCli: data.preferGeminiCli,
+          models: { geminiModel: data.geminiModel },
+          keys: { gemini: !!data.geminiKey },
+        },
+      },
+    })
+  })
+  await page.goto('/')
+  const open = page.getByRole('button', { name: '本地工作区' })
+  await open.click()
+  await page.getByLabel('Gemini API Key').fill('fake-temporary-key')
+  await page.getByLabel('文本始终使用 Gemini CLI 登录').check()
+  await page.getByText('自定义模型 ID').click()
+  await page.getByLabel('Gemini 文本', { exact: true }).fill('my-test-model')
+  await page.getByRole('button', { name: '保存设置' }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain('fake-temporary-key')
+  await page.reload()
+  await open.click()
+  await expect(page.getByLabel('文本始终使用 Gemini CLI 登录')).toBeChecked()
+  await expect(page.getByLabel('Gemini API Key')).toHaveValue('')
+  expect(requests).toEqual([
+    { geminiKey: 'fake-temporary-key', geminiModel: 'my-test-model', preferGeminiCli: true },
+    { geminiModel: 'my-test-model', preferGeminiCli: true },
+  ])
+})

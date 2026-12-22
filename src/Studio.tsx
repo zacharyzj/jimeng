@@ -23,7 +23,9 @@ import { emptyEpisode, labels, makeProject, presets, ratios, stage } from './pro
 import { InspirationDialog } from './InspirationDialog.tsx'
 import { readReference, readScript } from './importFiles.ts'
 import { importScript } from './skills.ts'
-import { Agents, CheckBadge, MediaSelect, Modal, Pop } from './ui.tsx'
+import { CheckBadge, Modal, Pop } from './ui.tsx'
+import { Agents } from './Agents.tsx'
+import { loadAgentDefaults, saveAgentDefaults, invalidOptions, type AgentSettings } from './agentSettings.ts'
 import { canUse, message } from './api.ts'
 import type { Connections } from './api.ts'
 import { isTextCLI, type Project, type Reference, type Style } from './types.ts'
@@ -209,12 +211,17 @@ export function Studio({
   const [ratio, setRatio] = useState('9:16')
   const [audience, setAudience] = useState('中国大陆观众')
   const [count, setCount] = useState('3')
-  const [agents, setAgents] = useState<Project['agents']>({
-    writer: 'demo',
-    analyst: 'demo',
-    director: 'demo',
-  })
-  const [media, setMedia] = useState<Project['media']>('demo')
+  const [{ agents, agentOptions, mediaAgents }, setAgents] = useState(loadAgentDefaults)
+  const [saveFailed, setSaveFailed] = useState(false)
+  function changeAgents(settings: AgentSettings) {
+    setAgents(settings)
+    try {
+      saveAgentDefaults(settings)
+      setSaveFailed(false)
+    } catch {
+      setSaveFailed(true)
+    }
+  }
   const [dialog, setDialog] = useState<'styles' | 'custom' | 'settings' | 'sample' | null>(null)
   const file = useRef<HTMLInputElement>(null)
   const area = useRef<HTMLTextAreaElement>(null)
@@ -277,6 +284,10 @@ export function Studio({
       configure()
       return
     }
+    if (writing && invalidOptions(agents.writer, agentOptions?.writer, connections)) {
+      setDialog('settings')
+      return
+    }
     try {
       const episodes = writing ? Array.from({ length: +count }, emptyEpisode) : importScript(source)
       const title =
@@ -294,7 +305,7 @@ export function Studio({
         audience: audience.trim(),
         references: writing ? refs : [],
       })
-      create({ ...p, media }, writing)
+      create({ ...p, mediaAgents, agentOptions }, writing)
       if (writing) {
         setText('')
         setRefs([])
@@ -553,6 +564,7 @@ export function Studio({
         <InspirationDialog
           brief={{ style, audience: audience.trim(), count: +count, ratio }}
           writer={agents.writer}
+          writerOptions={agentOptions?.writer}
           connections={connections}
           configure={configure}
           close={() => setDialog(null)}
@@ -566,10 +578,10 @@ export function Studio({
         />
       )}
       {dialog === 'settings' && (
-        <Modal title="生成设置" close={() => setDialog(null)}>
+        <Modal title="生成设置" wide close={() => setDialog(null)}>
           <div className="stack">
             {writing && (
-              <>
+              <div className="brief-settings">
                 <label>
                   面向观众
                   <input
@@ -606,11 +618,19 @@ export function Studio({
                     集
                   </div>
                 </label>
-              </>
+              </div>
             )}
-            <Agents agents={agents} change={setAgents} connections={connections} configure={configure} />
-            <MediaSelect value={media} onChange={setMedia} />
-            <small>离线演示使用故事模板和本地规则，不识别图片或视频。选择已接入的模型可按要求创作。</small>
+            <Agents
+              agents={agents}
+              agentOptions={agentOptions}
+              mediaAgents={mediaAgents}
+              change={changeAgents}
+              connections={connections}
+              configure={configure}
+              scope="defaults"
+              saveFailed={saveFailed}
+            />
+            <small>离线演示使用故事模板，离线预演制作示意图和动态分镜。</small>
             <button className="primary" disabled={writing && !validBrief} onClick={() => setDialog(null)}>
               <Check size={16} />
               完成

@@ -12,8 +12,9 @@ import { expect } from '@playwright/test'
 assert.equal(process.platform, 'win32', '请在 Windows 上验证桌面版。')
 const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
 const checkAccounts = process.argv[2] === '--verify-cli'
+const checkComponents = process.argv[2] === '--verify-components'
 const source =
-  process.argv[2] && !checkAccounts
+  process.argv[2] && !checkAccounts && !checkComponents
     ? resolve(process.argv[2])
     : new URL(`../release/MuxuStudio-${version}-win-x64.exe`, import.meta.url)
 
@@ -63,6 +64,9 @@ async function launch(step) {
       `
       if (process.argv.slice(2).join(' ') === 'login status') process.exit(0)
       if (process.argv[2] !== 'exec') process.exit(1)
+      const model = process.argv.indexOf('--model')
+      if (model === -1 || process.argv[model + 1] !== 'gpt-6.3-astra') process.exit(3)
+      if (!process.argv.includes('model_reasoning_effort="high"')) process.exit(4)
       const prompt = require('node:fs').readFileSync(0, 'utf8')
       for (const part of ['未来科幻', '太空科幻', '3 集', '9:16', '剧本提示词']) {
         if (!prompt.includes(part)) process.exit(2)
@@ -86,7 +90,7 @@ async function launch(step) {
       LOCALAPPDATA: cwd,
       TEMP: cwd,
       TMP: cwd,
-      ...(step === 'accounts'
+      ...(step === 'accounts' || step === 'components'
         ? {
             USERPROFILE: process.env.USERPROFILE,
             APPDATA: process.env.APPDATA,
@@ -170,8 +174,22 @@ try {
   assert.equal(second.result, first.result, '原项目未能重新打开')
   await closeDesktop(second)
   console.log(
-    '桌面版验收通过，已验证 GUI 窗口、离线示例、模拟 CLI 接收风格并回填提示词、项目持久化、重复启动与退出清理。',
+    '桌面版验收通过，已验证 GUI 窗口、三位助手与图片和视频设置重启恢复、模拟 CLI 参数与示例、项目持久化、重复启动与退出清理。',
   )
+  if (checkComponents) {
+    await copyFile(
+      join(process.env.LOCALAPPDATA, 'MuxuStudio', 'local-components.json'),
+      join(dirname(log), 'local-components.json'),
+    )
+    const instance = await openDesktop('components')
+    await closeDesktop(instance)
+    assert.deepEqual(
+      instance.result,
+      [true, true, true, true],
+      '桌面版未能识别 ComfyUI、配音、口型或配乐组件',
+    )
+    console.log('已通过真实 EXE 确认本机图像、视频与三个声音组件。')
+  }
   if (checkAccounts) {
     const accounts = await openDesktop('accounts')
     await closeDesktop(accounts)

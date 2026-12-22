@@ -16,9 +16,57 @@ internal static class Acceptance
         throw new InvalidOperationException("桌面验收失败 " + condition);
     }
 
+    private static async Task VerifyAgentSettings(CoreWebView2 web, bool create)
+    {
+        await web.ExecuteScriptAsync("document.querySelector('[title=生成设置]').click()");
+        await Check(web, "document.querySelectorAll('dialog .agent-line select').length === 9");
+        // Only the first launch edits the settings. The second must load them from disk.
+        string[][] settings = {
+            new[] { "剧本编剧", "codex", "gpt-6.3-astra", "high" },
+            new[] { "美术统筹", "harness", "deepseek-v4-pro", "max" },
+            new[] { "分镜导演", "deepseek", "deepseek-flash", "off" },
+            new[] { "图片生成", "comfyui", "flux-2-klein-4b" },
+            new[] { "视频生成", "comfyui", "wan2.2-ti2v-5b", "720p" }
+        };
+        string[] suffixes = { "", "模型", "思考强度" };
+        foreach (string[] row in settings)
+        {
+            for (int i = 0; i < row.Length - 1; i++)
+            {
+                string field = "document.querySelector('dialog select[aria-label=" + row[0] +
+                    (i == 2 && row[0] == "视频生成" ? "分辨率" : suffixes[i]) + "]')";
+                string expected = "'" + row[i+1] + "'";
+                if (create)
+                {
+                    await Check(web, "!" + field + ".disabled");
+                    await web.ExecuteScriptAsync("((s)=>{s.value=" + expected +
+                        ";s.dispatchEvent(new Event('change',{bubbles:true}))})(" + field + ")");
+                }
+                await Check(web, field + ".value===" + expected);
+            }
+        }
+        await web.ExecuteScriptAsync("document.querySelector('dialog button.primary').click()");
+        await Check(web, "!document.querySelector('dialog')");
+    }
+
     internal static async Task Verify(CoreWebView2 web)
     {
         string step = Environment.GetEnvironmentVariable("MUXU_DESKTOP_TEST_STEP");
+        if (step == "components")
+        {
+            await Check(web, "document.querySelector('.studio h1')");
+            await web.ExecuteScriptAsync(@"(async()=>{
+              const read=async path=>(await (await fetch('/api/'+path,{method:'POST',
+                headers:{'Content-Type':'application/json'},body:'{}'})).json()).value;
+              const [status,sound]=await Promise.all([read('status'),read('sound-status')]);
+              const local=status.media.comfyui;
+              window.componentCheck=[local.canStart || (local.ready && local.images['z-image-turbo'].ready &&
+                local.images['flux-2-klein-4b'].ready),sound.speech.ready,sound.sync.ready,sound.music.ready]
+            })()");
+            await Check(web, "Array.isArray(window.componentCheck)");
+            Program.Trace("PASS components " + await web.ExecuteScriptAsync("window.componentCheck"));
+            return;
+        }
         if (step != "create" && step != "reopen" && step != "accounts") return;
         if (step == "accounts")
         {
@@ -60,6 +108,7 @@ internal static class Acceptance
         }
         await Check(web, "document.querySelector('.studio .project-card b')?.innerText.length && document.documentElement.dataset.busy==='false'");
         string title = await web.ExecuteScriptAsync("document.querySelector('.studio .project-card b').innerText");
+        await VerifyAgentSettings(web, step == "create");
         if (step == "reopen")
         {
             // The test harness supplies an isolated CLI that checks the actual prompt.

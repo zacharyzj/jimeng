@@ -5,10 +5,23 @@ const loginNeeded = '请在 Antigravity CLI 登录后刷新状态。'
 const updateNeeded = '请更新 Antigravity CLI 后刷新状态。'
 const unsupported = /unknown (?:flag|option)|flag provided but not defined|unrecognized option/i
 const signedOut = /not (?:signed|logged) in|authentication required|unauthenticated|未登录/i
+export const antigravityEfforts = ['none', 'low', 'medium', 'high', 'xhigh', 'max']
+
+// Status and model discovery can start in parallel on first launch. Share
+// that particular login probe, but always check again on the next refresh.
+const loginProbes = new Map<string, ReturnType<typeof readLogin>>()
+export function antigravityStatus(command: Command) {
+  const key = JSON.stringify(command)
+  const pending = loginProbes.get(key)
+  if (pending) return pending
+  const probe = readLogin(command).finally(() => loginProbes.delete(key))
+  loginProbes.set(key, probe)
+  return probe
+}
 
 // agy login --status is a status-only operation. Its output can contain the
 // user's identity, so classify the exit status without returning any output.
-export async function antigravityStatus(command: Command) {
+async function readLogin(command: Command) {
   const signal = AbortSignal.timeout(5000)
   let code: number | null = null
   let diagnostic = ''
@@ -45,8 +58,21 @@ const settings = JSON.stringify({
   },
 })
 
-export async function antigravityText(command: Command, input: string, cwd: string, signal: AbortSignal) {
+export async function antigravityText(
+  command: Command,
+  input: string,
+  cwd: string,
+  signal: AbortSignal,
+  model?: string,
+  effort?: string,
+) {
+  if (model && !/^[a-zA-Z0-9][\w.:-]{0,127}$/.test(model)) throw Error('Antigravity 模型 ID 不正确。')
+  if (effort && (!model || !antigravityEfforts.includes(effort))) {
+    throw Error('请检查 Antigravity 模型和思考强度。')
+  }
   const args = [
+    ...(model ? ['--model', model] : []),
+    ...(effort ? ['--effort', effort] : []),
     '--input-format',
     'stream-json',
     '--output-format',
@@ -81,6 +107,8 @@ export async function antigravityText(command: Command, input: string, cwd: stri
     // Empty or malformed CLI output is never a script.
   }
   if (unsupported.test(diagnostic)) throw Error(updateNeeded)
+  if (/invalid model selection|invalid effort|unknown model|unsupported effort/i.test(diagnostic))
+    throw Error('此模型或思考强度在 Antigravity 中不可用，请刷新模型列表并重新选择。')
   if (signedOut.test(diagnostic)) throw Error(loginNeeded)
   throw Error('Antigravity CLI 未返回完整正文，请检查登录、网络和可用额度。')
 }

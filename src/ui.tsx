@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { Check, ChevronDown, Settings2, X } from 'lucide-react'
-import { labels, roles } from './project.ts'
-import { isTextCLI, providerIds, type Project, type Provider, type Role } from './types.ts'
+import { Check, ChevronDown, X } from 'lucide-react'
+import { labels } from './project.ts'
+import { providerIds, type Provider } from './types.ts'
 import { canUse, loginPending, type Connections } from './api.ts'
 
 export function useMediaUrl(source?: string | Blob) {
@@ -163,59 +163,6 @@ export function AgentSelect({
       ))}
       <option value="demo">{labels.demo}</option>
     </select>
-  )
-}
-
-export function MediaSelect({
-  value,
-  onChange,
-}: {
-  value: Project['media']
-  onChange: (v: Project['media']) => void
-}) {
-  return (
-    <label className="row spread">
-      图片与视频
-      <select value={value || 'demo'} onChange={(e) => onChange(e.target.value as Project['media'])}>
-        <option value="demo">离线预演</option>
-        <option value="gemini">Gemini API</option>
-      </select>
-    </label>
-  )
-}
-
-export function Agents({
-  agents,
-  change,
-  connections,
-  configure,
-}: {
-  agents: Project['agents']
-  change: (agents: Project['agents']) => void
-  connections?: Connections
-  configure: () => void
-}) {
-  return (
-    <div className="stack">
-      {(Object.keys(roles) as Role[]).map((role) => (
-        <label className="row spread" key={role}>
-          {roles[role]}
-          <AgentSelect
-            name={roles[role]}
-            value={agents[role]}
-            connections={connections}
-            onChange={(v) => change({ ...agents, [role]: v })}
-          />
-        </label>
-      ))}
-      {Object.values(agents).some(isTextCLI) && (
-        <small>Antigravity 和 DeepSeek Harness 复用本机 CLI 登录，只发送文字，不发送图片或视频。</small>
-      )}
-      <button className="btn" onClick={configure}>
-        <Settings2 size={15} />
-        模型接入设置
-      </button>
-    </div>
   )
 }
 

@@ -364,6 +364,7 @@ export async function exportCut(
   ratio: string,
   signal: AbortSignal,
   progress: (n: number) => void,
+  music?: import('./sound.ts').Soundtrack,
 ) {
   const c = stage(ratio, 1280)
   const { width: w, height: h } = c.canvas
@@ -372,17 +373,40 @@ export async function exportCut(
   const video = document.createElement('video')
   let url = ''
   video.playsInline = true
-  audio.createMediaElementSource(video).connect(mix)
+  const original = audio.createGain()
+  audio.createMediaElementSource(video).connect(original).connect(mix)
+  const backing = audio.createBufferSource()
+  const musicLevel = audio.createGain()
+  backing.connect(musicLevel).connect(mix)
   try {
     await audio.resume()
+    if (music) {
+      backing.buffer = await audio.decodeAudioData(await music.audio.arrayBuffer())
+      backing.loop = true
+      musicLevel.gain.value = music.volume
+    }
+    const voices = await Promise.all(
+      shots.map(async (shot) =>
+        shot.dubbing ? audio.decodeAudioData(await shot.dubbing.audio.arrayBuffer()) : null,
+      ),
+    )
+    signal.throwIfAborted()
     return await record(c.canvas, signal, mix.stream, async () => {
       for (const [i, shot] of shots.entries()) {
         signal.throwIfAborted()
         if (!shot.video) throw new Error(`镜头 ${i + 1} 缺少视频`)
         if (url) URL.revokeObjectURL(url)
-        url = URL.createObjectURL(shot.video)
+        url = URL.createObjectURL(shot.synced || shot.video)
+        original.gain.value = voices[i] ? 0 : 1
         video.src = url
         await video.play()
+        if (!i && music) backing.start()
+        const voice = audio.createBufferSource()
+        if (voices[i]) {
+          voice.buffer = voices[i]
+          voice.connect(mix)
+          voice.start()
+        }
         let lastTime = -1
         let lastUpdate = performance.now()
         while (!video.ended) {
@@ -403,6 +427,7 @@ export async function exportCut(
           progress(Math.round(((i + Math.min(video.currentTime / duration, 1)) / shots.length) * 100))
           await new Promise((resolve) => setTimeout(resolve, 1000 / 30))
         }
+        if (voices[i]) voice.stop()
       }
     })
   } finally {

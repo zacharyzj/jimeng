@@ -10,6 +10,7 @@ import {
   Film,
   ImagePlus,
   MapPin,
+  Mic,
   Maximize2,
   Pencil,
   Play,
@@ -28,6 +29,9 @@ import { assetsForShot } from './skills.ts'
 import { readReference } from './importFiles.ts'
 import { download } from './project.ts'
 import { Modal, useMediaUrl } from './ui.tsx'
+import { SoundPanel } from './SoundPanel.tsx'
+import { ShotFrame } from './ShotFrame.tsx'
+import { startAt } from './sound.ts'
 import './production.css'
 
 type Props = {
@@ -418,6 +422,8 @@ function ShotForm({
               .map((n) => n.trim())
               .filter(Boolean),
             video: undefined,
+            synced: undefined,
+            dubbing: shot.dialogue === draft.dialogue ? shot.dubbing : undefined,
           })
         }}
       >
@@ -491,6 +497,8 @@ function Studio(props: Props & { back: () => void }) {
   const [selected, select] = useState(0)
   const [draft, edit] = useState<Shot>()
   const [playing, play] = useState(false)
+  const [sound, openSound] = useState(false)
+  const [frame, openFrame] = useState(false)
   const [progress, setProgress] = useState<number>()
   const stop = useRef<AbortController>(null)
   const clip = useRef<HTMLVideoElement>(null)
@@ -499,7 +507,49 @@ function Studio(props: Props & { back: () => void }) {
   const shots = p.episodes[index].shots
   const pos = Math.min(selected, shots.length - 1)
   const shot = shots[pos]
-  const videoUrl = useMediaUrl(shot?.video)
+  const videoUrl = useMediaUrl(shot?.synced || shot?.video)
+  const speechUrl = useMediaUrl(shot?.dubbing?.audio)
+  const music = p.episodes[index].music
+  const musicUrl = useMediaUrl(music?.audio)
+  const offset = startAt(shots, pos)
+  useEffect(() => {
+    const v = clip.current
+    if (!v) return
+    v.muted = !!speechUrl
+    const speech = speechUrl ? new Audio(speechUrl) : null
+    const backing = musicUrl ? new Audio(musicUrl) : null
+    if (backing) {
+      backing.loop = true
+      backing.volume = music?.volume ?? 0.2
+    }
+    const pause = () => {
+      speech?.pause()
+      backing?.pause()
+    }
+    const align = () => {
+      if (speech && Number.isFinite(speech.duration))
+        speech.currentTime = Math.min(speech.duration, v.currentTime)
+      if (backing && backing.duration) backing.currentTime = (offset + v.currentTime) % backing.duration
+    }
+    const resume = () => {
+      align()
+      if (v.paused || v.ended) return
+      if (speech && (!speech.duration || v.currentTime < speech.duration)) void speech.play().catch(() => {})
+      if (backing) void backing.play().catch(() => {})
+    }
+    for (const a of [speech, backing]) a?.addEventListener('loadedmetadata', align)
+    v.addEventListener('playing', resume)
+    v.addEventListener('seeked', resume)
+    for (const evt of ['pause', 'waiting', 'seeking', 'ended']) v.addEventListener(evt, pause)
+    if (!v.paused) resume()
+    return () => {
+      pause()
+      for (const a of [speech, backing]) a?.removeEventListener('loadedmetadata', align)
+      v.removeEventListener('playing', resume)
+      v.removeEventListener('seeked', resume)
+      for (const evt of ['pause', 'waiting', 'seeking', 'ended']) v.removeEventListener(evt, pause)
+    }
+  }, [videoUrl, speechUrl, musicUrl, music?.volume, offset])
   const ready = shots.filter((s) => s.video).length
   const exporting = progress !== undefined
   const locked = busy || exporting
@@ -538,7 +588,7 @@ function Studio(props: Props & { back: () => void }) {
     play(false)
     setProgress(0)
     try {
-      const blob = await exportCut(shots, p.ratio, controller.signal, setProgress)
+      const blob = await exportCut(shots, p.ratio, controller.signal, setProgress, music)
       const url = URL.createObjectURL(blob)
       download(url, name + (blob.type.includes('webm') ? '.webm' : '.mp4'))
       setTimeout(() => URL.revokeObjectURL(url), 60_000)
@@ -558,6 +608,20 @@ function Studio(props: Props & { back: () => void }) {
             </button>
           )}
           <h2>{cutting ? '剪辑' : '分镜详情'}</h2>
+          {shot && (
+            <button
+              className="pr-btn"
+              disabled={locked}
+              onClick={() => {
+                play(false)
+                clip.current?.pause()
+                openSound(true)
+              }}
+            >
+              <Mic />
+              配音与配乐
+            </button>
+          )}
           <select
             aria-label="选择分集"
             value={index}
@@ -639,6 +703,19 @@ function Studio(props: Props & { back: () => void }) {
                 <p>{shot.description}</p>
                 <small>对白 / 声音</small>
                 <p>{shot.dialogue || '无'}</p>
+                <div className="pr-row">
+                  {shot.firstFrame && (
+                    <img
+                      src={shot.firstFrame}
+                      alt="专用首帧"
+                      style={{ height: 52, maxWidth: 90, objectFit: 'contain' }}
+                    />
+                  )}
+                  <button className="pr-btn" disabled={locked} onClick={() => openFrame(true)}>
+                    <ImagePlus />
+                    {shot.firstFrame ? '更换首帧' : '设置首帧'}
+                  </button>
+                </div>
               </div>
             )}
             <div className="pr-player">
@@ -665,7 +742,7 @@ function Studio(props: Props & { back: () => void }) {
                   <a
                     className="pr-icon"
                     title="下载此镜头"
-                    download={`${name}-镜头${num(pos)}.${shot.video.type.includes('webm') ? 'webm' : 'mp4'}`}
+                    download={`${name}-镜头${num(pos)}.${(shot.synced || shot.video).type.includes('webm') ? 'webm' : 'mp4'}`}
                     href={videoUrl}
                   >
                     <Download />
@@ -772,6 +849,27 @@ function Studio(props: Props & { back: () => void }) {
               )
             })}
           </div>
+          {frame && (
+            <ShotFrame
+              p={p}
+              shot={shot}
+              close={() => openFrame(false)}
+              save={(firstFrame) => {
+                save(shots.map((s) => (s.id === shot.id ? { ...s, firstFrame } : s)))
+                openFrame(false)
+              }}
+            />
+          )}
+          {sound && (
+            <SoundPanel
+              episode={p.episodes[index]}
+              shot={shot}
+              close={() => openSound(false)}
+              commit={(patch) =>
+                update({ episodes: p.episodes.map((e, i) => (i === index ? { ...e, ...patch } : e)) })
+              }
+            />
+          )}
           {draft && (
             <ShotForm
               shot={draft}

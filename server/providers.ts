@@ -1,6 +1,11 @@
 import timers from 'node:timers/promises'
-import type { Reference } from '../src/types.ts'
+import type { AgentOptions, Reference } from '../src/types.ts'
 import { cliStatus, cliText } from './cli.ts'
+import { agyImage } from './agy-media.ts'
+import { codexImage } from './codex-media.ts'
+import { comfyImage, comfyVideo } from './comfy.ts'
+import { antigravityImageCommand, codexImageCommand, checkedMedia, type MediaRequest } from './media.ts'
+import { geminiMediaModels } from '../src/media.ts'
 
 export { login } from './cli.ts'
 
@@ -20,6 +25,7 @@ type Media = { type: 'image' | 'video'; mime_type: string; data: string }
 
 const geminiKey = (config: Config) => config.geminiKey?.trim() || process.env.GEMINI_API_KEY?.trim()
 const deepseekKey = (config: Config) => config.deepseekKey?.trim() || process.env.DEEPSEEK_API_KEY?.trim()
+export const usesGeminiCLI = (config: Config) => !!config.preferGeminiCli || !geminiKey(config)
 
 export async function status(config: Config): Promise<Record<Provider, Status>> {
   const [codex, gemini, antigravity, harness] = await Promise.all([
@@ -148,15 +154,24 @@ type Interaction = {
   steps?: { type: string; content?: Content[] }[]
   output_video?: Content
 }
-type Format = { type: 'image' | 'video'; aspect_ratio: string; duration?: string; delivery?: 'uri' }
+type Format =
+  | { type: 'image'; aspect_ratio: string; image_size?: string }
+  | { type: 'video'; aspect_ratio: string; duration: string; delivery: 'uri'; resolution?: string }
 
-async function gemini(prompt: string, refs: Media[], config: Config, signal: AbortSignal, format?: Format) {
+async function gemini(
+  prompt: string,
+  refs: Media[],
+  config: Config,
+  signal: AbortSignal,
+  format?: Format,
+  options?: AgentOptions,
+) {
   const key = geminiKey(config)
   if (!key) throw new Error('生成图片或视频需要配置 Gemini API Key。')
   const models = {
-    text: config.geminiModel || process.env.GEMINI_MODEL || 'gemini-helium',
-    image: config.imageModel || process.env.GEMINI_IMAGE_MODEL || 'gemini-nano-banana-3',
-    video: config.videoModel || process.env.GEMINI_VIDEO_MODEL || 'gemini-omni-1.2-flash',
+    text: options?.model || config.geminiModel || process.env.GEMINI_MODEL || 'gemini-helium',
+    image: config.imageModel || process.env.GEMINI_IMAGE_MODEL || geminiMediaModels.image[0].id,
+    video: config.videoModel || process.env.GEMINI_VIDEO_MODEL || geminiMediaModels.video[0].id,
   }
   const type = format?.type || 'text'
   const result: Interaction = await post(
@@ -165,7 +180,8 @@ async function gemini(prompt: string, refs: Media[], config: Config, signal: Abo
     {
       // Google-hosted video delivery requires a stored interaction.
       model: model(models[type]),
-      store: format?.delivery === 'uri',
+      generation_config: options?.effort ? { thinking_level: options.effort } : undefined,
+      store: format?.type === 'video',
       response_format: format,
       input: refs.length ? [{ type: 'text', text: prompt }, ...refs] : prompt,
     },
@@ -194,7 +210,13 @@ async function gemini(prompt: string, refs: Media[], config: Config, signal: Abo
   return 'data:' + part.mime_type + ';base64,' + part.data
 }
 
-async function deepseek(prompt: string, refs: Media[], config: Config, signal: AbortSignal) {
+async function deepseek(
+  prompt: string,
+  refs: Media[],
+  config: Config,
+  signal: AbortSignal,
+  options: AgentOptions,
+) {
   const key = deepseekKey(config)
   if (!key) throw new Error('请先配置 DeepSeek API Key。')
   const images = refs.map((ref) => ({
@@ -206,7 +228,9 @@ async function deepseek(prompt: string, refs: Media[], config: Config, signal: A
     'https://api.deepseek.com/chat/completions',
     { Authorization: 'Bearer ' + key },
     {
-      model: model(config.deepseekModel || process.env.DEEPSEEK_MODEL || 'deepseek-flash'),
+      model: model(options.model || config.deepseekModel || process.env.DEEPSEEK_MODEL || 'deepseek-flash'),
+      thinking: options.effort ? { type: options.effort === 'off' ? 'disabled' : 'enabled' } : undefined,
+      reasoning_effort: options.effort === 'off' ? undefined : options.effort,
       messages: [{ role: 'user', content }],
       stream: false,
     },
@@ -228,6 +252,7 @@ export async function generate(
   refs: Reference[],
   config: Config,
   signal: AbortSignal,
+  options: AgentOptions = {},
 ): Promise<string> {
   const deadline = timeout(signal, 5)
   const attachments = media(refs)
@@ -239,16 +264,23 @@ export async function generate(
   }
   let result: string
   if (provider === 'antigravity' || provider === 'harness') {
-    result = await cliText(provider, prompt, [], undefined, deadline)
-  } else if (provider === 'deepseek') result = await deepseek(prompt, attachments, config, deadline)
-  else if (provider === 'gemini' && !config.preferGeminiCli && geminiKey(config)) {
-    result = await gemini(prompt, attachments, config, deadline)
+    result = await cliText(provider, prompt, [], options.model, deadline, options.effort)
+  } else if (provider === 'deepseek') result = await deepseek(prompt, attachments, config, deadline, options)
+  else if (provider === 'gemini' && !usesGeminiCLI(config)) {
+    result = await gemini(prompt, attachments, config, deadline, undefined, options)
   } else if (provider === 'codex' || provider === 'gemini') {
     const id =
       provider === 'codex'
         ? config.codexModel || process.env.CODEX_MODEL
         : config.geminiModel || process.env.GEMINI_MODEL
-    result = await cliText(provider, prompt, attachments, model(id), deadline)
+    result = await cliText(
+      provider,
+      prompt,
+      attachments,
+      options.model || model(id),
+      deadline,
+      options.effort,
+    )
   } else throw new Error('请选择已支持的模型。')
   if (!result) throw new Error('模型未返回正文，请调整提示词后重试。')
   return result
@@ -260,8 +292,37 @@ export async function generateImage(
   ratio: string,
   config: Config,
   signal: AbortSignal,
+  request: MediaRequest = {},
 ): Promise<string> {
-  return gemini(prompt, media(refs), config, timeout(signal, 5), { type: 'image', aspect_ratio: ratio })
+  const deadline = timeout(signal, 5)
+  const { provider, model, resolution } = checkedMedia('image', request)
+  const attachments = media(refs)
+  if (provider === 'comfyui') {
+    if (model !== 'z-image-turbo' && model !== 'flux-2-klein-4b') throw Error('本机图片模型不支持。')
+    if (attachments.some((a) => a.type !== 'image')) throw Error('本机生图只接收图片参考。')
+    return comfyImage({ model, prompt, ratio, refs: attachments }, signal)
+  }
+  if (provider === 'codex') {
+    if (attachments.length > 2 || attachments.some((r) => r.type !== 'image'))
+      throw Error('Codex 生图只接收风格图和一张角色参考图。')
+    const command = await codexImageCommand()
+    deadline.throwIfAborted()
+    if (!command) throw Error('请使用 ChatGPT 账号登录 Codex CLI 并确认已启用图片工具。')
+    return codexImage(command, prompt, attachments, ratio, deadline)
+  }
+  if (provider === 'antigravity') {
+    if (attachments.length > 2 || attachments.some((r) => r.type !== 'image'))
+      throw Error('Antigravity 生图只接收风格图和一张角色参考图。')
+    const command = await antigravityImageCommand()
+    deadline.throwIfAborted()
+    if (!command) throw Error('未检测到 Antigravity 生图工具，请确认 CLI 登录后刷新状态。')
+    return agyImage(command, prompt, attachments, ratio, deadline)
+  }
+  return gemini(prompt, attachments, model ? { ...config, imageModel: model } : config, deadline, {
+    type: 'image',
+    aspect_ratio: ratio,
+    image_size: resolution,
+  })
 }
 
 export async function generateVideo(
@@ -271,15 +332,25 @@ export async function generateVideo(
   seconds: number,
   config: Config,
   signal: AbortSignal,
+  request: MediaRequest = {},
 ): Promise<string> {
+  const { provider, model, resolution } = checkedMedia('video', request)
+  if (provider === 'comfyui') {
+    if (!Number.isInteger(seconds) || seconds < 3 || seconds > 5) throw Error('ComfyUI 单镜支持 3 至 5 秒。')
+    const frames = media(refs)
+    if (frames.length > 1 || frames.some((f) => f.type !== 'image'))
+      throw Error('ComfyUI 仅接收一张首帧图片。')
+    return comfyVideo({ prompt, ratio, seconds, resolution, frame: frames[0] }, signal)
+  }
   const duration = Math.round(seconds)
   if (!Number.isFinite(duration) || duration < 3 || duration > 15) {
     throw new Error('Gemini 视频每个镜头支持 3 至 15 秒，请先修改镜头时长。')
   }
   if (refs.filter((ref) => ref.type === 'image').length > 6) throw new Error('每个镜头最多使用 6 张参考图。')
   const [width, height] = ratio.split(':').map(Number)
-  return gemini(prompt, media(refs), config, timeout(signal, 12), {
+  return gemini(prompt, media(refs), model ? { ...config, videoModel: model } : config, timeout(signal, 12), {
     type: 'video',
+    resolution,
     delivery: 'uri',
     aspect_ratio: height > width ? '9:16' : '16:9',
     duration: duration + 's',

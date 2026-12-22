@@ -4,14 +4,22 @@ import { readDataURL } from './importFiles.ts'
 import { previewImage, previewVideo } from './preview.ts'
 import { assetsForShot, buildPrompt, imagePrompt, parseResult, videoPrompt } from './skills.ts'
 import { hasBody, record } from './project.ts'
+import { mediaAgent } from './media.ts'
 import { isTextCLI, type Asset, type Project, type Provider, type Reference, type Task } from './types.ts'
 
 export type Action = Task | 'image' | 'video'
 export type Step = { action: Action; index: number; id?: string; label: string }
 
-export function providerFor(p: Project, action: Action): Provider {
-  if (action === 'image' || action === 'video') return p.media || 'demo'
-  return p.agents[action === 'analyze' ? 'analyst' : action === 'shots' ? 'director' : 'writer']
+function roleFor(action: Task) {
+  return action === 'analyze' ? 'analyst' : action === 'shots' ? 'director' : 'writer'
+}
+export function providerFor(p: Project, action: Action): Provider | 'comfyui' {
+  if (action === 'image' || action === 'video') return mediaAgent(p, action).provider
+  return p.agents[roleFor(action)]
+}
+export function optionsFor(p: Project, action: Action) {
+  if (action === 'image' || action === 'video') return
+  return p.agentOptions?.[roleFor(action)]
 }
 
 export function steps(p: Project, action: Action, index: number, id?: string, all = false): Step[] {
@@ -55,7 +63,7 @@ async function styleRef(p: Project): Promise<Reference> {
 const visualRef = (a: Asset): Reference => ({ name: a.name, type: 'image', data: a.image! })
 
 // Limit only the copies sent for generation. Original uploads remain intact.
-async function mediaRefs(refs: Reference[]) {
+export async function mediaRefs(refs: Reference[]) {
   const limit = 16 * 1024 * 1024
   if (refs.reduce((n, r) => n + r.data.length, 0) <= limit) return refs
   const resized: Reference[] = []
@@ -96,6 +104,8 @@ async function produce(
   const { action, index, id } = step
   const provider = providerFor(p, action)
   if (action === 'image') {
+    const agent = mediaAgent(p, 'image')
+    const textOnly = provider === 'comfyui' && agent.model !== 'flux-2-klein-4b'
     const asset = p.assets.find((a) => a.id === id)!
     const portrait = asset.kind === 'character' && p.portrait.includes('三视图')
     const ratio = portrait ? '16:9' : asset.kind === 'character' ? '3:4' : p.ratio
@@ -109,9 +119,18 @@ async function produce(
         : await api(
             'image',
             {
-              prompt: imagePrompt(p, asset) + '\n' + instruction,
+              ...agent,
+              prompt:
+                (provider === 'comfyui' && !textOnly
+                  ? '图1仅提供画面风格。' + (previous ? '图2是同一角色，保持面部特征一致。' : '') + '\n'
+                  : '') +
+                imagePrompt(p, asset) +
+                '\n' +
+                instruction,
               ratio,
-              refs: await mediaRefs([await styleRef(p), ...(previous ? [visualRef(previous)] : [])]),
+              refs: textOnly
+                ? []
+                : await mediaRefs([await styleRef(p), ...(previous ? [visualRef(previous)] : [])]),
             },
             signal,
           )
@@ -120,25 +139,54 @@ async function produce(
   if (action === 'video') {
     const episode = p.episodes[index]
     const shot = episode.shots.find((s) => s.id === id)!
-    const refs = assetsForShot(p, shot)
-      .filter((a) => a.image)
-      .slice(0, 6)
-      .map(visualRef)
+    const visuals = assetsForShot(p, shot).filter((a) => a.image)
+    if (provider === 'comfyui') {
+      // The first frame anchors the whole clip. Prefer a scene over concept
+      // sheets with several views of the same person, and use props last.
+      const rank = (a: Asset) =>
+        a.kind === 'prop' ? 3 : a.kind === 'scene' ? 1 : p.portrait.includes('三视图') ? 2 : 0
+      visuals.sort((a, b) => rank(a) - rank(b))
+    }
+    const refs: Reference[] =
+      provider === 'comfyui' && shot.firstFrame
+        ? [{ type: 'image', name: '镜头首帧', data: shot.firstFrame }]
+        : visuals.slice(0, provider === 'comfyui' ? 1 : 6).map(visualRef)
     const video =
       provider === 'demo'
         ? await previewVideo(p, shot, signal)
         : await api(
             'video',
             {
-              prompt: videoPrompt(p, shot) + '\n' + instruction,
+              ...mediaAgent(p, 'video'),
+              prompt:
+                provider === 'comfyui'
+                  ? [
+                      shot.description,
+                      shot.camera,
+                      shot.scene,
+                      instruction,
+                      p.style.prompt,
+                      ...visuals.slice(0, 3).map((a) => a.name + ' ' + a.description),
+                      p.memoryEnabled && p.memory,
+                    ]
+                      .filter(Boolean)
+                      .join('。')
+                      .slice(0, 950)
+                  : videoPrompt(p, shot) + '\n' + instruction,
               ratio: p.ratio,
               seconds: shot.seconds,
-              refs: await mediaRefs(refs.length ? refs : [await styleRef(p)]),
+              refs: await mediaRefs(provider === 'comfyui' || refs.length ? refs : [await styleRef(p)]),
             },
             signal,
           ).then(videoBlob)
-    const shots = episode.shots.map((s) => (s.id === id ? { ...s, video } : s))
+    const shots = episode.shots.map((s) => (s.id === id ? { ...s, video, synced: undefined } : s))
     return { episodes: p.episodes.map((e, i) => (i === index ? { ...e, shots } : e)) }
+  }
+  if (provider === 'comfyui') throw Error('ComfyUI 仅支持生成图片和视频。')
+  // Limit the prompt, parser and offline planner together. Keep the project's
+  // preferred shot length intact when switching back to another video service.
+  if (action === 'shots' && mediaAgent(p, 'video').provider === 'comfyui') {
+    p = { ...p, shotLength: Math.min(p.shotLength, 5) }
   }
   if (provider === 'demo') {
     await new Promise((resolve) => setTimeout(resolve, 60))
@@ -150,7 +198,12 @@ async function produce(
   const prompt = buildPrompt(input, action, index, instruction)
   const refs =
     action === 'outline' || action === 'body' ? input.references.filter((r) => r.type !== 'text') : []
-  return parseResult(p, action, index, await api('text', { provider, prompt, refs }, signal))
+  return parseResult(
+    p,
+    action,
+    index,
+    await api('text', { ...optionsFor(p, action), provider, prompt, refs }, signal),
+  )
 }
 
 // Commit one successful step at a time. A retry can target just the unfinished work.

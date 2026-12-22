@@ -21,6 +21,7 @@ import { Settings } from './Settings.tsx'
 import { Canvas } from './Canvas.tsx'
 import { Library } from './Library.tsx'
 import { api, message } from './api.ts'
+import { loadModelDefaults } from './agentSettings.ts'
 import type { Connections } from './api.ts'
 import { Conflict, loadLocal, removeProject, removeStyle, saveProject, saveStyle } from './store.ts'
 import type { Project, Style } from './types.ts'
@@ -41,6 +42,7 @@ function App() {
   const [active, setActive] = useState<string[]>([])
   const [saves, setSaves] = useState<Record<string, string>>({})
   const [connections, setConnections] = useState<Connections>()
+  const connectionRevision = useRef(0)
   const [settings, setSettings] = useState(false)
   const [deleting, setDeleting] = useState<Project>()
   const [ready, setReady] = useState(false)
@@ -59,13 +61,19 @@ function App() {
     timer.current = window.setTimeout(() => setHint(''), 4800)
   }
   function refresh(next?: Connections) {
+    const revision = ++connectionRevision.current
     if (next) {
       setConnections(next)
       return
     }
-    void api<Connections>('status')
-      .then(setConnections)
-      .catch(() => notify('未能连接本地模型服务，请重新启动工作室。'))
+    const defaults = loadModelDefaults()
+    void api<Connections>(Object.keys(defaults).length ? 'config' : 'status', defaults)
+      .then((state) => {
+        if (revision === connectionRevision.current) setConnections(state)
+      })
+      .catch(() => {
+        if (revision === connectionRevision.current) notify('未能连接本地模型服务，请重新启动工作室。')
+      })
   }
   useEffect(() => {
     refresh()

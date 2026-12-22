@@ -1,9 +1,11 @@
 import type { Config, status } from '../server/providers.ts'
-import { isTextCLI, type Provider, type TextCLI } from './types.ts'
+import { isTextCLI, type ComfyStatus, type ModelOption, type Provider, type TextCLI } from './types.ts'
 
 type Providers = Awaited<ReturnType<typeof status>>
 export type Connections = {
   desktop?: boolean
+  media?: { antigravityImage?: boolean; codexImage?: boolean; comfyui?: ComfyStatus }
+  catalog?: Partial<Record<Exclude<Provider, 'demo'>, ModelOption[]>>
   // Older services may not advertise the two new CLI adapters.
   providers: Omit<Providers, TextCLI> & Partial<Pick<Providers, TextCLI>>
   models: Omit<Config, 'geminiKey' | 'deepseekKey' | 'preferGeminiCli'>

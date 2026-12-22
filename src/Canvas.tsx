@@ -21,8 +21,12 @@ import { labels, planned, portraits, record, written } from './project.ts'
 import { canUse, loginPending, message } from './api.ts'
 import type { Connections } from './api.ts'
 import { isTextCLI, type Project } from './types.ts'
-import { Agents, MediaSelect, Modal } from './ui.tsx'
-import { perform, providerFor, steps } from './generate.ts'
+import { Modal } from './ui.tsx'
+import { Agents } from './Agents.tsx'
+import { MediaAgents } from './MediaAgents.tsx'
+import { mediaAgent, mediaReady, mediaSummary } from './media.ts'
+import { optionSummary, invalidOptions } from './agentSettings.ts'
+import { perform, providerFor, optionsFor, steps } from './generate.ts'
 import type { Action, Step } from './generate.ts'
 import { History, Memory, ScriptEditor } from './Script.tsx'
 import { Production } from './Production.tsx'
@@ -49,7 +53,53 @@ type Props = {
 }
 type Request = { jobs: Step[]; note: string; warning?: string }
 
+function RenderTime({ since, service }: { since: number; service: string }) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
+  const seconds = Math.max(0, Math.floor((now - since) / 1000))
+  return (
+    <small>
+      {service} · 已等待 {Math.floor(seconds / 60)} 分 {seconds % 60} 秒
+    </small>
+  )
+}
+
 const limited = (text: string) => (text.length > 280 ? text.slice(0, 280) + '…' : text)
+const providerLabel = (provider: ReturnType<typeof providerFor>) =>
+  provider === 'comfyui' ? 'ComfyUI' : labels[provider]
+
+function submissionNotice(
+  action: Action,
+  provider: ReturnType<typeof providerFor>,
+  connections?: Connections,
+  imageModel?: string,
+) {
+  if (provider === 'comfyui' && action === 'image') {
+    const input =
+      imageModel === 'flux-2-klein-4b'
+        ? '将提示词和最多两张参考图（风格图、同名角色图）发给本机 ComfyUI。'
+        : '只将提示词发给本机 ComfyUI，不发送参考图。'
+    return input + '图片保存在本机，不会自动改用付费服务。'
+  }
+  if (provider === 'comfyui')
+    return '本机 ComfyUI 优先使用镜头指定的首帧参考图，其次选择角色或场景素材。没有素材图时按提示词生成。输出为无声视频，首帧和视频会留存在本机。渲染可能较久，失败时不会自动改用付费服务。'
+  if (action === 'image' && provider === 'codex')
+    return '将通过本机 Codex CLI 的 ChatGPT 登录发送图片提示词和参考图，可能消耗订阅额度。成图可能同时保存在 Codex 本机目录。'
+  const pending = loginPending(provider, connections) ? '登录待验证，生成时将由本机 CLI 确认。' : ''
+  if (action === 'image' && provider === 'antigravity')
+    return pending + '将把提示词和所需参考图发送给 Antigravity。会消耗账号图片额度，CLI 可能自动重试。'
+  const data =
+    action === 'image' || action === 'video'
+      ? '将把生成提示词和所需参考图发送给所选服务。'
+      : isTextCLI(provider)
+        ? '将通过本机 CLI 发送所需文字，不发送图片或视频。'
+        : '将把本次所需的项目内容和参考素材发送给所选服务。'
+  return pending + data + '可能消耗订阅额度或产生费用。'
+}
+
 function summary(p: Project, action: Action, i: number, n: number) {
   if (action === 'outline')
     return '已完成《' + p.title + '》的 ' + p.episodes.length + ' 集大纲。可以直接编辑大纲，再逐集写正文。'
@@ -86,8 +136,19 @@ export function Canvas({
   const [history, setHistory] = useState(false)
   const [instruction, setInstruction] = useState('')
   const [pending, setPending] = useState<Request>()
-  const pendingProvider = pending ? providerFor(p, pending.jobs[0].action) : 'demo'
+  const mediaAgents = { image: mediaAgent(p, 'image'), video: mediaAgent(p, 'video') }
+  const localVideo = mediaAgents.video.provider === 'comfyui'
+  const pendingAction = pending?.jobs[0].action
+  const pendingProvider = pendingAction ? providerFor(p, pendingAction) : 'demo'
+  const pendingMedia = pendingAction === 'image' || pendingAction === 'video'
+  const pendingModel =
+    pendingAction &&
+    (pendingMedia
+      ? mediaSummary(mediaAgents[pendingAction], pendingAction, connections)
+      : pendingProvider !== 'comfyui' &&
+        optionSummary(pendingProvider, optionsFor(p, pendingAction), connections))
   const [progress, setProgress] = useState('')
+  const [render, setRender] = useState<{ since: number; service: string }>()
   const [error, setError] = useState('')
   const [name, setName] = useState('')
   const [portrait, setPortrait] = useState(p.portrait)
@@ -151,6 +212,8 @@ export function Canvas({
     try {
       for (const job of jobs) {
         setProgress(job.label + ' · ' + (done + 1) + ' / ' + jobs.length)
+        if (provider === 'comfyui' || (provider === 'codex' && action === 'image'))
+          setRender({ since: Date.now(), service: provider === 'comfyui' ? '本机 ComfyUI' : 'Codex CLI' })
         const result = await perform(current.current, job, note, abort.signal)
         abort.signal.throwIfAborted()
         update(result)
@@ -165,7 +228,7 @@ export function Canvas({
       }
       speak(
         'assistant',
-        labels[provider] + ' · ' + summary(current.current, action, jobs.at(-1)!.index, done),
+        providerLabel(provider) + ' · ' + summary(current.current, action, jobs.at(-1)!.index, done),
       )
       if (action === 'analyze') {
         setPortrait(current.current.portrait)
@@ -180,6 +243,7 @@ export function Canvas({
     } finally {
       controller.current = null
       setProgress('')
+      setRender(undefined)
       onBusy(false)
     }
   }
@@ -192,11 +256,21 @@ export function Canvas({
     const jobs = steps(project, action, i, id, all)
     if (!jobs.length) return notify('当前没有待制作的内容。')
     const provider = providerFor(project, action)
-    const media = action === 'image' || action === 'video'
-    if (
-      provider !== 'demo' &&
-      !(media ? connections?.providers.gemini?.api : canUse(provider, connections))
-    ) {
+    if (action === 'image' || action === 'video') {
+      // The media row names the affected service and offers the correct remedy.
+      if (!mediaReady(mediaAgent(project, action), action, connections)) return settings()
+      if (action === 'video' && provider === 'comfyui') {
+        // Check the whole selection before queueing the first local task.
+        const requested = new Set(jobs.map((job) => job.id))
+        const tooLong = project.episodes[i].shots.findIndex(
+          (shot) => requested.has(shot.id) && shot.seconds > 5,
+        )
+        if (tooLong >= 0)
+          return notify(`ComfyUI 单镜最长 5 秒，请在「编辑分镜」中将第 ${tooLong + 1} 个镜头改为 3 至 5 秒。`)
+      }
+    } else if (provider === 'comfyui' || invalidOptions(provider, optionsFor(project, action), connections)) {
+      return settings()
+    } else if (!canUse(provider, connections)) {
       notify('请先接入对应的模型，或切换到离线演示。')
       configure()
       return
@@ -215,7 +289,9 @@ export function Canvas({
         (id ? '将按所选镜头生成视频，替换这个镜头的已有片段。' : '只制作本集尚未生成视频的镜头。') +
         (provider === 'gemini'
           ? '视频按横竖方向输出 16:9 或 9:16。生成请求和结果会保存在 Google 服务端，制作完成后下载到本机。'
-          : '离线预演会用分镜、角色与场景制作动态样片。')
+          : provider === 'demo'
+            ? '离线预演会用分镜、角色与场景制作动态样片。'
+            : '')
     if (action === 'video' && oldShots)
       warning = '正文已修改，当前分镜来自旧稿。确认后将沿用旧分镜。' + warning
     const request = { jobs, note: instruction.trim(), warning }
@@ -272,7 +348,11 @@ export function Canvas({
           </select>
           <label className="row spread">
             单镜最长
-            <select value={p.shotLength} onChange={(e) => update({ shotLength: +e.target.value })}>
+            <select
+              value={localVideo ? 5 : p.shotLength}
+              disabled={localVideo}
+              onChange={(e) => update({ shotLength: +e.target.value })}
+            >
               {[5, 8, 10, 15].map((v) => (
                 <option key={v} value={v}>
                   {v} 秒
@@ -280,6 +360,7 @@ export function Canvas({
               ))}
             </select>
           </label>
+          {localVideo && <small>ComfyUI 新分镜单镜最长 5 秒，已有镜头可在「编辑分镜」中调整。</small>}
           {!episode.shots.length ? (
             button('生成第 ' + (index + 1) + ' 集分镜', () => run('shots'), true)
           ) : (
@@ -455,6 +536,7 @@ export function Canvas({
                   <LoaderCircle size={16} className="spin" />
                   {progress}
                 </span>
+                {render && <RenderTime {...render} />}
                 <button className="btn" onClick={() => controller.current?.abort()}>
                   <Square size={12} />
                   停止
@@ -493,7 +575,7 @@ export function Canvas({
             <div className="row spread">
               <button className="soft" onClick={settings} disabled={busy}>
                 <Settings2 size={14} />
-                {labels[providerFor(p, mainAction)]}
+                {providerLabel(providerFor(p, mainAction))}
               </button>
               <small>{p.memoryEnabled && p.memory ? '记忆已启用' : p.ratio}</small>
             </div>
@@ -525,18 +607,20 @@ export function Canvas({
         </Modal>
       )}
       {modal === 'agents' && (
-        <Modal title="创作助手分工" close={() => setModal(null)}>
+        <Modal title="创作助手分工" wide close={() => setModal(null)}>
           <div className="stack">
             <Agents
               agents={p.agents}
-              change={(agents) => update({ agents })}
+              agentOptions={p.agentOptions}
+              mediaAgents={mediaAgents}
+              change={(settings) => update(settings)}
               connections={connections}
               configure={configure}
+              scope="project"
+              saveFailed={saved === '未保存'}
             />
-            <MediaSelect value={p.media} onChange={(media) => update({ media })} />
             <small>
-              离线演示使用本地模板、示意图和动态分镜。真实图片与视频需配置 Gemini API
-              Key。已制作的内容不会自动替换。
+              在「分镜」中调整镜头时长。批量制作只补齐缺失素材，替换已有素材请单独点「重新生成」。
             </small>
             <button className="primary" onClick={() => setModal(null)}>
               完成
@@ -545,7 +629,7 @@ export function Canvas({
         </Modal>
       )}
       {visible && modal === 'portrait' && (
-        <Modal title="选择角色形象形式" close={() => setModal(null)}>
+        <Modal title="选择角色形象形式" wide close={() => setModal(null)}>
           <div className="stack">
             <small>为下一步生成的角色选择默认构图，已有图片保持不变。</small>
             {portraits.map((v, i) => (
@@ -566,7 +650,13 @@ export function Canvas({
                 </small>
               </button>
             ))}
-            <MediaSelect value={p.media} onChange={(media) => update({ media })} />
+            <MediaAgents
+              imageOnly
+              value={mediaAgents}
+              change={(next) => update({ mediaAgents: next })}
+              connections={connections}
+              configure={configure}
+            />
             <button
               className="primary"
               onClick={() => {
@@ -586,17 +676,20 @@ export function Canvas({
         >
           <div className="stack">
             <strong>
-              {labels[pendingProvider]} · {pending.jobs[0].label}
+              {!pendingMedia && providerLabel(pendingProvider) + ' · '}
+              {pending.jobs[0].label}
               {pending.jobs.length > 1 ? ' 等 ' + pending.jobs.length + ' 项' : ''}
             </strong>
+            {pendingModel && <small>{pendingModel}</small>}
             {pending.warning && <p>{pending.warning}</p>}
             {pendingProvider !== 'demo' && (
               <small className="warn">
-                {loginPending(pendingProvider, connections) && '登录待验证，生成时将由本机 CLI 确认。'}
-                {isTextCLI(pendingProvider)
-                  ? '将通过本机 CLI 发送所需文字，不发送图片或视频。'
-                  : '将把本次所需的项目内容和参考素材发送给所选服务。'}
-                可能消耗订阅额度或产生费用。
+                {submissionNotice(
+                  pending.jobs[0].action,
+                  pendingProvider,
+                  connections,
+                  mediaAgents.image.model,
+                )}
               </small>
             )}
             <button className="primary" onClick={() => void execute(pending)}>

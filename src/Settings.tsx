@@ -3,6 +3,8 @@ import { CheckCircle2, ChevronDown, CircleDashed, KeyRound, LogIn, RefreshCw } f
 import { api, type Connections, loginPending, message } from './api.ts'
 import { Modal } from './ui.tsx'
 import { labels } from './project.ts'
+import { comfyImageModels, wanModel } from './media.ts'
+import { saveModelDefaults } from './agentSettings.ts'
 import { isTextCLI, providerIds } from './types.ts'
 import './settings.css'
 
@@ -28,9 +30,11 @@ export function Settings({ connections, refresh, close }: Props) {
   const [preferCli, setPreferCli] = useState<boolean>()
   // Blank means unchanged. Only an explicit removal (null) sends an empty value.
   const [keys, setKeys] = useState<Record<'gemini' | 'deepseek', string | null>>({ gemini: '', deepseek: '' })
-  const [busy, setBusy] = useState<'save' | 'refresh' | 'codex' | 'gemini' | ''>('')
+  const [busy, setBusy] = useState<'save' | 'refresh' | 'codex' | 'gemini' | 'comfyui' | ''>('')
   const [error, setError] = useState('')
   const [note, setNote] = useState('')
+  const comfy = connections?.media?.comfyui
+  const missingImages = comfyImageModels.some(({ id }) => !comfy?.images?.[id]?.ready)
 
   async function run(action: Exclude<typeof busy, ''>) {
     if (busy) return
@@ -44,10 +48,21 @@ export function Settings({ connections, refresh, close }: Props) {
         for (const [provider, value] of Object.entries(keys)) {
           if (value === null || value.trim()) changes[provider + 'Key'] = value?.trim() ?? ''
         }
-        refresh(await api<Connections>('config', changes))
+        const updated = await api<Connections>('config', changes)
+        refresh(updated)
+        try {
+          saveModelDefaults(updated)
+        } catch {
+          setError('设置已生效，但无法保存模型偏好，请检查本机存储空间。')
+          return
+        }
         close()
+      } else if (action === 'comfyui' && connections) {
+        const state = await api<NonNullable<Connections['media']>['comfyui']>('start-comfy')
+        refresh({ ...connections, media: { ...connections.media, comfyui: state } })
+        setNote('已启动本机 ComfyUI，请查看各模型的接入状态。')
       } else if (action === 'refresh') {
-        refresh(await api<Connections>('status'))
+        refresh(await api<Connections>('status', { refresh: true }))
         setNote('已刷新连接状态。')
       } else {
         setNote(await api('login', { provider: action }))
@@ -94,12 +109,23 @@ export function Settings({ connections, refresh, close }: Props) {
             </button>
           )}
         </div>
+        {id === 'codex' && state?.cli && (
+          <small>
+            {connections?.media?.codexImage
+              ? '生图复用 Codex 的 ChatGPT 登录，可能消耗订阅额度。成图也可能保存在 Codex 本机目录。'
+              : '生图需用 ChatGPT 登录 Codex CLI，无法直接使用 API Key。请核对登录方式并刷新状态。'}
+          </small>
+        )}
         {isTextCLI(id) && state && (pending || state.ready || !state.cli) && (
           <small>
             {pending
               ? state.detail || '生成时由官方 CLI 验证登录。'
               : state.ready
-                ? '自动复用本机 CLI 登录，仅用于文字任务。'
+                ? id === 'antigravity'
+                  ? connections?.media?.antigravityImage
+                    ? '已检测到内置图片工具，可使用本机登录试用生图。当前 CLI 未提供视频生成。'
+                    : '已接入文字创作，未检测到图片工具。可刷新状态重新检测。'
+                  : '自动复用本机 CLI 登录，仅用于文字任务。'
                 : '请先安装官方 CLI 并登录，再刷新状态。'}
           </small>
         )}
@@ -154,7 +180,7 @@ export function Settings({ connections, refresh, close }: Props) {
                 文本始终使用 Gemini CLI 登录
               </label>
             )}
-            <small>默认优先使用 API Key。图片和视频需要 API Key。</small>
+            <small>Gemini 的图片和视频生成需要 API Key。文本默认优先使用 API Key。</small>
           </>
         )}
       </section>
@@ -172,7 +198,7 @@ export function Settings({ connections, refresh, close }: Props) {
       >
         <fieldset className="stack" disabled={!!busy}>
           <div className="row spread">
-            <small>只检测本机登录和密钥配置，不调用模型。</small>
+            <small>检查本机登录、密钥配置和制作工具，不调用模型。</small>
             <button type="button" className="btn" onClick={() => run('refresh')}>
               <RefreshCw size={14} />
               {busy === 'refresh' ? '刷新中…' : '刷新状态'}
@@ -188,6 +214,65 @@ export function Settings({ connections, refresh, close }: Props) {
               {providerIds.filter(supportsApiKey).map(providerRow)}
             </div>
           </div>
+          <section className="local-media-service" aria-label="本机 ComfyUI">
+            <strong>ComfyUI 本机</strong>
+            <div className="local-models">
+              {[
+                ...comfyImageModels.map(({ id, label }) => ({
+                  label,
+                  kind: '图片',
+                  status: comfy?.images?.[id],
+                })),
+                { label: wanModel.label, kind: '视频', status: comfy },
+              ].map(({ label, kind, status }) => (
+                <section key={label} aria-label={kind === '视频' ? '本机视频服务' : label}>
+                  <div className="row access-name">
+                    {status?.ready ? (
+                      <CheckCircle2 size={17} className="access-ready" />
+                    ) : (
+                      <CircleDashed size={17} />
+                    )}
+                    <strong>{label}</strong>
+                  </div>
+                  <small>
+                    {!connections ? '检测中…' : '本机' + kind + (status?.ready ? '已就绪' : '待接入')}
+                    {status?.port ? ' · 127.0.0.1:' + status.port : ''}
+                  </small>
+                  {status?.detail && <small>{status.detail}</small>}
+                </section>
+              ))}
+            </div>
+            {comfy?.canStart && (
+              <button type="button" className="btn" onClick={() => void run('comfyui')}>
+                {busy === 'comfyui' ? '正在启动本机服务…' : '启动本机 ComfyUI'}
+              </button>
+            )}
+            {connections && (!comfy?.ready || missingImages) && !comfy?.canStart && (
+              <small>
+                已安装时先启动本机服务，再点「刷新状态」。首次安装可在幕序组件或源码目录按需执行
+                {missingImages && (
+                  <>
+                    图片模型安装命令 <code>npm run comfy:images</code>
+                  </>
+                )}
+                {missingImages && !comfy?.ready && ' 或 '}
+                {!comfy?.ready && (
+                  <>
+                    视频模型安装命令 <code>npm run comfy:setup</code>
+                  </>
+                )}
+                {connections.desktop ? (
+                  <>
+                    ，随后执行 <code>npm run local:link</code> 并重启桌面版。
+                  </>
+                ) : (
+                  <>
+                    ，随后执行 <code>npm run comfy:start</code>。
+                  </>
+                )}
+              </small>
+            )}
+          </section>
           <details>
             <summary className="row">
               <ChevronDown size={15} />
@@ -210,7 +295,9 @@ export function Settings({ connections, refresh, close }: Props) {
             </div>
           </details>
           <small>
-            此处输入的密钥和模型设置仅保存在本地服务进程内，重启服务后清除。实际生成会向所选服务发送创作资料，并可能产生费用。
+            模型 ID 和 Gemini CLI
+            偏好保存在本机。手动输入的密钥在退出服务后清除。云端生成会向所选服务发送创作资料，可能产生费用。ComfyUI
+            在本机生成图片和视频。
             {connections?.desktop && (
               <a href="/licenses.txt" download="幕序第三方软件声明.txt" style={{ color: 'var(--accent)' }}>
                 下载第三方软件声明

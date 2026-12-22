@@ -87,6 +87,12 @@ test('loopback service boundaries', { timeout: 20_000 }, async (t) => {
     assert.equal(before.code, 200)
     const initial = JSON.parse(before.text).value
     assert.equal(initial.providers.codex.cli, false)
+    assert.equal(initial.media.antigravityImage, false)
+    assert.equal(initial.media.codexImage, false)
+    assert.equal(typeof initial.media.comfyui.ready, 'boolean')
+    assert.ok(initial.catalog.codex.length > 0)
+    assert.ok(initial.catalog.harness[0].efforts.includes('off'))
+    assert.ok(initial.catalog.gemini[0].efforts.includes('high'))
     assert.deepEqual(initial.keys, { gemini: false, deepseek: false })
     const updated = await send('/api/config', {
       deepseekKey: 'private-key-1',
@@ -102,6 +108,14 @@ test('loopback service boundaries', { timeout: 20_000 }, async (t) => {
     assert.deepEqual(keys, { gemini: true, deepseek: true })
     assert.equal(providers.deepseek.ready, true)
     assert.equal(models.deepseekModel, 'test-v2')
+    const invalid = await send('/api/text', {
+      provider: 'harness',
+      prompt: '大纲',
+      model: 'deepseek-flash',
+      effort: 'xhigh',
+    })
+    assert.equal(invalid.code, 400)
+    assert.match(JSON.parse(invalid.text).error, /思考强度/)
     const removed = await send('/api/config', { deepseekKey: '', geminiKey: '' })
     assert.deepEqual(JSON.parse(removed.text).value.keys, initial.keys)
   })
@@ -117,6 +131,15 @@ test('loopback service boundaries', { timeout: 20_000 }, async (t) => {
       ],
       ['/api/text', { provider: 'deepseek', prompt: '剧本', refs: [null] }],
       ['/api/image', { prompt: '图片', ratio: '0:0' }],
+      ['/api/image', { prompt: '图片', ratio: '9:16', provider: 'codex', model: 'unsupported' }],
+      ['/api/image', { prompt: '图片', ratio: '9:16', provider: 'comfyui', model: 'wan2.2-ti2v-5b' }],
+      ['/api/sound', { kind: 'sync', video: 'C:/video', audio: '' }],
+      ['/api/sound', { kind: 'speech', voice: 'bad', text: 'test' }],
+      ['/api/sound', { kind: 'music', seconds: 99999, prompt: 'test' }],
+      ['/api/video', { prompt: '分镜', ratio: '9:16', seconds: 10, provider: 'comfyui' }],
+      ['/api/image', { prompt: '图片', ratio: '9:16', provider: 'antigravity', resolution: '2K' }],
+      ['/api/video', { prompt: '分镜', ratio: '9:16', seconds: 5, provider: 'antigravity' }],
+      ['/api/video', { prompt: '分镜', ratio: '9:16', seconds: 5, provider: 'codex' }],
       ['/api/video', { prompt: '分镜', ratio: '9:16', seconds: 16 }],
       ['/api/video', { prompt: '分镜', ratio: '9:16', seconds: 1 }],
       ['/api/login', { provider: 'unknown' }],

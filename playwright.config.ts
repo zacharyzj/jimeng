@@ -21,7 +21,11 @@ export default defineConfig({
     screenshot: 'only-on-failure',
   },
   webServer: {
-    command: testExe ? `release\\MuxuStudio-${version}-win-x64.exe --no-open` : 'node server/index.ts',
+    command: testExe
+      ? `release\\MuxuStudio-${version}-win-x64.exe --no-open`
+      : process.env.MUXU_TEST_SOURCE === '1'
+        ? 'node server/index.ts --dev'
+        : 'node server/index.ts',
     env: { PORT: '4319' },
     url: baseURL,
     reuseExistingServer: false,
