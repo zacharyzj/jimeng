@@ -1,6 +1,40 @@
 import { test, expect } from '@playwright/test'
 import type { Connections } from '../src/api.ts'
 
+test('桌面版打开本地路径紧邻工作区，窄窗口显示图标，打开失败会提示', async ({ page }) => {
+  let desktop = true
+  await page.addInitScript(() => {
+    const bridge = new EventTarget()
+    Object.assign(bridge, {
+      postMessage(command: string) {
+        if (command === 'open-project-folder')
+          bridge.dispatchEvent(new MessageEvent('message', { data: 'project-folder-error' }))
+      },
+    })
+    Object.defineProperty(Reflect.get(window, 'chrome'), 'webview', { value: bridge })
+  })
+  await page.route('**/api/status', (route) =>
+    route.fulfill({ json: { value: { desktop, providers: {}, keys: {}, models: {} } } }),
+  )
+  await page.goto('/')
+  const button = page.getByRole('button', { name: '打开本地路径' })
+  await expect(button).toBeEnabled()
+  await expect(button.locator('span')).toBeVisible()
+  await expect(page.locator('.model-status + .project-folder')).toHaveCount(1)
+  await page.locator('.tabbar').screenshot({ path: test.info().outputPath('toolbar.png') })
+  await page.setViewportSize({ width: 880, height: 600 })
+  await expect(button.locator('span')).toBeHidden()
+  await expect(button).toBeInViewport()
+  await button.click()
+  await expect(page.getByRole('status')).toContainText('无法打开项目目录')
+  await page.getByRole('button', { name: '本地工作区' }).click()
+  await expect(page.getByRole('dialog', { name: '模型接入设置' })).toBeVisible()
+  desktop = false
+  await page.reload()
+  await expect(page.getByRole('button', { name: '本地工作区' })).toBeVisible()
+  await expect(button).toHaveCount(0)
+})
+
 test('模型接入 · 手动登录、刷新、修改模型和清除密钥', async ({ page }) => {
   const state: Connections = {
     providers: {

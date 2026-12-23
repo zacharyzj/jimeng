@@ -54,7 +54,8 @@
 .access-name .access-pending {
   color: #ffcf7a;
 }
-.access-form [role='alert'] {
+.access-form [role='alert'],
+.access-form .access-error {
   color: #ff9a91;
 }
 .access-form [role] {
@@ -101,4 +102,74 @@
 }
 .access-actions {
   justify-content: flex-end;
+}
+.image-api,
+.video-api {
+  display: block;
+  scroll-margin: 12px;
+  overflow-wrap: anywhere;
+}
+.image-api[open],
+.video-api[open] {
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
+}
+.image-api-link,
+.image-api-body,
+.video-api-body {
+  margin-top: 12px;
+}
+.image-api-body,
+.video-api-body {
+  display: grid;
+  gap: 11px;
+  font-size: 13px;
+}
+.image-api-fields,
+.video-api-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 10px;
+}
+.image-api-params {
+  display: grid;
+  gap: 10px;
+  border-left: 2px solid var(--line);
+  padding-left: 12px;
+}
+.image-api-fields label,
+.video-api-fields label,
+.video-api-upload {
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+}
+.image-api-fields :is(select, input),
+.video-api-fields :is(select, input),
+.video-api-upload input {
+  width: 100%;
+  min-width: 0;
+  color: var(--text);
+}
+.video-api-options label {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.video-api-options select {
+  max-width: 100%;
+}
+.image-api-body .primary,
+.video-api-body .primary {
+  font-size: 13px;
+  min-height: 34px;
+  padding: 7px 15px;
+}
+.image-api-path {
+  font-family: consolas, monospace;
+}
+@media (max-width: 650px) {
+  .image-api-fields,
+  .video-api-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

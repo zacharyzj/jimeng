@@ -2,22 +2,106 @@ import type { Connections } from './api.ts'
 import type {
   ComfyImageModel,
   ComfyModelStatus,
+  ComfyStatus,
+  ComfyVideoModel,
   MediaAgent,
+  MediaAgents,
   MediaKind,
   MediaProvider,
   Project,
+  Shot,
 } from './types.ts'
 
 type MediaModel = { id: string; label: string; resolutions: string[]; status?: ComfyModelStatus }
 type Choice = { provider: MediaProvider; label: string; ready: boolean; models: MediaModel[] }
 
 const imageSizes = ['1K', '2K', '4K']
+export const customImageLabel = '自定义图片 API'
+export const customVideoLabel = '自定义视频 API'
 export const comfyImageModels = [
   { id: 'z-image-turbo', label: 'Z-Image Turbo' },
   { id: 'flux-2-klein-4b', label: 'FLUX.2 Klein 4B' },
 ] satisfies { id: ComfyImageModel; label: string }[]
 export const defaultComfyImage = comfyImageModels[0].id
-export const wanModel = { id: 'wan2.2-ti2v-5b', label: 'Wan 2.2 TI2V 5B', resolutions: ['480p', '720p'] }
+type VideoModel = MediaModel & { id: ComfyVideoModel }
+export const wanModel = {
+  id: 'wan2.2-ti2v-5b',
+  label: 'Wan 2.2 TI2V 5B',
+  resolutions: ['480p', '720p'],
+} satisfies VideoModel
+export const wan14Model = {
+  id: 'wan2.2-i2v-a14b-q4-k-m',
+  label: 'Wan 2.2 I2V A14B Q4_K_M',
+  resolutions: ['480p', '720p'],
+} satisfies VideoModel
+export const comfyVideoModels = [wanModel, wan14Model]
+
+export function wanLabel(id?: string) {
+  if (!id) return wanModel.label
+  return comfyVideoModels.find((m) => m.id === id)?.label ?? id
+}
+
+// Older services expose the 5B status at the top level. It says nothing about A14B.
+export function comfyVideoStatus(comfy?: ComfyStatus, id?: string): ComfyModelStatus | undefined {
+  const model = comfyVideoModels.find((m) => m.id === (id || wanModel.id))
+  if (!model) return
+  return comfy?.videos?.[model.id] ?? (model.id === wanModel.id ? comfy : undefined)
+}
+
+export function comfyVideoIssue(comfy?: ComfyStatus, id?: string, lightx2v = false) {
+  const status = comfyVideoStatus(comfy, id)
+  if (status?.ready && lightx2v && !comfy?.lightx2v?.ready)
+    return comfy?.lightx2v?.detail || '当前服务未检测到 LightX2V，请刷新状态或选择标准模式。'
+  if (status?.ready) return '此分辨率当前不可用，请重新选择。'
+  if (id === wan14Model.id && comfy?.canStart14)
+    return '已安装 A14B，当前服务还未加载。可单独启动 14B 服务，原有服务会继续运行。'
+  return status?.detail || wanLabel(id) + ' 未就绪，请检查本机服务和模型文件，再刷新状态。'
+}
+
+export function supportsLightX2V(agent: MediaAgent) {
+  return agent.provider === 'comfyui' && agent.model === wan14Model.id
+}
+
+// Undefined means inherit, including for pre-0.5.14 projects. Explicit
+// false is the standard model and must survive saves and resolution changes.
+export function wanAcceleration(agent: MediaAgent, kind: MediaKind, shot?: Pick<Shot, 'lightx2v'>) {
+  if (kind !== 'video' || !supportsLightX2V(agent)) return {}
+  return { lightx2v: typeof shot?.lightx2v === 'boolean' ? shot.lightx2v : agent.lightx2v !== false }
+}
+
+export function samplingLabel(fast: boolean) {
+  return fast ? 'LightX2V 加速 · 4 步' : '标准 · 20 步'
+}
+
+export function defaultVideoAgent(): MediaAgent {
+  return { provider: 'comfyui', model: wanModel.id, resolution: '480p' }
+}
+
+// Only persisted projects need migration. Keep the legacy shared Gemini setting and
+// do not change images or override an explicit preview selection from the new UI.
+export function restoredMediaAgents(
+  p: Pick<Project, 'media' | 'mediaAgents'>,
+  version?: number,
+): MediaAgents {
+  const savedImage = p.mediaAgents?.image
+  const image =
+    savedImage?.provider === 'customVideo'
+      ? { provider: 'demo' as const }
+      : savedImage && savedImage.provider !== 'custom'
+        ? savedImage
+        : mediaAgent(p, 'image')
+  const video = p.mediaAgents?.video ?? (p.media === 'gemini' ? { provider: 'gemini' } : undefined)
+  if (video?.provider === 'customVideo') return { image, video: { provider: 'customVideo' } }
+  if (video && supportsLightX2V(video)) return { image, video: mediaAgent(p, 'video') }
+  if (
+    video?.provider === 'gemini' ||
+    video?.provider === 'comfyui' ||
+    (video?.provider === 'demo' && (version ?? 1) >= 2)
+  )
+    return { image, video }
+  return { image, video: defaultVideoAgent() }
+}
+
 export const geminiMediaModels: Record<MediaKind, MediaModel[]> = {
   image: [
     { id: 'gemini-nano-banana-3', label: 'Nano Banana 3', resolutions: [...imageSizes, '8K'] },
@@ -42,12 +126,17 @@ export function acceptsMediaModel(kind: MediaKind, id: string) {
 
 export function mediaAgent(p: Pick<Project, 'media' | 'mediaAgents'>, kind: MediaKind): MediaAgent {
   const agent = p.mediaAgents?.[kind]
-  if (!agent) return { provider: p.media === 'gemini' ? 'gemini' : 'demo' }
+  if (!agent) {
+    if (p.media === 'gemini') return { provider: 'gemini' }
+    return kind === 'video' ? defaultVideoAgent() : { provider: 'demo' }
+  }
   // Only forward the settings for the requested task, even for imported projects.
   const { provider, model, resolution } = agent
+  // Custom endpoint, credentials, reference policy and model belong to the service.
+  if (provider === 'custom' || provider === 'customVideo') return { provider }
   if (provider === 'comfyui' && kind === 'image')
     return { provider, model: model || defaultComfyImage, resolution }
-  return { provider, model, resolution }
+  return { provider, model, resolution, ...wanAcceleration(agent, kind) }
 }
 
 export function mediaChoices(kind: MediaKind, connections?: Connections): Choice[] {
@@ -76,11 +165,12 @@ export function mediaChoices(kind: MediaKind, connections?: Connections): Choice
       models: images,
     })
   } else {
+    const videos = comfyVideoModels.map((m) => ({ ...m, status: comfyVideoStatus(comfy, m.id) }))
     choices.push({
       provider: 'comfyui',
       label: 'ComfyUI 本机',
-      ready: !!comfy?.ready,
-      models: [wanModel],
+      ready: videos.some((m) => m.status?.ready),
+      models: videos,
     })
   }
   if (kind === 'image' && connections?.media?.antigravityImage) {
@@ -97,21 +187,43 @@ export function mediaChoices(kind: MediaKind, connections?: Connections): Choice
     ready: !!connections?.providers.gemini?.api,
     models,
   })
+  if (kind === 'image') {
+    const service = connections?.media?.customImage
+    const model = service?.model
+    choices.push({
+      provider: 'custom',
+      label: customImageLabel,
+      ready: service?.ready === true,
+      models: model ? [{ id: model, label: model, resolutions: [] }] : [],
+    })
+  } else {
+    const service = connections?.media?.customVideo
+    const model = service?.model || service?.settings?.model
+    const size = service?.settings?.resolution
+    choices.push({
+      provider: 'customVideo',
+      label: customVideoLabel,
+      ready: service?.ready === true,
+      models: model ? [{ id: model, label: model, resolutions: size ? [size] : [] }] : [],
+    })
+  }
   return choices
 }
 
 export function mediaReady(agent: MediaAgent, kind: MediaKind, connections?: Connections) {
   const choice = mediaChoices(kind, connections).find((c) => c.provider === agent.provider)
   if (!choice?.ready) return false
+  if (agent.provider === 'custom') return kind === 'image'
+  if (agent.provider === 'customVideo') return kind === 'video'
   if (agent.provider === 'comfyui' && kind === 'image') {
     const id = agent.model || defaultComfyImage
     return !agent.resolution && !!choice.models.find((m) => m.id === id)?.status?.ready
   }
-  if (agent.provider === 'comfyui')
-    return (
-      (!agent.model || agent.model === wanModel.id) &&
-      (!agent.resolution || wanModel.resolutions.includes(agent.resolution))
-    )
+  if (agent.provider === 'comfyui') {
+    const model = choice.models.find((m) => m.id === (agent.model || wanModel.id))
+    if (wanAcceleration(agent, kind).lightx2v && !connections?.media?.comfyui?.lightx2v?.ready) return false
+    return !!model?.status?.ready && (!agent.resolution || model.resolutions.includes(agent.resolution))
+  }
   if (agent.provider !== 'gemini') return !agent.model && !agent.resolution
   if (agent.model && !acceptsMediaModel(kind, agent.model)) return false
   const model = choice.models.find((m) => m.id === agent.model)
@@ -121,8 +233,28 @@ export function mediaReady(agent: MediaAgent, kind: MediaKind, connections?: Con
 export function mediaSummary(agent: MediaAgent, kind: MediaKind, connections?: Connections) {
   const option = mediaChoices(kind, connections).find((c) => c.provider === agent.provider)
   if (!option) return '已保存的媒体服务不可用'
+  if (agent.provider === 'custom') return [option.label, option.models[0]?.label].filter(Boolean).join(' · ')
+  if (agent.provider === 'customVideo') {
+    const settings = connections?.media?.customVideo?.settings
+    return [
+      option.label,
+      option.models[0]?.label,
+      settings?.resolution,
+      settings && (settings.mode === 'image' ? '图生视频' : '文生视频'),
+      settings && (settings.audio ? '有声' : '无声'),
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  }
   if (agent.provider === 'comfyui' && kind === 'video')
-    return [option.label, wanModel.label, agent.resolution || '480p'].join(' · ')
+    return [
+      option.label,
+      wanLabel(agent.model),
+      agent.resolution || '480p',
+      supportsLightX2V(agent) ? samplingLabel(agent.lightx2v !== false) : '',
+    ]
+      .filter(Boolean)
+      .join(' · ')
   if (agent.provider !== 'gemini' && agent.provider !== 'comfyui') return option.label
   const id =
     agent.model ||

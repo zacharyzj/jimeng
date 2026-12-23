@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { copyFile, mkdir, mkdtemp, open, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -191,8 +191,24 @@ try {
   assert.equal(second.result, first.result, '原项目未能重新打开')
   assert.equal(await readFile(reviewOrder, 'utf8'), '12', '编剧应按顺序各审阅一集')
   await closeDesktop(second)
+  const lines = (await readFile(log, 'utf8')).split(/\r?\n/)
+  assert.ok(
+    lines.includes('WanOptions create') && lines.includes('WanOptions reopen'),
+    '首次打开和重启后都应可选 Wan 5B、A14B，且保留 5B 选择',
+  )
+  const folders = lines
+    .filter((line) => line.startsWith('ProjectFolder '))
+    .map((line) => line.slice('ProjectFolder '.length))
+  assert.equal(folders.length, 2, '每次点击只能打开一个固定的项目目录')
+  assert.equal(folders[0], folders[1], '重启后项目目录应保持不变')
+  assert.equal(basename(folders[0]), 'IndexedDB')
+  assert.ok(folders[0].startsWith(join(dirname(log), 'WebView2') + '\\'))
+  assert.ok(
+    (await readdir(folders[0])).includes(`http_127.0.0.1_${port}.indexeddb.leveldb`),
+    '应定位到当前工作室的项目数据库',
+  )
   console.log(
-    '桌面版验收通过，已验证 GUI 窗口、三位助手与图片和视频设置重启恢复、模拟 CLI 参数与示例、编剧逐集审阅与改稿、项目持久化、重复启动与退出清理。',
+    '桌面版验收通过，已验证 GUI 窗口、Wan 5B 和 A14B 选项、三位助手与图片和视频设置重启恢复、模拟 CLI 参数与示例、编剧逐集审阅与改稿、项目持久化、打开本地路径、重复启动与退出清理。',
   )
   if (checkComponents) {
     await copyFile(
@@ -203,10 +219,10 @@ try {
     await closeDesktop(instance)
     assert.deepEqual(
       instance.result,
-      [true, true, true, true],
-      '桌面版未能识别 ComfyUI、配音、口型或配乐组件',
+      [true, true, true, true, true, true],
+      '桌面版未能识别 ComfyUI、配音、口型、配乐、分段同步或画面增强组件',
     )
-    console.log('已通过真实 EXE 确认本机图像、视频与三个声音组件。')
+    console.log('已通过真实 EXE 确认本机图像、视频、配音、口型、配乐、LatentSync 分段、超分和补帧组件。')
   }
   if (checkAccounts) {
     const accounts = await openDesktop('accounts')

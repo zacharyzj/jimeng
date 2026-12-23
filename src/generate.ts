@@ -1,16 +1,54 @@
-import { api } from './api.ts'
+import { api, message } from './api.ts'
+import { renderCloudVideo } from './cloudVideo.ts'
+import type { CloudJob, CustomVideoSettings } from './customVideo.ts'
+import { planFrame } from './autoFrame.ts'
+import { videoContext } from './shotDesign.ts'
+import { directVideo, directionKey, type VideoDirection } from './videoDirector.ts'
+import { inspectVideo } from './videoQuality.ts'
+import { auditStoryboard } from './directorReview.ts'
+import { reviewVideo, type VideoQuality } from './videoReview.ts'
+import { planVideos, videoJob } from './videoPlan.ts'
 import { demoResult } from './demo.ts'
 import { readDataURL } from './importFiles.ts'
 import { previewImage, previewVideo } from './preview.ts'
-import { assetsForShot, buildPrompt, imagePrompt, parseResult, videoPrompt, wanPrompt } from './skills.ts'
+import { buildPrompt, imagePrompt, parseResult, videoPrompt } from './skills.ts'
 import { hasBody, record } from './project.ts'
-import { mediaAgent } from './media.ts'
+import { mediaAgent, wanAcceleration } from './media.ts'
 import { canReuseImage, sameLook, planImages, type ImageUnit } from './imagePlan.ts'
 import { outfitSheet, splitOutfitSheet } from './outfitSheet.ts'
-import { isTextCLI, type Asset, type Project, type Provider, type Reference, type Task } from './types.ts'
+import {
+  isTextCLI,
+  type Asset,
+  type MediaProvider,
+  type Project,
+  type Provider,
+  type Reference,
+  type Task,
+  type Shot,
+} from './types.ts'
 
 export type Action = Task | 'image' | 'video'
-export type Step = { action: Action; index: number; id?: string; label: string; unit?: ImageUnit }
+export type Step = {
+  action: Action
+  index: number
+  id?: string
+  label: string
+  unit?: ImageUnit
+  vision?: boolean
+  previewFrame?: boolean
+  cloudJob?: CloudJob
+}
+type GenerationHooks = {
+  customImageReferences?: boolean
+  customVideo?: CustomVideoSettings
+  onCloudTask?: (job: CloudJob) => void
+  onStage?: (stage: 'director' | 'frame' | 'video' | 'quality' | 'review') => void
+  onDirection?: (direction: VideoDirection) => void
+  onFrame?: (frame: string, key: string) => void
+  confirmFrame?: (frame: string, direction: VideoDirection) => Promise<'use' | 'redo'>
+  onRendered?: (shot: Shot) => void
+  onStoryboard?: (episodes: Project['episodes'], done: number, total: number) => void
+}
 
 export function imageSteps(p: Project, index: number, units: ImageUnit[]): Step[] {
   const byId = new Map(p.assets.map((asset) => [asset.id, asset]))
@@ -25,7 +63,7 @@ export function imageSteps(p: Project, index: number, units: ImageUnit[]): Step[
 function roleFor(action: Task) {
   return action === 'analyze' ? 'analyst' : action === 'shots' ? 'director' : 'writer'
 }
-export function providerFor(p: Project, action: Action): Provider | 'comfyui' {
+export function providerFor(p: Project, action: Action): Provider | MediaProvider {
   if (action === 'image' || action === 'video') return mediaAgent(p, action).provider
   return p.agents[roleFor(action)]
 }
@@ -47,18 +85,12 @@ export function steps(p: Project, action: Action, index: number, id?: string, al
       }))
   }
   if (action === 'video') {
-    return p.episodes[index].shots.flatMap((s, i) =>
-      (id ? s.id === id : !s.video)
-        ? [
-            {
-              index,
-              action,
-              id: s.id,
-              label: '第 ' + (index + 1) + ' 集 · 镜头 ' + (i + 1),
-            },
-          ]
-        : [],
-    )
+    return planVideos(p, {
+      range: id ? 'shots' : all ? 'all' : 'episode',
+      index,
+      selected: id ? new Set([id]) : undefined,
+      retakeId: id,
+    }).chosen.map(videoJob)
   }
   if (action === 'outline' || action === 'analyze')
     return [{ index, action, label: action === 'outline' ? '生成剧本大纲' : '分析全剧资产' }]
@@ -108,17 +140,34 @@ async function videoBlob(data: string) {
   return (await fetch(data)).blob()
 }
 
+export async function composeFrame(p: Project, prompt: string, picked: Asset[], signal: AbortSignal) {
+  signal.throwIfAborted()
+  const refs = await mediaRefs(picked.map(visualRef))
+  signal.throwIfAborted()
+  const frame = await api(
+    'image',
+    { provider: 'comfyui', model: 'flux-2-klein-4b', ratio: p.ratio, prompt, refs },
+    signal,
+  )
+  signal.throwIfAborted()
+  if (!/^data:image\/png;base64,\S/.test(frame)) throw Error('没有收到可用的剧情首帧图片。')
+  return frame
+}
+
 async function produce(
   p: Project,
   step: Step,
   instruction: string,
   signal: AbortSignal,
+  hooks?: GenerationHooks,
 ): Promise<Partial<Project>> {
   const { action, index, id } = step
   const provider = providerFor(p, action)
   if (action === 'image') {
     const agent = mediaAgent(p, 'image')
-    const textOnly = provider === 'comfyui' && agent.model !== 'flux-2-klein-4b'
+    const textOnly =
+      (provider === 'comfyui' && agent.model !== 'flux-2-klein-4b') ||
+      (provider === 'custom' && hooks?.customImageReferences !== true)
     const unit = step.unit
     const byId = new Map(p.assets.map((a) => [a.id, a]))
     const asset = byId.get(id!)
@@ -149,7 +198,7 @@ async function produce(
     const portrait = asset.kind === 'character' && p.portrait.includes('三视图')
     const ratio = sheet?.ratio ?? (portrait ? '16:9' : asset.kind === 'character' ? '3:4' : p.ratio)
     const previous =
-      asset.kind === 'character'
+      !textOnly && asset.kind === 'character'
         ? p.assets.find(
             (a) =>
               a.kind === 'character' &&
@@ -167,7 +216,7 @@ async function produce(
             {
               ...agent,
               prompt:
-                (!textOnly && (provider === 'comfyui' || previous)
+                (!textOnly && (provider === 'comfyui' || provider === 'custom' || previous)
                   ? '图1仅提供画面风格。' +
                     (previous ? '图2是同一角色，保持面部特征一致。服装以本次设计为准。' : '') +
                     '\n'
@@ -205,43 +254,144 @@ async function produce(
   }
   if (action === 'video') {
     const episode = p.episodes[index]
-    const shot = episode.shots.find((s) => s.id === id)!
-    const designs = assetsForShot(p, shot)
-    const visuals = designs.filter((a) => a.image)
-    if (provider === 'comfyui') {
-      // The first frame anchors the whole clip. Prefer a scene over concept
-      // sheets with several views of the same person, and use props last.
-      const rank = (a: Asset) =>
-        a.kind === 'prop' ? 3 : a.kind === 'scene' ? 1 : p.portrait.includes('三视图') ? 2 : 0
-      visuals.sort((a, b) => rank(a) - rank(b))
+    const pos = episode?.shots.findIndex((s) => s.id === id)
+    const shot = episode?.shots[pos]
+    if (!shot) throw Error('找不到本次生成的镜头，请重新选择。')
+    const agent = mediaAgent(p, 'video')
+    const sampling = wanAcceleration(agent, 'video', shot)
+    const cloud = provider === 'customVideo' ? hooks?.customVideo : undefined
+    if (provider === 'customVideo' && !cloud) throw Error('请先配置自定义视频 API。')
+    if (provider !== 'comfyui' && provider !== 'gemini' && provider !== 'demo' && provider !== 'customVideo')
+      throw Error('所选服务不支持视频生成。')
+    const framed = provider === 'comfyui' || cloud?.mode === 'image'
+    let source: Shot = { ...shot, direction: undefined, draftDirection: undefined }
+    let video: Blob
+    const render = async (request: { job: CloudJob } | { prompt: string; frame?: string }) => {
+      if (!cloud) throw Error('视频服务已变动，请重新选择。')
+      const { data, job } = await renderCloudVideo(p, shot, cloud, signal, request, hooks?.onCloudTask)
+      source = { ...source, videoReceipt: job.token, seconds: job.seconds }
+      return videoBlob(data)
     }
-    const refs: Reference[] =
-      provider === 'comfyui' && shot.firstFrame
-        ? [{ type: 'image', name: '镜头首帧', data: shot.firstFrame }]
-        : visuals.slice(0, provider === 'comfyui' ? 1 : 6).map(visualRef)
-    const video =
-      provider === 'demo'
-        ? await previewVideo(p, shot, signal)
+    if (step.cloudJob) {
+      hooks?.onStage?.('video')
+      source.direction = shot.draftDirection ?? shot.direction
+      video = await render({ job: step.cloudJob })
+    } else if (provider === 'demo') {
+      video = await previewVideo(p, shot, signal)
+    } else {
+      if (cloud?.mode === 'image' && !shot.firstFrame) throw Error('请先在分镜中生成或指定首帧。')
+      const timed = cloud && shot.seconds === 3 ? { ...shot, seconds: 4 } : shot
+      const { shot: visible, designs } = videoContext(p, timed, index, instruction)
+      if (provider === 'comfyui' && (!Number.isInteger(shot.seconds) || shot.seconds < 3 || shot.seconds > 5))
+        throw Error('ComfyUI 单镜支持 3 至 5 秒，请先调整分镜时长。')
+      // A custom Gemini retake already contains the director's approved video prompt.
+      if (framed || (!shot.videoPrompt?.trim() && p.agents.director !== 'demo')) {
+        const key = directionKey(p, visible, designs, instruction)
+        if (shot.draftDirection?.key === key) source.direction = shot.draftDirection
+        else if (shot.direction?.key === key) source.direction = shot.direction
+        else {
+          if (p.agents.director !== 'demo') hooks?.onStage?.('director')
+          source.direction = await directVideo(p, visible, designs, instruction, signal)
+          signal.throwIfAborted()
+          hooks?.onDirection?.(source.direction)
+        }
+      }
+      let prompt: string
+      let refs: Reference[]
+      if (framed) {
+        let frame = shot.firstFrame
+        if (!frame || (!cloud && shot.autoFrameKey !== undefined)) {
+          const plan = planFrame(p, visible, instruction, designs, source.direction)
+          let redraw = !frame || plan.key !== shot.autoFrameKey
+          for (;;) {
+            if (!frame || redraw) {
+              hooks?.onStage?.('frame')
+              frame = await composeFrame(p, plan.prompt, plan.picked, signal)
+            }
+            signal.throwIfAborted()
+            if (!step.previewFrame) break
+            if (!hooks?.confirmFrame) throw Error('缺少首帧确认窗口，已停止提交视频。')
+            const choice = await hooks.confirmFrame(frame, source.direction!)
+            signal.throwIfAborted()
+            if (choice === 'use') break
+            redraw = true
+          }
+          if (redraw) {
+            source = { ...source, firstFrame: frame, autoFrameKey: plan.key }
+            // Only an accepted frame can replace the last one on disk.
+            hooks?.onFrame?.(frame, plan.key)
+            signal.throwIfAborted()
+          }
+        }
+        refs = [{ type: 'image', name: '镜头首帧', data: frame }]
+        prompt = source.direction!.motion
+      } else {
+        refs = cloud
+          ? []
+          : designs
+              .filter((a) => a.image && !a.imageOutdated)
+              .slice(0, 6)
+              .map(visualRef)
+        if (!cloud && !refs.length) refs = [await styleRef(p)]
+        prompt = source.direction
+          ? source.direction.frame + '\n' + source.direction.motion
+          : videoPrompt(p, visible) + '\n' + instruction
+      }
+      hooks?.onStage?.('video')
+      signal.throwIfAborted()
+      refs = await mediaRefs(refs)
+      signal.throwIfAborted()
+      video = cloud
+        ? await render({ prompt, frame: refs[0]?.data })
         : await api(
             'video',
-            {
-              ...mediaAgent(p, 'video'),
-              prompt:
-                provider === 'comfyui'
-                  ? wanPrompt(p, shot, instruction, shot.videoPrompt?.trim() ? designs : visuals)
-                  : videoPrompt(p, shot) + '\n' + instruction,
-              ratio: p.ratio,
-              seconds: shot.seconds,
-              refs: await mediaRefs(provider === 'comfyui' || refs.length ? refs : [await styleRef(p)]),
-            },
+            { ...agent, ...sampling, prompt, ratio: p.ratio, seconds: shot.seconds, refs },
             signal,
           ).then(videoBlob)
-    const shots = episode.shots.map((s) =>
-      s.id === id ? { ...s, video, synced: undefined, videoOutdated: undefined } : s,
-    )
+    }
+    const shots = episode.shots.slice()
+    let rendered: Shot = {
+      ...source,
+      video,
+      videoSource: provider,
+      videoLightx2v: sampling.lightx2v,
+      synced: undefined,
+      lipSync: undefined,
+      mouth: undefined,
+      processed: undefined,
+      videoOutdated: undefined,
+      quality: undefined,
+    }
+    signal.throwIfAborted()
+    if (provider !== 'demo' && typeof document !== 'undefined') {
+      // A slow or failed optional review must never cost a finished render.
+      hooks?.onRendered?.(rendered)
+      hooks?.onStage?.('quality')
+      const { report, sheet } = await inspectVideo(video, rendered, signal)
+      signal.throwIfAborted()
+      let quality: VideoQuality = report
+      if (step.vision && sheet) {
+        hooks?.onRendered?.({ ...rendered, quality })
+        hooks?.onStage?.('review')
+        try {
+          const review = await reviewVideo(p, rendered, sheet, signal)
+          quality = { ...quality, review }
+        } catch (error) {
+          signal.throwIfAborted()
+          quality = {
+            ...quality,
+            warnings: [...quality.warnings, '导演看图复核失败，已保留视频。' + message(error)],
+          }
+        }
+      }
+      rendered = { ...rendered, quality }
+    }
+    shots[pos] = rendered
     return { episodes: p.episodes.map((e, i) => (i === index ? { ...e, shots } : e)) }
   }
   if (provider === 'comfyui') throw Error('ComfyUI 仅支持生成图片和视频。')
+  if (provider === 'custom') throw Error('自定义图片 API 仅支持生成图片。')
+  if (provider === 'customVideo') throw Error('自定义视频 API 仅支持生成视频。')
   // Limit the prompt, parser and offline planner together. Keep the project's
   // preferred shot length intact when switching back to another video service.
   if (action === 'shots' && mediaAgent(p, 'video').provider === 'comfyui') {
@@ -266,14 +416,26 @@ async function produce(
 }
 
 // Commit one successful step at a time. A retry can target just the unfinished work.
-export async function perform(p: Project, step: Step, instruction: string, signal: AbortSignal) {
+export async function perform(
+  p: Project,
+  step: Step,
+  instruction: string,
+  signal: AbortSignal,
+  hooks?: GenerationHooks,
+) {
   signal.throwIfAborted()
-  const result = await produce(p, step, instruction, signal)
+  const result = await produce(p, step, instruction, signal, hooks)
   signal.throwIfAborted()
   const next = { ...p, ...result }
   if (step.action === 'shots') {
     const e = next.episodes[step.index]
-    next.episodes[step.index] = { ...e, shotSource: e.body }
+    const replace = (shots: Shot[]) =>
+      next.episodes.map((ep, i) => (i === step.index ? { ...e, shots, shotSource: e.body } : ep))
+    const reviewed = await auditStoryboard(next, e, signal, (draft, done) =>
+      hooks?.onStoryboard?.(replace(draft), done, e.shots.length),
+    )
+    signal.throwIfAborted()
+    next.episodes = replace(reviewed)
   }
   if (step.action === 'analyze') {
     next.stale = false

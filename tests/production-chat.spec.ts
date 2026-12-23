@@ -46,6 +46,17 @@ test('美术和导演分别讨论资产与镜头，视频返工在单独确认�
     { assets },
     { reply: '调整雨衣配色。', edits: [{ asset: 1, description }] },
     { shots },
+    {
+      reviews: shots.map((_, i) => ({
+        number: i + 1,
+        expression: '眼神有目标',
+        speech: '短句自然',
+        lips: '核对闭唇',
+        sound: '海风留出人声空间',
+        continuity: '轴线一致',
+        issues: [],
+      })),
+    },
     { reply: '强调林晚的神情。', edits: [{ shot: 2, camera }] },
     { reply: '补上风吹衣摆的动态细节。', edits: [{ shot: 2, videoPrompt }] },
   ]
@@ -111,9 +122,16 @@ test('美术和导演分别讨论资产与镜头，视频返工在单独确认�
 
   await button('分镜').click()
   await button('生成第 1 集分镜').click()
+  // This case exercises discussion and retakes without paying for storyboard art.
+  const sync = dialog.getByRole('checkbox', { name: '同步生成首帧和关键帧' })
+  await expect(sync).toBeChecked()
+  await sync.uncheck()
   await button('确认生成').click()
   await button('编辑分镜').click()
   expect(textCalls[2].prompt).toContain(description)
+  expect(textCalls[3].prompt).toContain('分镜完成审查')
+  await page.locator('.shot-audit summary').click()
+  await expect(page.locator('.shot-audit')).toContainText('海风留出人声空间')
   const strip = page.locator('.pr-strip button')
   const detail = page.locator('.pr-script')
   await expect(strip).toHaveCount(2)
@@ -127,7 +145,7 @@ test('美术和导演分别讨论资产与镜头，视频返工在单独确认�
   await strip.nth(1).click()
   await button('视频返工').click()
   await preview('视频导演', '让海风吹动衣摆，结尾定格。', videoPrompt)
-  expect(textCalls[4].prompt).toContain(camera)
+  expect(textCalls[5].prompt).toContain(camera)
   await button('应用并生成视频').click()
   await expect(dialog).toContainText('Gemini')
   await expect(button('确认生成')).toBeVisible()
@@ -137,5 +155,5 @@ test('美术和导演分别讨论资产与镜头，视频返工在单独确认�
   expect(renders).toHaveLength(1)
   expect(renders[0]).toMatchObject({ path: '/api/video', provider: 'gemini', seconds: shots[1].seconds })
   expect(renders[0].prompt).toContain(videoPrompt)
-  expect(textCalls).toHaveLength(5)
+  expect(textCalls).toHaveLength(6)
 })

@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import {
   ArrowLeft,
   ArrowRight,
+  AudioLines,
   Box,
   ChevronLeft,
   Clapperboard,
@@ -13,10 +14,13 @@ import {
   Mic,
   Maximize2,
   MessageSquareText,
+  NotebookText,
   Pencil,
   Play,
   Plus,
+  ScanSearch,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Upload,
@@ -26,15 +30,24 @@ import {
 } from 'lucide-react'
 import type { Asset, Project, Shot } from './types.ts'
 import { exportCut } from './preview.ts'
-import { assetsForShot } from './skills.ts'
+import { videoContext } from './shotDesign.ts'
 import { readReference } from './importFiles.ts'
-import { download } from './project.ts'
+import { download, labels as providerLabels } from './project.ts'
 import { Modal, useMediaUrl } from './ui.tsx'
 import { SoundPanel } from './SoundPanel.tsx'
+import { ShotAudit } from './ShotAudit.tsx'
+import { SubtitleOverlay } from './SubtitleOverlay.tsx'
+import { CharacterVoiceDialog } from './CharacterVoiceDialog.tsx'
+import { characterVoice, voiceLabel } from './characterVoice.ts'
 import { ShotFrame } from './ShotFrame.tsx'
+import { clipLabel, videoStats } from './videoPlan.ts'
+import { StoryImages, type FrameScope } from './StoryboardImages.tsx'
+import { isPreview } from './videoSource.ts'
+import { mediaAgent, samplingLabel, supportsLightX2V, wanAcceleration, wan14Model } from './media.ts'
 import { inImageScope } from './imagePlan.ts'
 import type { BatchOptions } from './ImageBatch.tsx'
-import { startAt } from './sound.ts'
+import { playable, postSummary, startAt } from './sound.ts'
+import { activeAmbience } from './shotAmbience.ts'
 import './production.css'
 
 type Props = {
@@ -50,6 +63,10 @@ type Props = {
   setAssetView: (value: BatchOptions) => void
   activeAssets: string[]
   openBatch: () => void
+  openVideoBatch: () => void
+  openFrames: (scope: FrameScope) => void
+  syncFrames: boolean
+  canDraw: boolean
   update: (patch: Partial<Project>) => void
   busy: boolean
   run: (action: 'image' | 'shots' | 'video', id?: string) => void
@@ -98,6 +115,7 @@ function AssetLibrary({
   const [query, search] = useState('')
   const [draft, edit] = useState<Asset>()
   const [view, inspect] = useState<Asset>()
+  const [voiceName, setVoiceName] = useState<string>()
   const [loading, setLoading] = useState(false)
   const { scope } = assetView
   const scoped = p.assets.filter((a) => inImageScope(a, scope))
@@ -161,6 +179,22 @@ function AssetLibrary({
           </small>
         </div>
         <div className="pr-row">
+          {(names.length > 0 || Object.keys(p.characterVoices ?? {}).length > 0) && (
+            <button
+              className="pr-btn"
+              disabled={busy || loading}
+              onClick={() =>
+                setVoiceName(
+                  scope.kind === 'character'
+                    ? scope.name
+                    : (names[0] ?? Object.keys(p.characterVoices ?? {})[0]),
+                )
+              }
+            >
+              <AudioLines />
+              角色音色
+            </button>
+          )}
           <button
             className="pr-btn"
             disabled={busy || loading}
@@ -225,6 +259,7 @@ function AssetLibrary({
       <div className="pr-grid">
         {visible.map((a) => {
           const Icon = icons[a.kind]
+          const voice = a.kind === 'character' ? characterVoice(p, a.name) : undefined
           return (
             <article className={'pr-card' + (assetId === a.id ? ' discussing' : '')} key={a.id}>
               <div className="pr-row">
@@ -248,9 +283,23 @@ function AssetLibrary({
                   <Pencil />
                 </button>
               </div>
-              <small>
-                {kinds[a.kind]}　{a.episodes.length ? `第 ${a.episodes.join('、')} 集` : '全剧'}
-              </small>
+              <div className="cv-meta">
+                <small>
+                  {kinds[a.kind]}　{a.episodes.length ? `第 ${a.episodes.join('、')} 集` : '全剧'}
+                </small>
+                {a.kind === 'character' && (
+                  <button
+                    className="cv-link"
+                    aria-label={a.name + ' · ' + (voice ? voiceLabel(voice) : '绑定音色')}
+                    title={voice ? voiceLabel(voice) : '绑定音色'}
+                    disabled={busy || loading || !a.name.trim()}
+                    onClick={() => setVoiceName(a.name)}
+                  >
+                    <AudioLines />
+                    <span>{voice ? voiceLabel(voice) : '绑定音色'}</span>
+                  </button>
+                )}
+              </div>
               {activeAssets.includes(a.id) && !a.image ? (
                 <div className="pr-art pr-placeholder ib-active">
                   <Sparkles size={24} />
@@ -309,6 +358,15 @@ function AssetLibrary({
           )
         })}
       </div>
+      {voiceName && (
+        <CharacterVoiceDialog
+          project={p}
+          initialName={voiceName}
+          close={() => setVoiceName(undefined)}
+          update={update}
+          busy={busy || loading}
+        />
+      )}
       {view && (
         <Modal title={title(view)} wide close={() => inspect(undefined)}>
           <img className="pr-large" src={view.image} alt={title(view)} />
@@ -430,7 +488,18 @@ function AssetLibrary({
   )
 }
 
-function EpisodeCards({ p, busy, run, open, setIndex }: Props & { open: () => void }) {
+function EpisodeCards({
+  p,
+  busy,
+  run,
+  open,
+  setIndex,
+  openVideoBatch,
+  openFrames,
+  update,
+  syncFrames,
+  canDraw,
+}: Props & { open: () => void }) {
   const total = p.episodes.reduce((sum, e) => sum + e.shots.length, 0)
   return (
     <>
@@ -441,10 +510,37 @@ function EpisodeCards({ p, busy, run, open, setIndex }: Props & { open: () => vo
             共 {p.episodes.length} 集，{total} 个镜头
           </small>
         </div>
+        <div className="pr-row">
+          <label
+            className="pr-row"
+            title={canDraw ? '使用当前图片 Agent，每个镜头两张' : '请先在助手分工中配置图片生成服务'}
+          >
+            <input
+              type="checkbox"
+              disabled={busy || !canDraw}
+              checked={syncFrames}
+              onChange={(e) => update({ storyFrames: e.target.checked })}
+            />
+            同步生成首帧和关键帧
+          </label>
+          {!!total && (
+            <button
+              className="pr-btn"
+              disabled={busy}
+              onClick={() => openFrames({ episodes: p.episodes.map((_, i) => i) })}
+            >
+              补齐全部画面
+            </button>
+          )}
+          <button className="pr-btn pr-main" disabled={busy || !total} onClick={openVideoBatch}>
+            <Video />
+            批量生成视频
+          </button>
+        </div>
       </div>
       <div className="pr-grid">
         {p.episodes.map((ep, i) => {
-          const ready = ep.shots.filter((s) => s.video).length
+          const stats = videoStats(ep.shots)
           const cast = new Set(ep.shots.flatMap((s) => s.characters)).size
           const scenes = new Set(ep.shots.map((s) => s.scene).filter(Boolean)).size
           return (
@@ -457,11 +553,18 @@ function EpisodeCards({ p, busy, run, open, setIndex }: Props & { open: () => vo
                 场景 {scenes}　<Clapperboard />
                 镜头 {ep.shots.length}
               </div>
+              {!!ep.shots.length && (
+                <small>
+                  首帧 {ep.shots.filter((s) => s.firstFrame).length} / {ep.shots.length} · 关键帧{' '}
+                  {ep.shots.filter((s) => s.keyFrame).length} / {ep.shots.length}
+                </small>
+              )}
               <div className="pr-row">
                 {ep.shots.length > 0 ? (
                   <>
                     <small>
-                      视频 {ready} / {ep.shots.length}　{seconds(ep.shots)} 秒
+                      正式视频 {stats.finished} · 离线预演 {stats.previews} · 待生成 {stats.missing}　
+                      {seconds(ep.shots)} 秒
                     </small>
                     <button
                       className="pr-btn pr-end"
@@ -528,12 +631,21 @@ function ShotForm({
               .map((n) => n.trim())
               .filter(Boolean),
             video: undefined,
+            videoSource: undefined,
+            framesOutdated: !!(shot.storyFirst || shot.keyFrame),
             videoOutdated: undefined,
+            direction: undefined,
+            draftDirection: undefined,
+            quality: undefined,
+            audit: undefined,
             videoPrompt:
               shot.camera === draft.camera && shot.description === draft.description
                 ? draft.videoPrompt
                 : undefined,
             synced: undefined,
+            lipSync: undefined,
+            mouth: undefined,
+            processed: undefined,
             dubbing: shot.dialogue === draft.dialogue ? shot.dubbing : undefined,
           })
         }}
@@ -606,12 +718,126 @@ function ShotForm({
   )
 }
 
+function QualityReport({ quality }: { quality: NonNullable<Shot['quality']> }) {
+  const { width, height, duration, samples, faceSamples, warnings, review } = quality
+  return (
+    <>
+      <section>
+        <h3>本地抽帧检查</h3>
+        <div className="pr-metrics">
+          {width > 0 && height > 0 && (
+            <span>
+              {width} × {height}
+            </span>
+          )}
+          {duration > 0 && <span>{duration.toFixed(2)} 秒</span>}
+          <span>抽取 {samples} 帧</span>
+          {samples > 0 && (
+            <span>{faceSamples ? '可分析人脸 ' + faceSamples + ' 帧' : '无可分析的人脸样本'}</span>
+          )}
+        </div>
+        {warnings.length ? (
+          <ul className="pr-warnings">
+            {warnings.map((warning, i) => (
+              <li key={i}>{warning}</li>
+            ))}
+          </ul>
+        ) : (
+          <p>{samples ? '本次抽帧未发现明显异常。' : '未完成抽帧，请回看原视频。'}</p>
+        )}
+      </section>
+      {review && (
+        <section>
+          <h3>导演看图复核 · {providerLabels[review.provider]}</h3>
+          <p>{review.summary}</p>
+          {!!review.issues.length && (
+            <ul className="pr-warnings">
+              {review.issues.map((issue, i) => (
+                <li key={i}>{issue}</li>
+              ))}
+            </ul>
+          )}
+          {review.suggestion && (
+            <p className="pr-suggestion">
+              <strong>返工建议</strong>
+              {review.suggestion}
+            </p>
+          )}
+        </section>
+      )}
+      <small>{quality.limitation || '抽帧无法保证人脸始终一致或脚步自然，请回看原视频。'}</small>
+    </>
+  )
+}
+
+function ShotRecords({ shot, label, pause }: { shot: Shot; label: string; pause: () => void }) {
+  const [view, show] = useState<'quality' | 'direction'>()
+  const { quality, direction } = shot
+  if (!quality && !direction) return null
+  const open = (kind: 'quality' | 'direction') => {
+    pause()
+    show(kind)
+  }
+  return (
+    <>
+      <div className="pr-row pr-records">
+        {quality && (
+          <button className="pr-btn" onClick={() => open('quality')}>
+            <ScanSearch
+              className={quality.warnings.length || quality.review?.issues.length ? 'pr-warnings' : ''}
+            />
+            视频质检
+          </button>
+        )}
+        {direction && (
+          <button className="pr-btn" onClick={() => open('direction')}>
+            <NotebookText />
+            查看导演提示词
+          </button>
+        )}
+      </div>
+      {view === 'quality' && quality && (
+        <Modal title="视频质检" close={() => show(undefined)}>
+          <div className="pr-report">
+            <small>
+              {label}
+              {shot.videoOutdated && ' · 镜头已修改，报告对应旧片'}
+              {(shot.synced || shot.processed) && ' · 仅检查了后期处理前的原片'}
+            </small>
+            <QualityReport quality={quality} />
+          </div>
+        </Modal>
+      )}
+      {view === 'direction' && direction && (
+        <Modal title="上次导演提示词" close={() => show(undefined)}>
+          <div className="pr-report">
+            <small>
+              {label} · {providerLabels[direction.provider]}
+            </small>
+            <section>
+              <h3>首帧构图</h3>
+              <p>{direction.frame}</p>
+            </section>
+            <section>
+              <h3>动作与运镜</h3>
+              <p>{direction.motion}</p>
+            </section>
+            <small>
+              这是上次生成时的导演方案。{shot.videoPrompt && '当前返工要求请查看「视频返工提示词」。'}
+            </small>
+          </div>
+        </Modal>
+      )}
+    </>
+  )
+}
+
 function Studio(props: Props & { back: () => void }) {
   const { p, tab, index, setIndex, run, update, busy, notify, back } = props
   const { selected, select } = props
   const [draft, edit] = useState<Shot>()
   const [playing, play] = useState(false)
-  const [sound, openSound] = useState(false)
+  const [sound, openSound] = useState<'sound' | 'post'>()
   const [frame, openFrame] = useState(false)
   const [progress, setProgress] = useState<number>()
   const stop = useRef<AbortController>(null)
@@ -619,10 +845,14 @@ function Studio(props: Props & { back: () => void }) {
   const current = useRef<HTMLButtonElement>(null)
   const cutting = tab === 'edit'
   const shots = p.episodes[index].shots
+  const subtitles = p.episodes[index].subtitles
   const pos = Math.min(selected, shots.length - 1)
   const shot = shots[pos]
-  const videoUrl = useMediaUrl(shot?.synced || shot?.video)
+  const video = shot && playable(shot)
+  const videoUrl = useMediaUrl(video)
   const speechUrl = useMediaUrl(shot?.dubbing?.audio)
+  const ambience = activeAmbience(p.episodes[index], pos)
+  const ambienceUrl = useMediaUrl(ambience?.audio)
   const music = p.episodes[index].music
   const musicUrl = useMediaUrl(music?.audio)
   const offset = startAt(shots, pos)
@@ -631,44 +861,54 @@ function Studio(props: Props & { back: () => void }) {
     if (!v) return
     v.muted = !!speechUrl
     const speech = speechUrl ? new Audio(speechUrl) : null
+    const environment = ambienceUrl ? new Audio(ambienceUrl) : null
+    if (environment) environment.volume = ambience?.volume ?? 1
     const backing = musicUrl ? new Audio(musicUrl) : null
     if (backing) {
       backing.loop = true
       backing.volume = music?.volume ?? 0.2
     }
-    const pause = () => {
-      speech?.pause()
-      backing?.pause()
-    }
+    const tracks = [speech, environment, backing].filter((a): a is HTMLAudioElement => !!a)
+    const pause = () => tracks.forEach((a) => a.pause())
     const align = () => {
-      if (speech && Number.isFinite(speech.duration))
-        speech.currentTime = Math.min(speech.duration, v.currentTime)
-      if (backing && backing.duration) backing.currentTime = (offset + v.currentTime) % backing.duration
+      for (const a of tracks) {
+        a.playbackRate = v.playbackRate
+        if (Number.isFinite(a.duration) && a.duration > 0)
+          a.currentTime = a.loop ? (offset + v.currentTime) % a.duration : Math.min(a.duration, v.currentTime)
+      }
     }
     const resume = () => {
       align()
       if (v.paused || v.ended) return
-      if (speech && (!speech.duration || v.currentTime < speech.duration)) void speech.play().catch(() => {})
-      if (backing) void backing.play().catch(() => {})
+      for (const a of tracks)
+        if (a.loop || !a.duration || v.currentTime < a.duration) void a.play().catch(() => {})
     }
-    for (const a of [speech, backing]) a?.addEventListener('loadedmetadata', align)
+    for (const a of tracks) a.addEventListener('loadedmetadata', align)
+    v.addEventListener('ratechange', align)
     v.addEventListener('playing', resume)
     v.addEventListener('seeked', resume)
     for (const evt of ['pause', 'waiting', 'seeking', 'ended']) v.addEventListener(evt, pause)
     if (!v.paused) resume()
     return () => {
       pause()
-      for (const a of [speech, backing]) a?.removeEventListener('loadedmetadata', align)
+      for (const a of tracks) a.removeEventListener('loadedmetadata', align)
+      v.removeEventListener('ratechange', align)
       v.removeEventListener('playing', resume)
       v.removeEventListener('seeked', resume)
       for (const evt of ['pause', 'waiting', 'seeking', 'ended']) v.removeEventListener(evt, pause)
     }
-  }, [videoUrl, speechUrl, musicUrl, music?.volume, offset])
-  const ready = shots.filter((s) => s.video).length
+  }, [videoUrl, speechUrl, musicUrl, music?.volume, ambienceUrl, ambience?.volume, offset])
+  const { finished, previews, missing } = videoStats(shots)
+  const ready = finished + previews
+  const agent = mediaAgent(p, 'video')
+  const { provider, model } = agent
+  const a14b = supportsLightX2V(agent)
+  const fast = wanAcceleration(agent, 'video', shot).lightx2v
+  const demo = provider === 'demo'
   const exporting = progress !== undefined
   const locked = busy || exporting
   const name = `${p.title}-第${index + 1}集`
-  const assets = shot ? assetsForShot(p, shot) : []
+  const assets = shot ? videoContext(p, shot, index, '').designs : []
   const save = (newShots: Shot[]) =>
     update({ episodes: p.episodes.map((e, i) => (i === index ? { ...e, shots: newShots } : e)) })
 
@@ -683,10 +923,15 @@ function Studio(props: Props & { back: () => void }) {
   }, [pos])
   useEffect(() => {
     if (playing && videoUrl) clip.current?.play().catch(() => play(false))
-  }, [playing, videoUrl])
+  }, [playing, videoUrl, shot?.id])
   function choose(i: number) {
     play(false)
     select(i)
+  }
+  function openPanel(panel: 'sound' | 'post') {
+    play(false)
+    clip.current?.pause()
+    openSound(panel)
   }
   function move(step: number) {
     const list = shots.slice()
@@ -695,16 +940,17 @@ function Studio(props: Props & { back: () => void }) {
     save(list)
     choose(pos + step)
   }
-  async function downloadEpisode() {
+  async function downloadEpisode(onlyShot?: number) {
     const controller = new AbortController()
     stop.current = controller
     clip.current?.pause()
     play(false)
     setProgress(0)
     try {
-      const blob = await exportCut(shots, p.ratio, controller.signal, setProgress, music)
+      const blob = await exportCut(p.episodes[index], p.ratio, controller.signal, setProgress, onlyShot)
       const url = URL.createObjectURL(blob)
-      download(url, name + (blob.type.includes('webm') ? '.webm' : '.mp4'))
+      const title = onlyShot === undefined ? name : name + '-镜头' + num(onlyShot)
+      download(url, title + (blob.type.includes('webm') ? '.webm' : '.mp4'))
       setTimeout(() => URL.revokeObjectURL(url), 60_000)
     } catch (err) {
       if (!controller.signal.aborted) notify(err instanceof Error ? err.message : '导出失败')
@@ -722,19 +968,38 @@ function Studio(props: Props & { back: () => void }) {
             </button>
           )}
           <h2>{cutting ? '剪辑' : '分镜详情'}</h2>
-          {shot && (
+          {!cutting && shot && (
             <button
               className="pr-btn"
               disabled={locked}
-              onClick={() => {
-                play(false)
-                clip.current?.pause()
-                openSound(true)
-              }}
+              onClick={() => props.openFrames({ episodes: [index] })}
             >
-              <Mic />
-              配音与配乐
+              补齐本集画面
             </button>
+          )}
+          <button
+            className="pr-btn"
+            disabled={locked}
+            onClick={() => {
+              play(false)
+              clip.current?.pause()
+              props.openVideoBatch()
+            }}
+          >
+            <Video />
+            批量生成视频
+          </button>
+          {shot && (
+            <>
+              <button className="pr-btn" disabled={locked} onClick={() => openPanel('sound')}>
+                <Mic />
+                配音与配乐
+              </button>
+              <button className="pr-btn" disabled={locked} onClick={() => openPanel('post')}>
+                <SlidersHorizontal />
+                后期处理
+              </button>
+            </>
           )}
           <select
             aria-label="选择分集"
@@ -749,8 +1014,8 @@ function Studio(props: Props & { back: () => void }) {
             ))}
           </select>
         </div>
-        {cutting &&
-          shot &&
+        {shot &&
+          (cutting || exporting) &&
           (exporting ? (
             <button className="pr-btn" onClick={() => stop.current?.abort()}>
               <X />
@@ -759,9 +1024,15 @@ function Studio(props: Props & { back: () => void }) {
           ) : (
             <button
               className="pr-btn pr-main"
-              title={ready === shots.length ? '按当前顺序合并视频' : '请先生成全部镜头视频'}
+              title={
+                ready < shots.length
+                  ? '请先生成全部镜头视频'
+                  : previews
+                    ? '本集包含 ' + previews + ' 个离线预演'
+                    : '按当前顺序合并视频'
+              }
               disabled={busy || ready < shots.length}
-              onClick={downloadEpisode}
+              onClick={() => void downloadEpisode()}
             >
               <Download />
               导出本集
@@ -813,26 +1084,86 @@ function Studio(props: Props & { back: () => void }) {
                     {shot.camera}　{shot.seconds} 秒
                   </dd>
                 </dl>
+                {a14b && (
+                  <div className="pr-sampling">
+                    <label>
+                      本镜采样模式
+                      <select
+                        aria-label="本镜采样模式"
+                        value={
+                          shot.lightx2v === undefined ? 'inherit' : shot.lightx2v ? 'lightx2v' : 'standard'
+                        }
+                        disabled={locked}
+                        onChange={(event) => {
+                          const mode = event.target.value
+                          const lightx2v = mode === 'inherit' ? undefined : mode === 'lightx2v'
+                          save(shots.map((s) => (s.id === shot.id ? { ...s, lightx2v } : s)))
+                        }}
+                      >
+                        <option value="inherit">跟随项目 · {samplingLabel(agent.lightx2v !== false)}</option>
+                        <option value="lightx2v">{samplingLabel(true)}</option>
+                        <option value="standard">{samplingLabel(false)}</option>
+                      </select>
+                    </label>
+                    <small>
+                      仅对本镜下次生成生效。
+                      {shot.video && '点击「重新生成」重拍本镜，成功后再替换原片。'}
+                    </small>
+                  </div>
+                )}
                 <small>画面与动作</small>
                 <p>{shot.description}</p>
                 <small>对白 / 声音</small>
                 <p>{shot.dialogue || '无'}</p>
+                <ShotAudit episode={p.episodes[index]} index={pos} />
+                <StoryImages shot={shot} />
+                {shot.framesOutdated && <small className="warn">分镜或参考图有变化，请核对现有画面。</small>}
                 <div className="pr-row">
-                  {shot.firstFrame && (
-                    <img
-                      src={shot.firstFrame}
-                      alt="专用首帧"
-                      style={{ height: 52, maxWidth: 90, objectFit: 'contain' }}
-                    />
-                  )}
+                  <button
+                    className="pr-btn"
+                    disabled={locked}
+                    onClick={() => props.openFrames({ episodes: [index], id: shot.id })}
+                  >
+                    {shot.firstFrame && shot.keyFrame ? '重画本镜画面' : '补齐本镜画面'}
+                  </button>
                   <button className="pr-btn" disabled={locked} onClick={() => openFrame(true)}>
                     <ImagePlus />
                     {shot.firstFrame ? '更换首帧' : '设置首帧'}
                   </button>
+                  {provider === 'customVideo' && (
+                    <small className="pr-frame-note">图生视频使用已保存的首帧。文生视频不发送图片。</small>
+                  )}
+                  {provider === 'comfyui' && (
+                    <small className="pr-frame-note">
+                      {shot.firstFrame
+                        ? shot.autoFrameKey
+                          ? '首帧由 FLUX.2 Klein 合成'
+                          : shot.storyFirst
+                            ? '使用分镜首帧'
+                            : '使用指定首帧'
+                        : model === wan14Model.id
+                          ? 'A14B 仅支持图生视频。未指定首帧时由 FLUX.2 Klein 合成，缺少模型时请上传首帧。'
+                          : '生成时由 FLUX.2 Klein 合成首帧，再交给 Wan 生成视频'}
+                    </small>
+                  )}
                 </div>
               </div>
             )}
             <div className="pr-player">
+              {shot.video && (
+                <small className={'pr-origin' + (isPreview(shot) ? ' pr-offline' : '')}>
+                  {clipLabel(shot)}
+                  {shot.videoSource === 'comfyui' &&
+                    typeof shot.videoLightx2v === 'boolean' &&
+                    ' · A14B · ' + samplingLabel(shot.videoLightx2v)}
+                  {isPreview(shot) && ' · 仅用于检查分镜节奏'}
+                  {shot.processed && ' · ' + postSummary(shot.processed)}
+                  {ambience && ' · 环境音'}
+                </small>
+              )}
+              {shot.ambience && !ambience && (
+                <small className="warn">环境音已过期，已静音。请到「配音与配乐」重新生成。</small>
+              )}
               {shot.videoOutdated && (
                 <small className="warn">镜头已修改。当前仍为旧片，请核对视频、配音和口型。</small>
               )}
@@ -856,33 +1187,50 @@ function Studio(props: Props & { back: () => void }) {
                 </details>
               )}
               {shot.video ? (
-                <video
-                  key={shot.id}
-                  controls
-                  playsInline
-                  ref={clip}
-                  src={videoUrl}
-                  onEnded={() => {
-                    if (playing && pos + 1 < shots.length) select(pos + 1)
-                    else play(false)
-                  }}
-                />
+                <div key={shot.id} style={{ position: 'relative', width: '100%', lineHeight: 0 }}>
+                  <video
+                    controls
+                    playsInline
+                    ref={clip}
+                    src={videoUrl}
+                    onEnded={() => {
+                      if (playing && pos + 1 < shots.length) select(pos + 1)
+                      else play(false)
+                    }}
+                  />
+                  {subtitles?.enabled && (
+                    <SubtitleOverlay player={clip} shot={shot} settings={subtitles} ratio={p.ratio} />
+                  )}
+                </div>
               ) : (
                 <div className="pr-missing">
                   <Film size={34} />
                   尚未生成镜头视频
                 </div>
               )}
-              <div className="pr-row">
-                {shot.video && (
+              <div className="pr-row" style={{ flexWrap: 'wrap', justifyContent: 'center' }}>
+                {video && (
                   <a
                     className="pr-icon"
                     title="下载此镜头"
-                    download={`${name}-镜头${num(pos)}.${(shot.synced || shot.video).type.includes('webm') ? 'webm' : 'mp4'}`}
+                    download={`${name}-镜头${num(pos)}.${video.type.includes('webm') ? 'webm' : 'mp4'}`}
                     href={videoUrl}
                   >
                     <Download />
                   </a>
+                )}
+                {video && subtitles?.enabled && (
+                  <button
+                    className="pr-btn"
+                    disabled={locked}
+                    title="合成字幕、配音、环境音和配乐"
+                    onClick={() => void downloadEpisode(pos)}
+                  >
+                    导出本镜
+                  </button>
+                )}
+                {a14b && (!cutting || !shot.video) && (
+                  <small>本次 · {fast ? '加速 4 步' : '标准 20 步'}</small>
                 )}
                 {cutting && shot.video ? (
                   <button
@@ -903,12 +1251,35 @@ function Studio(props: Props & { back: () => void }) {
                     {playing ? '停止连播' : '从头连播'}
                   </button>
                 ) : (
-                  <button className="pr-btn pr-main" disabled={locked} onClick={() => run('video', shot.id)}>
+                  <button
+                    className="pr-btn pr-main"
+                    disabled={locked || (demo && !!shot.video && !isPreview(shot))}
+                    onClick={() => run('video', shot.id)}
+                  >
                     <Video />
-                    {shot.video ? '重新生成' : '生成视频'}
+                    {demo
+                      ? shot.video
+                        ? isPreview(shot)
+                          ? '重新预演'
+                          : '已保留正式视频'
+                        : '生成预演'
+                      : isPreview(shot)
+                        ? '替换为 AI 视频'
+                        : shot.video
+                          ? '重新生成'
+                          : '生成视频'}
                   </button>
                 )}
               </div>
+              <ShotRecords
+                key={'records-' + shot.id}
+                shot={shot}
+                label={'第 ' + (index + 1) + ' 集 · 镜头 ' + num(pos)}
+                pause={() => {
+                  play(false)
+                  clip.current?.pause()
+                }}
+              />
             </div>
           </div>
           <div className="pr-head">
@@ -920,7 +1291,10 @@ function Studio(props: Props & { back: () => void }) {
                 </small>
               </h3>
               <small>
-                {exporting ? '正在实时合并，请保持当前页面可见' : `已生成视频 ${ready} / ${shots.length}`}
+                {exporting
+                  ? '正在实时合并，请保持当前页面可见'
+                  : `正式视频 ${finished} / ${shots.length} · 离线预演 ${previews} · 待生成 ${missing}`}
+                {cutting && previews > 0 && <span className="pr-offline">　导出将包含预演</span>}
               </small>
             </div>
             {cutting ? (
@@ -974,8 +1348,16 @@ function Studio(props: Props & { back: () => void }) {
                   onClick={() => choose(i)}
                 >
                   <div>
-                    {background?.image && <img alt="" src={background.image} />}
+                    {(s.firstFrame || background?.image) && (
+                      <img alt="" loading="lazy" src={s.firstFrame || background?.image} />
+                    )}
                     {s.video ? <Play fill="currentColor" /> : <Clapperboard />}
+                    {isPreview(s) && <em className="pr-preview-mark">预演</em>}
+                    {a14b && (
+                      <em className="pr-sampling-mark">
+                        {wanAcceleration(agent, 'video', s).lightx2v ? '加速 4 步' : '标准 20 步'}
+                      </em>
+                    )}
                     <span>{s.seconds}s</span>
                   </div>
                   <strong>
@@ -991,16 +1373,32 @@ function Studio(props: Props & { back: () => void }) {
               shot={shot}
               close={() => openFrame(false)}
               save={(firstFrame) => {
-                save(shots.map((s) => (s.id === shot.id ? { ...s, firstFrame } : s)))
+                save(
+                  shots.map((s) =>
+                    s.id === shot.id
+                      ? {
+                          ...s,
+                          firstFrame,
+                          autoFrameKey: undefined,
+                          storyFirst: undefined,
+                          framesOutdated: !!s.keyFrame,
+                          videoOutdated: !!s.video,
+                        }
+                      : s,
+                  ),
+                )
                 openFrame(false)
               }}
             />
           )}
           {sound && (
             <SoundPanel
+              key={shot.id}
+              project={p}
+              initialPanel={sound}
               episode={p.episodes[index]}
               shot={shot}
-              close={() => openSound(false)}
+              close={() => openSound(undefined)}
               commit={(patch) =>
                 update({ episodes: p.episodes.map((e, i) => (i === index ? { ...e, ...patch } : e)) })
               }

@@ -65,10 +65,331 @@ async function studio(page: Page) {
   return { state, calls, field, click, create }
 }
 
+test('自定义图片 API 从生成设置手填网关，测试、保存、重载、生图并清除密钥', async ({ page }) => {
+  const { state, field, click, create, calls } = await studio(page)
+  const key = 'mock-key-for-image-api-only'
+  const settings = {
+    url: 'https://images.example.test/custom/v2',
+    model: 'sample/studio-image',
+    protocol: 'gateway',
+    size: 'auto',
+    references: false,
+  }
+  const tests: unknown[] = []
+  const configs: { customImage?: unknown; customImageKey?: string }[] = []
+  const external: string[] = []
+  let hasKey = false
+  await page.route('https://images.example.test/**', (route) => {
+    external.push(route.request().url())
+    return route.abort()
+  })
+  await page.route('**/api/test-image-api', (route) => {
+    expect(route.request().method()).toBe('POST')
+    tests.push(route.request().postDataJSON())
+    return route.fulfill({ json: { value: { models: [settings.model], count: 1, matched: true } } })
+  })
+  await page.route('**/api/config', (route) => {
+    expect(route.request().method()).toBe('POST')
+    const config = route.request().postDataJSON()
+    configs.push(config)
+    if (config.customImageKey !== undefined) hasKey = !!config.customImageKey
+    Object.assign(state.media, {
+      customImage: {
+        ready: hasKey,
+        detail: hasKey ? '已配置' : '请填写图片密钥',
+        model: settings.model,
+        hasKey,
+        references: false,
+        settings,
+      },
+    })
+    return route.fulfill({ json: { value: state } })
+  })
+  await page.getByTitle('生成设置').click()
+  await field('视频生成分辨率').selectOption('720p')
+  await field('图片生成').selectOption('custom')
+  await expect(field('视频生成').locator('option[value=custom]')).toHaveCount(0)
+  await click('配置图片 API')
+  const access = page.getByRole('dialog', { name: '模型接入设置' })
+  await expect(access.getByLabel('图片 API 地址', { exact: true })).toBeVisible()
+  await expect(access.getByLabel('图片 API 地址', { exact: true })).toBeEditable()
+  const panel = access.locator('.image-api')
+  await expect(panel.getByRole('button', { name: /预设/ })).toHaveCount(0)
+  await field('图片接口格式').selectOption('gateway')
+  await expect(field('图片 API 地址')).toHaveValue('')
+  await expect(field('图片模型 ID')).toHaveValue('')
+  await expect(panel.locator('datalist option')).toHaveCount(0)
+  await field('图片 API 地址').fill(settings.url)
+  await field('图片模型 ID').fill(settings.model)
+  await expect(field('图片接口格式')).toHaveValue('gateway')
+  await expect(field('图片接口尺寸')).toHaveValue('auto')
+  await expect(field('发送参考图')).not.toBeChecked()
+  await expect(field('图片 API Key')).toHaveValue('')
+  await panel.screenshot({ path: test.info().outputPath('custom-image-settings.png') })
+  await field('图片 API Key').fill(key)
+  await click('测试连接')
+  await expect(access).toContainText('列表包含该 ID。')
+  expect(tests).toHaveLength(1)
+  expect(tests[0]).toEqual({ customImage: settings, customImageKey: key })
+  expect(configs).toHaveLength(0)
+  expect(calls).toHaveLength(0)
+  await click('保存设置')
+  await expect(access).not.toBeVisible()
+  expect(configs[0].customImage).toEqual(settings)
+  expect(configs[0].customImageKey).toBe(key)
+  await expect(field('图片生成模型')).toHaveValue(settings.model)
+  await expect(field('图片生成模型')).toBeDisabled()
+  await expect(field('视频生成')).toHaveValue('comfyui')
+  await expect(field('视频生成模型')).toHaveValue('wan2.2-ti2v-5b')
+  await expect(field('视频生成分辨率')).toHaveValue('720p')
+  await click('完成')
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(key)
+  await page.reload()
+  await page.getByRole('button', { name: '本地工作区' }).waitFor()
+  await expect.poll(() => configs.length).toBeGreaterThan(1)
+  expect(configs.at(-1)?.customImage).toEqual(settings)
+  expect(JSON.stringify(configs.slice(1))).not.toContain(key)
+  await create()
+  await click('分析剧本')
+  await expect(field('图片生成')).toHaveValue('custom')
+  await expect(field('图片生成模型')).toHaveValue(settings.model)
+  await click('确认形式')
+  await page.getByRole('button', { name: '生成图片', exact: true }).first().click()
+  const confirm = page.getByRole('dialog', { name: '确认制作' })
+  await expect(confirm).toContainText('自定义图片 API · ' + settings.model)
+  await expect(confirm).toContainText('不发送参考图')
+  expect(calls).toHaveLength(0)
+  await click('确认生成')
+  await expect(page.getByTitle('查看大图')).toHaveCount(1)
+  expect(calls).toEqual([
+    {
+      path: '/api/image',
+      provider: 'custom',
+      prompt: expect.stringContaining('只出一张图'),
+      ratio: expect.any(String),
+      refs: [],
+    },
+  ])
+  expect(JSON.stringify(calls)).not.toContain(key)
+  await click('助手分工')
+  await click('配置图片 API')
+  await expect(field('图片 API 地址')).toHaveValue(settings.url)
+  await expect(field('图片模型 ID')).toHaveValue(settings.model)
+  await expect(field('图片 API Key')).toHaveValue('')
+  await click('清除图片密钥')
+  await click('保存设置')
+  await expect(access).not.toBeVisible()
+  expect(configs.at(-1)).toMatchObject({ customImage: settings, customImageKey: '' })
+  await expect(page.getByRole('dialog', { name: '创作助手分工' })).toContainText('请填写图片密钥')
+  await expect(field('视频生成分辨率')).toHaveValue('720p')
+  expect(external).toEqual([])
+})
+
+test('自定义模型 ID 可手填图片 API，拒绝地址参数，切换协议清除密钥和参考图授权', async ({ page }) => {
+  const { click, calls } = await studio(page)
+  await click('模型接入')
+  const access = page.getByRole('dialog', { name: '模型接入设置' })
+  await access.locator('summary').filter({ hasText: '自定义模型 ID' }).click()
+  await access.getByRole('button', { name: '添加自定义图片 API', exact: true }).click()
+  await expect(access.getByLabel('图片 API 地址', { exact: true })).toBeVisible()
+  await expect(access.getByLabel('图片 API 地址', { exact: true })).toBeEditable()
+  await expect(access.getByLabel('图片模型 ID', { exact: true })).toBeEditable()
+  await expect(access.getByLabel('图片 API Key', { exact: true })).toBeEditable()
+  await page.setViewportSize({ width: 760, height: 600 })
+  await access.getByLabel('图片接口格式', { exact: true }).selectOption('gateway')
+  await access.getByLabel('图片模型 ID', { exact: true }).fill('sample/studio-image')
+  await access.getByLabel('图片 API Key', { exact: true }).fill('fake-local')
+  await access
+    .getByLabel('图片 API 地址', { exact: true })
+    .fill('https://images.example.test/custom/v2?param=invalid')
+  await expect(access.getByLabel('图片 API Key', { exact: true })).toHaveValue('')
+  await click('保存并返回')
+  await expect(access.getByRole('alert')).toContainText('地址中不要包含参数')
+  await access.getByLabel('图片 API 地址', { exact: true }).fill('https://images.example.test/custom/v2')
+  await access.getByLabel('发送参考图', { exact: true }).check()
+  await expect(access.locator('.image-api')).toContainText('上传参考图')
+  const size = access.getByLabel('图片接口尺寸', { exact: true })
+  await size.selectOption('ratio')
+  await access.getByLabel('分辨率参数', { exact: true }).selectOption('quality')
+  await access.getByLabel('图片接口分辨率', { exact: true }).selectOption('2K')
+  await access.getByLabel('参考图参数', { exact: true }).selectOption('image')
+  await expect(size).toHaveValue('ratio')
+  await access.getByLabel('分辨率参数', { exact: true }).selectOption('size')
+  await expect(size).toBeDisabled()
+  await expect(size).toHaveValue('auto')
+  await expect(access.getByLabel('图片接口分辨率', { exact: true })).toHaveValue('2K')
+  await expect(access.getByLabel('参考图参数', { exact: true })).toHaveValue('image')
+  expect(await access.locator('.image-api').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await access.getByLabel('图片 API Key', { exact: true }).fill('fake-local')
+  await access.getByLabel('图片接口格式', { exact: true }).selectOption('images')
+  await expect(access.getByLabel('分辨率参数', { exact: true })).toHaveCount(0)
+  await expect(size).toBeEnabled()
+  await expect(access.getByLabel('图片 API Key', { exact: true })).toHaveValue('')
+  await expect(access.getByLabel('发送参考图', { exact: true })).not.toBeChecked()
+  expect(await access.locator('.image-api').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  expect(calls).toHaveLength(0)
+})
+
+test('A14B 独立检测并保存，5B 缺失时仍由 Klein 合成一张首帧后交给 A14B', async ({ page }) => {
+  const { state, field, click, create, calls } = await studio(page)
+  const model = 'wan2.2-i2v-a14b-q4-k-m'
+  const large = { ready: false, detail: '缺少 A14B 文件', port: 8000 }
+  const small = { ready: true, detail: '5B 已安装', port: 8188 }
+  Object.assign(state.media.comfyui, { videos: { [model]: large, 'wan2.2-ti2v-5b': small } })
+  await page.reload()
+  await page.getByRole('button', { name: '本地工作区' }).waitFor()
+  await page.getByTitle('生成设置').click()
+  await expect(field('视频生成模型')).toHaveValue('wan2.2-ti2v-5b')
+  await field('图片生成').selectOption('codex')
+  await field('视频生成模型').selectOption(model)
+  await expect(page.getByRole('dialog')).toContainText('缺少 A14B 文件')
+  await expect(field('视频采样模式')).toHaveValue('lightx2v')
+  await field('视频采样模式').selectOption('standard')
+  await field('视频生成分辨率').selectOption('720p')
+  await click('检查接入')
+  const section = page.getByLabel('Wan 2.2 I2V A14B Q4_K_M', { exact: true })
+  await expect(section).toContainText('本机视频待接入')
+  await expect(page.getByLabel('本机视频服务')).toContainText('本机视频已就绪')
+  await expect(page.getByLabel('本机 ComfyUI')).toContainText('npm run comfy:14b')
+  Object.assign(large, { ready: true, detail: 'A14B 可用' })
+  Object.assign(small, { ready: false, detail: '缺少 5B' })
+  Object.assign(state.media.comfyui, { ready: false, detail: '缺少 5B' })
+  await click('刷新状态')
+  await expect(section).toContainText('本机视频已就绪')
+  await expect(section).toContainText('127.0.0.1:8000')
+  await expect(page.getByLabel('本机视频服务')).toContainText('本机视频待接入')
+  await click('取消')
+  await click('完成')
+  await page.reload()
+  await page.getByRole('button', { name: '本地工作区' }).waitFor()
+  await create()
+  await click('助手分工')
+  await expect(field('图片生成')).toHaveValue('codex')
+  await expect(field('视频生成模型')).toHaveValue(model)
+  await expect(field('视频生成分辨率')).toHaveValue('720p')
+  await expect(page.getByRole('dialog')).toContainText('A14B 仅支持图生视频')
+  await expect(field('视频采样模式')).toHaveValue('standard')
+  await click('完成')
+  await click('分析剧本')
+  await click('确认形式')
+  await click('制作分镜')
+  await click('生成第 1 集分镜')
+  await click('编辑分镜')
+  await click('生成视频')
+  const dialog = page.getByRole('dialog', { name: '确认生成视频' })
+  await expect(dialog).toContainText('Wan 2.2 I2V A14B Q4_K_M · 720p')
+  await expect(dialog).toContainText('标准 · 20 步')
+  await expect(dialog).toContainText('自动合成 1 张首帧')
+  expect(calls).toHaveLength(0)
+  await click('确认生成')
+  await expect(page.getByText('模拟服务停止生成')).toBeVisible()
+  expect(calls).toHaveLength(2)
+  expect(calls[0]).toMatchObject({ path: '/api/image', provider: 'comfyui', model: 'flux-2-klein-4b' })
+  expect(calls[1]).toMatchObject({
+    path: '/api/video',
+    provider: 'comfyui',
+    model,
+    resolution: '720p',
+    lightx2v: false,
+    refs: [{ type: 'image' }],
+  })
+})
+
+test('LightX2V 仅用于 A14B，缺权重时有提示，刷新及重启保留选择，传入生成请求', async ({ page }) => {
+  const { state, field, click, create, calls } = await studio(page)
+  const model = 'wan2.2-i2v-a14b-q4-k-m'
+  const mode = field('视频采样模式')
+  const fast = { ready: false, detail: '请运行 npm run comfy:lightx2v 后刷新状态。', port: 8000 }
+  Object.assign(state.media.comfyui, {
+    videos: { [model]: { ready: true, detail: '14B', port: 8000 } },
+    lightx2v: fast,
+  })
+  await page.reload()
+  await page.getByRole('button', { name: '本地工作区' }).waitFor()
+  await page.getByTitle('生成设置').click()
+  await expect(mode).toHaveCount(0)
+  await field('视频生成模型').selectOption(model)
+  await expect(mode).toHaveValue('lightx2v')
+  await expect(page.getByRole('dialog')).toContainText('npm run comfy:lightx2v')
+  await field('视频生成分辨率').selectOption('720p')
+  await expect(mode).toHaveValue('lightx2v')
+  await click('检查接入')
+  fast.ready = true
+  await click('刷新状态')
+  await expect(page.getByRole('dialog', { name: '模型接入设置' })).toContainText('LightX2V 4 步加速已就绪')
+  await click('取消')
+  await click('完成')
+  await page.reload()
+  await page.getByRole('button', { name: '本地工作区' }).waitFor()
+  await create()
+  await click('助手分工')
+  await expect(mode).toHaveValue('lightx2v')
+  await field('视频生成模型').selectOption('wan2.2-ti2v-5b')
+  await expect(mode).toHaveCount(0)
+  await field('视频生成模型').selectOption(model)
+  await expect(mode).toHaveValue('lightx2v')
+  await click('完成')
+  await click('分析剧本')
+  await click('确认形式')
+  await click('制作分镜')
+  await click('生成第 1 集分镜')
+  await click('编辑分镜')
+  await click('生成视频')
+  await expect(page.getByRole('dialog', { name: '确认生成视频' })).toContainText('LightX2V 加速 · 4 步')
+  await click('确认生成')
+  await expect(page.getByText('模拟服务停止生成')).toBeVisible()
+  expect(calls[1]).toMatchObject({
+    path: '/api/video',
+    model,
+    provider: 'comfyui',
+    lightx2v: true,
+    resolution: '720p',
+  })
+})
+
+test('已有 8188 的 5B 服务时可单独启动 8000 的 A14B，刷新后两者均就绪', async ({ page }) => {
+  const { state, field, click, calls } = await studio(page)
+  const model = 'wan2.2-i2v-a14b-q4-k-m'
+  const comfy = state.media.comfyui
+  const large = { ready: false, detail: '当前服务不支持 GGUF', port: 8188 }
+  Object.assign(comfy, {
+    canStart14: true,
+    videos: { 'wan2.2-ti2v-5b': { ready: true, detail: '5B 可用', port: 8188 }, [model]: large },
+  })
+  const starts: unknown[] = []
+  await page.route('**/api/start-comfy', async (route) => {
+    starts.push(route.request().postDataJSON())
+    Object.assign(large, { ready: true, detail: 'A14B 可用', port: 8000 })
+    Object.assign(comfy, { canStart14: false })
+    await route.fulfill({ json: { value: comfy } })
+  })
+  await page.reload()
+  await page.getByRole('button', { name: '本地工作区' }).waitFor()
+  await page.getByTitle('生成设置').click()
+  await field('视频生成模型').selectOption(model)
+  await click('检查接入')
+  const smallService = page.getByLabel('本机视频服务')
+  const largeService = page.getByLabel('Wan 2.2 I2V A14B Q4_K_M', { exact: true })
+  const start = page.getByRole('button', { name: '启动 14B 服务', exact: true })
+  await expect(smallService).toContainText('本机视频已就绪')
+  await expect(largeService).toContainText('本机视频待接入')
+  await start.click()
+  await expect(largeService).toContainText('本机视频已就绪')
+  expect(starts).toEqual([{ model }])
+  await click('刷新状态')
+  await expect(page.getByText('已刷新连接状态。')).toBeVisible()
+  await expect(start).toHaveCount(0)
+  await expect(smallService).toContainText('本机视频已就绪')
+  await expect(smallService).toContainText('127.0.0.1:8188')
+  await expect(largeService).toContainText('本机视频已就绪')
+  await expect(largeService).toContainText('127.0.0.1:8000')
+  expect(calls).toHaveLength(0)
+})
+
 test('角色和场景在 Klein 合成专用首帧，Wan 优先使用已确认的画面', async ({ page }) => {
   const { field, click, create, calls } = await studio(page)
   await page.getByTitle('生成设置').click()
-  await field('视频生成').selectOption('comfyui')
+  await expect(field('视频生成')).toHaveValue('comfyui')
   await click('完成')
   await create()
   await click('分析剧本')
@@ -104,6 +425,7 @@ test('角色和场景在 Klein 合成专用首帧，Wan 优先使用已确认的
   await click('生成视频')
   await click('确认生成')
   await expect(page.getByText('模拟服务停止生成')).toBeVisible()
+  expect(calls).toHaveLength(2)
   expect(calls[1]).toMatchObject({ path: '/api/video', provider: 'comfyui', refs: [{ name: '镜头首帧' }] })
 })
 
@@ -116,6 +438,9 @@ test('图片和视频分工独立切换，默认值和项目各自自动保存',
   const video = field('视频生成')
   await expect(image).toHaveValue('demo')
   await expect(imageModel).toBeDisabled()
+  await expect(video).toHaveValue('comfyui')
+  await expect(field('视频生成模型')).toHaveValue('wan2.2-ti2v-5b')
+  await expect(field('视频生成分辨率')).toHaveValue('480p')
   await expect(video.locator('option[value=antigravity]')).toHaveCount(0)
   await expect(video.locator('option[value=codex]')).toHaveCount(0)
   await expect(image.locator('option[value=antigravity]')).toContainText('试用')
@@ -228,7 +553,7 @@ test('Codex 图片与本机视频分别保存，确认时区分账号额度和�
   await expect(field('图片生成').locator('option[value=comfyui]')).toHaveCount(1)
   await field('图片生成').selectOption('codex')
   await expect(field('图片生成模型')).toBeDisabled()
-  await field('视频生成').selectOption('comfyui')
+  await expect(field('视频生成')).toHaveValue('comfyui')
   await expect(field('视频生成模型')).toHaveValue('wan2.2-ti2v-5b')
   await expect(field('视频生成分辨率')).toHaveValue('480p')
   await field('视频生成分辨率').selectOption('720p')
@@ -270,19 +595,25 @@ test('Codex 图片与本机视频分别保存，确认时区分账号额度和�
   await click('编辑分镜')
   await click('生成视频')
   await expect(dialog).toContainText('本机 ComfyUI')
-  await expect(dialog).toContainText('首帧参考图')
+  await expect(dialog).toContainText('首帧')
   await expect(dialog).toContainText('480p')
   await expect(dialog).not.toContainText('可能消耗订阅额度')
   await expect(dialog).not.toContainText('Google')
   expect(calls).toHaveLength(1)
   await click('确认生成')
   await expect(page.getByText('模拟服务停止生成')).toBeVisible()
-  expect(calls).toHaveLength(2)
+  expect(calls).toHaveLength(3)
   expect(calls[1]).toMatchObject({
+    path: '/api/image',
+    provider: 'comfyui',
+    model: 'flux-2-klein-4b',
+  })
+  expect(calls[2]).toMatchObject({
     path: '/api/video',
     provider: 'comfyui',
     model: 'wan2.2-ti2v-5b',
     resolution: '480p',
+    refs: [{ type: 'image', data: expect.stringMatching(/^data:image\/png;base64,/) }],
   })
 })
 
@@ -330,7 +661,11 @@ test('ComfyUI 图片独立保存，Z-Image 纯文本，Klein 发送风格参考�
   await expect(field('图片生成模型')).toHaveValue('flux-2-klein-4b')
   await expect(dialog).toContainText('缺少 Klein 权重')
   expect(calls).toHaveLength(1)
-  await click('检查接入')
+  await dialog
+    .locator('.agent-row')
+    .filter({ has: field('图片生成') })
+    .getByRole('button', { name: '检查接入' })
+    .click()
   await expect(page.getByLabel('Z-Image Turbo')).toContainText('本机图片已就绪')
   const model = page.getByLabel('FLUX.2 Klein 4B')
   await expect(model).toContainText('本机图片待接入')
@@ -386,11 +721,13 @@ test('ComfyUI 失联时保留设置、阻止提交，刷新接入状态后可以
   await click('完成')
   await click('生成视频')
   await expect(page.getByRole('dialog', { name: '确认生成视频' })).toContainText('本机 ComfyUI')
-  await expect(page.getByRole('dialog')).toContainText('没有素材图时按提示词生成')
+  await expect(page.getByRole('dialog')).toContainText('首帧')
   expect(calls).toHaveLength(0)
   await click('确认生成')
   await expect(page.getByText('模拟服务停止生成')).toBeVisible()
-  expect(calls[0]).toMatchObject({ path: '/api/video', provider: 'comfyui', refs: [] })
+  expect(calls).toHaveLength(2)
+  expect(calls[0]).toMatchObject({ path: '/api/image', provider: 'comfyui', model: 'flux-2-klein-4b' })
+  expect(calls[1]).toMatchObject({ path: '/api/video', provider: 'comfyui', refs: [{ type: 'image' }] })
 })
 
 test('检测到便携版时可在模型接入中启动 ComfyUI，不会自动生成视频', async ({ page }) => {
@@ -399,7 +736,10 @@ test('检测到便携版时可在模型接入中启动 ComfyUI，不会自动生
   await page.reload()
   await page.getByRole('button', { name: '本地工作区' }).waitFor()
   await page.getByTitle('生成设置').click()
-  await field('视频生成').selectOption('comfyui')
+  await expect(field('视频生成')).toHaveValue('comfyui')
+  await expect(field('视频生成').locator('option:checked')).toContainText('待接入')
+  await expect(field('视频生成模型')).toHaveValue('wan2.2-ti2v-5b')
+  await expect(field('视频生成分辨率')).toHaveValue('480p')
   await click('检查接入')
   const service = page.getByLabel('本机 ComfyUI')
   await expect(service).toContainText('待启动')
@@ -413,8 +753,50 @@ test('检测到便携版时可在模型接入中启动 ComfyUI，不会自动生
   expect(calls).toHaveLength(0)
 })
 
+test('批量确认页可先启动本机服务，缺 Klein 时允许用指定首帧单独生成', async ({ page }) => {
+  const { state, click, create, calls } = await studio(page)
+  Object.assign(state.media.comfyui, { ready: false, canStart: true, port: 0 })
+  state.media.comfyui.images['flux-2-klein-4b'].ready = false
+  await page.reload()
+  await create()
+  await click('分析剧本')
+  await click('确认形式')
+  await click('制作分镜')
+  await click('生成第 1 集分镜')
+  await click('编辑分镜')
+  await click('批量生成视频')
+  const dialog = page.getByRole('dialog', { name: '确认生成视频' })
+  await click('启动本机 ComfyUI')
+  await expect(dialog).toContainText('FLUX.2 Klein 4B 未就绪')
+  await expect(dialog.getByRole('button', { name: '确认生成' })).toHaveCount(0)
+  expect(calls).toHaveLength(0)
+  await dialog.getByRole('button', { name: '关闭' }).click()
+  await click('设置首帧')
+  await page
+    .getByRole('dialog')
+    .locator('input[type=file]')
+    .setInputFiles({
+      name: 'frame.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aZkAAAAASUVORK5CYII=',
+        'base64',
+      ),
+    })
+  await click('应用首帧')
+  await click('生成视频')
+  await expect(dialog).toContainText('使用手动指定首帧')
+  expect(calls).toHaveLength(0)
+  await click('确认生成')
+  await expect(page.getByText('模拟服务停止生成')).toBeVisible()
+  expect(calls.map((c) => c.path)).toEqual(['/api/video'])
+})
+
 test('已有超长镜头时，单镜与批量生成都在提交给 ComfyUI 前提示调整', async ({ page }) => {
   const { field, click, create, calls } = await studio(page)
+  await page.getByTitle('生成设置').click()
+  await field('视频生成').selectOption('demo')
+  await click('完成')
   await create()
   await click('分析剧本')
   await click('确认形式')
@@ -447,7 +829,11 @@ test('只有文字登录时保留原 Codex 生图设置，提示 ChatGPT 登录�
   await page.getByTitle('生成设置').click()
   await expect(field('图片生成')).toHaveValue('codex')
   await expect(page.getByRole('dialog')).toContainText('请刷新状态或重新选择')
-  await click('检查接入')
+  await page
+    .locator('.agent-row')
+    .filter({ has: field('图片生成') })
+    .getByRole('button', { name: '检查接入' })
+    .click()
   await expect(page.getByRole('dialog', { name: '模型接入设置' })).toContainText('无法直接使用 API Key')
   const service = page.getByLabel('本机 ComfyUI')
   await expect(service).toContainText('npm run comfy:setup')

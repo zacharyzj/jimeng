@@ -1,5 +1,5 @@
 // Windows only. Isolated portable install, no system Python, persistent PATH
-// changes, custom nodes or unverified model files. Interrupted downloads resume.
+// changes or unverified model files. Only 14B opts into the pinned GGUF loader.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
@@ -14,25 +14,62 @@ const root = fileURLToPath(new URL('../.local/', import.meta.url))
 const home = join(root, 'ComfyUI_windows_portable')
 const cache = join(root, 'comfy-downloads')
 const models = join(home, 'ComfyUI', 'models')
-const hf = 'https://huggingface.co/Comfy-Org/Wan-2.2/resolve/main/split_files/'
+const hf =
+  'https://huggingface.co/Comfy-Org/Wan-2.2/resolve/5df3a4a3ed0628002308022198249dbbbd045d09/split_files/'
 const release = 'https://github.com/Comfy-Org/ComfyUI/releases/download/v0.49.0/'
 const archive = 'ComfyUI_windows_portable_nvidia.7z'
+const portable = [archive, 2061674932, 'e9b0c0ca2cb171082f814489e106e377aaa20034aa3a9acb3ffd32667e95405d']
+const encoder = [
+  'text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors',
+  6735906897,
+  'c3355d30191f1f066b26d93fba017ae9809dce6c627dda5f6a66eaa651204f68',
+]
 const videoFiles = [
-  [archive, 2061674932, 'e9b0c0ca2cb171082f814489e106e377aaa20034aa3a9acb3ffd32667e95405d'],
   [
     'vae/wan2.2_vae.safetensors',
     1409400960,
     'e40321bd36b9709991dae2530eb4ac303dd168276980d3e9bc4b6e2b75fed156',
   ],
-  [
-    'text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors',
-    6735906897,
-    'c3355d30191f1f066b26d93fba017ae9809dce6c627dda5f6a66eaa651204f68',
-  ],
+  encoder,
   [
     'diffusion_models/wan2.2_ti2v_5B_fp16.safetensors',
     9999658848,
     '456f901338bd9eadbded3828b819109a9b68e8a525ca5cf8d0049a69fcfeca1e',
+  ],
+]
+const quant =
+  'https://huggingface.co/QuantStack/Wan2.2-I2V-A14B-GGUF/resolve/6c6717459277b9cd1f72579d78a0fd62a79e57dc/'
+const video14Files = [
+  encoder,
+  [
+    'diffusion_models/Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf',
+    9651728896,
+    '836250abfaa3411694e2c9cf3a0cc18265329d5156d81aa116d5366b0f8f02e7',
+    quant + 'HighNoise/Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf',
+  ],
+  [
+    'diffusion_models/Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf',
+    9651728896,
+    'e2f98d834af009d035c6b0918268f2eba0aa8a63025ce942277e2384d40b0866',
+    quant + 'LowNoise/Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf',
+  ],
+  [
+    'vae/wan_2.1_vae.safetensors',
+    253815318,
+    '2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b',
+  ],
+]
+// Comfy-Org's Wan 2.2 I2V 4-step template uses separate adapters per expert.
+const lightFiles = [
+  [
+    'loras/wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors',
+    1226977424,
+    'd176c808d6fc461999b68e321efcb7501b20b8c3797523ed0df14f7d1deff11e',
+  ],
+  [
+    'loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors',
+    1226977424,
+    '024f21de095bc8fad9809ded3e9e49a2e170dcf27075da8145ba7d60d8aab7f9',
   ],
 ]
 const options = { windowsHide: true, maxBuffer: 1024 * 1024 }
@@ -82,6 +119,7 @@ async function download(path, size, hash, source) {
         count = last - first + 1
       if ((await sizeOf(file)) !== count) {
         const args = [
+          '-q',
           '-fsSL',
           '--proto',
           '=https',
@@ -154,17 +192,23 @@ async function download(path, size, hash, source) {
 
 assert.equal(process.platform, 'win32')
 const mode = process.argv[2] ?? 'video'
-const groups = mode === 'video' ? {} : (await import('./comfy-image-files.mjs')).imageFiles
-if (!['video', 'images', ...Object.keys(groups)].includes(mode)) throw Error('未知的本机模型。')
-const selected = mode === 'images' ? Object.values(groups).flat() : groups[mode]
-const files =
-  mode === 'video' ? videoFiles : [videoFiles[0], ...new Map(selected.map((row) => [row[0], row])).values()]
+const { imageFiles } = await import('./comfy-image-files.mjs')
+const groups = {
+  runtime: [],
+  video: videoFiles,
+  '14b': video14Files,
+  lightx2v: [...video14Files, ...lightFiles],
+  ...imageFiles,
+  images: Object.values(imageFiles).flat(),
+}
+if (!Object.hasOwn(groups, mode)) throw Error('未知的本机模型。')
+const files = [...new Map(groups[mode].map((row) => [row[0], row])).values()]
 await mkdir(cache, { recursive: true })
 const disk = await statfs(root)
 const installed = existsSync(join(home, 'ComfyUI', 'main.py'))
-const remaining = files
-  .slice(1)
-  .filter(([name]) => !existsSync(join(models, name)) && !existsSync(join(cache, 'verified', name)))
+const remaining = files.filter(
+  ([name]) => !existsSync(join(models, name)) && !existsSync(join(cache, 'verified', name)),
+)
 const needed =
   remaining.reduce((sum, [, size]) => sum + size, 0) +
   Math.max(0, ...remaining.map(([, size]) => size)) +
@@ -172,7 +216,7 @@ const needed =
 if (disk.bavail * disk.bsize < needed)
   throw Error('可用空间不足，本次安装建议至少预留 ' + Math.ceil(needed / 1024 ** 3) + ' GiB。')
 if (!installed) {
-  await download(...files[0])
+  await download(...portable)
   const stage = join(cache, 'portable')
   await mkdir(stage, { recursive: true })
   console.log('正在解压 ComfyUI 便携版…')
@@ -189,7 +233,12 @@ if (!installed) {
   await rename(join(stage, 'ComfyUI_windows_portable'), home)
   console.log('便携版已解压', home)
 }
-for (const f of files.slice(1)) {
+// Detect incompatible installations before transferring the 19 GB GGUF pair.
+if (mode === '14b' || mode === 'lightx2v') {
+  const { installGGUF } = await import('./comfy-gguf.mjs')
+  await installGGUF()
+}
+for (const f of files) {
   const [name] = f
   await download(...f)
   const file = join(models, name)
@@ -197,4 +246,7 @@ for (const f of files.slice(1)) {
   await mkdir(dirname(file), { recursive: true })
   await rename(join(cache, 'verified', name), file)
 }
-console.log(mode === 'video' ? 'ComfyUI 与 Wan 2.2 5B 安装完成。' : 'ComfyUI 图片模型安装完成。')
+if (mode === 'runtime') console.log('ComfyUI 便携版运行环境已就绪。')
+else if (mode === 'lightx2v') console.log('A14B 与 LightX2V 4 步加速组件已校验。请在模型接入中刷新状态。')
+else if (mode === '14b') console.log('Wan 2.2 I2V A14B Q4_K_M 安装完成。请在队列空闲时重启本机 ComfyUI。')
+else console.log(mode === 'video' ? 'ComfyUI 与 Wan 2.2 5B 安装完成。' : 'ComfyUI 图片模型安装完成。')

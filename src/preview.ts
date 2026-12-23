@@ -1,5 +1,8 @@
-import type { Asset, Project, Shot } from './types.ts'
+import type { Asset, Episode, Project, Shot } from './types.ts'
 import { assetsForShot } from './skills.ts'
+import { exportProfile, playable, startAt } from './sound.ts'
+import { activeAmbience } from './shotAmbience.ts'
+import { cueAt, drawSubtitle, subtitleCues } from './subtitles.ts'
 
 type Brush = CanvasRenderingContext2D
 
@@ -233,8 +236,6 @@ export async function previewVideo(p: Project, shot: Shot, signal: AbortSignal):
   const c = stage(p.ratio, 960)
   const { width: w, height: h } = c.canvas
   const size = Math.round(Math.max(w / 35, Math.min(w, h) / 21))
-  const subtitle = Array.from(shot.dialogue || shot.description)
-  const page = Math.max(10, Math.floor((w * 0.86) / size))
   const draw = (t: number) => {
     const motion = shot.camera.includes('拉') ? 1 - t : t
     cover(c, bg, 1.13 + 0.17 * motion, motion - 0.5)
@@ -262,9 +263,6 @@ export async function previewVideo(p: Project, shot: Shot, signal: AbortSignal):
       h * 0.09,
       Math.round(size * 0.73),
     )
-    c.textAlign = 'center'
-    const start = Math.floor(t * Math.ceil(subtitle.length / page)) * page
-    caption(c, subtitle.slice(start, start + page).join(''), w / 2, h * 0.89, size)
   }
   signal.throwIfAborted()
   const fps = 12
@@ -323,16 +321,20 @@ async function record(
   signal: AbortSignal,
   audio: MediaStream | null,
   render: () => Promise<void>,
+  fps = 24,
 ) {
   if (!window.MediaRecorder || !canvas.captureStream)
     throw new Error('当前环境无法录制视频，请更新 WebView2 运行时或浏览器。')
-  const stream = canvas.captureStream(24)
+  const stream = canvas.captureStream(fps)
   audio?.getAudioTracks().forEach((t) => stream.addTrack(t))
   const chunks: Blob[] = []
   try {
     const recorder = new MediaRecorder(stream, {
       mimeType: MediaRecorder.isTypeSupported('video/webm') ? 'video/webm' : 'video/mp4',
-      videoBitsPerSecond: 4_000_000,
+      videoBitsPerSecond: Math.min(
+        50_000_000,
+        Math.max(4_000_000, Math.round(canvas.width * canvas.height * fps * 0.15)),
+      ),
     })
     const done = new Promise<void>((resolve) => {
       recorder.onstop = () => resolve()
@@ -360,13 +362,17 @@ async function record(
 // Play the confirmed clips into a single canvas and audio destination, keeping
 // original soundtrack and fitting mixed aspect ratios without stretching.
 export async function exportCut(
-  shots: Shot[],
+  episode: Episode,
   ratio: string,
   signal: AbortSignal,
   progress: (n: number) => void,
-  music?: import('./sound.ts').Soundtrack,
+  onlyShot?: number,
 ) {
-  const c = stage(ratio, 1280)
+  const { music, subtitles } = episode
+  const first = onlyShot ?? 0
+  const shots = onlyShot === undefined ? episode.shots : [episode.shots[onlyShot]]
+  const { size, fps } = exportProfile(shots)
+  const c = stage(ratio, size)
   const { width: w, height: h } = c.canvas
   const audio = new AudioContext()
   const mix = audio.createMediaStreamDestination()
@@ -385,64 +391,93 @@ export async function exportCut(
       backing.loop = true
       musicLevel.gain.value = music.volume
     }
-    const voices = await Promise.all(
-      shots.map(async (shot) =>
-        shot.dubbing ? audio.decodeAudioData(await shot.dubbing.audio.arrayBuffer()) : null,
-      ),
-    )
+    // Decode one shot ahead to avoid holding a full episode of PCM in memory.
+    const prepare = (i: number) => {
+      const layers: { audio: Blob; volume: number }[] = []
+      const speech = shots[i]?.dubbing
+      const ambience = shots[i] && activeAmbience(episode, first + i)
+      if (speech) layers.push({ audio: speech.audio, volume: 1 })
+      if (ambience && ambience.volume > 0) layers.push(ambience)
+      return Promise.all(
+        layers.map(async (layer) => ({
+          buffer: await audio.decodeAudioData(await layer.audio.arrayBuffer()),
+          volume: layer.volume,
+        })),
+      ).catch(() => null)
+    }
+    let prepared = await prepare(0)
     signal.throwIfAborted()
-    return await record(c.canvas, signal, mix.stream, async () => {
-      for (const [i, shot] of shots.entries()) {
-        signal.throwIfAborted()
-        if (!shot.video) throw new Error(`镜头 ${i + 1} 缺少视频`)
-        if (url) URL.revokeObjectURL(url)
-        url = URL.createObjectURL(shot.synced || shot.video)
-        original.gain.value = voices[i] ? 0 : 1
-        video.src = url
-        // Pausing also rejects a pending play() if the user cancels while
-        // the decoder is still starting up.
-        const stop = () => video.pause()
-        signal.addEventListener('abort', stop, { once: true })
-        try {
-          await video.play()
-        } catch (error) {
+    return await record(
+      c.canvas,
+      signal,
+      mix.stream,
+      async () => {
+        for (const [i, shot] of shots.entries()) {
           signal.throwIfAborted()
-          throw error
-        } finally {
-          signal.removeEventListener('abort', stop)
-        }
-        signal.throwIfAborted()
-        if (!i && music) backing.start()
-        const voice = audio.createBufferSource()
-        if (voices[i]) {
-          voice.buffer = voices[i]
-          voice.connect(mix)
-          voice.start()
-        }
-        let lastTime = -1
-        let lastUpdate = performance.now()
-        while (!video.ended) {
-          signal.throwIfAborted()
-          if (video.currentTime !== lastTime) {
-            lastTime = video.currentTime
-            lastUpdate = performance.now()
+          const input = playable(shot)
+          const cues = subtitles?.enabled ? subtitleCues(shot, subtitles) : []
+          if (!input) throw new Error(`镜头 ${i + 1} 缺少视频`)
+          if (!prepared) throw new Error(`镜头 ${i + 1} 的配音或环境音无法读取，请重新生成。`)
+          if (url) URL.revokeObjectURL(url)
+          url = URL.createObjectURL(input)
+          original.gain.value = shot.dubbing ? 0 : 1
+          video.src = url
+          // Pausing also rejects a pending play() if the user cancels while
+          // the decoder is still starting up.
+          const stop = () => video.pause()
+          signal.addEventListener('abort', stop, { once: true })
+          try {
+            await video.play()
+          } catch (error) {
+            signal.throwIfAborted()
+            throw error
+          } finally {
+            signal.removeEventListener('abort', stop)
           }
-          if (video.error) throw new Error(`镜头 ${i + 1} 无法播放`)
-          if (performance.now() - lastUpdate > 60_000)
-            throw new Error(`镜头 ${i + 1} 播放停滞超过 60 秒，请检查原视频后重新导出。`)
-          const scale = Math.min(w / video.videoWidth, h / video.videoHeight)
-          const vw = video.videoWidth * scale,
-            vh = video.videoHeight * scale
-          c.fillStyle = '#000'
-          c.fillRect(0, 0, w, h)
-          c.drawImage(video, (w - vw) / 2, (h - vh) / 2, vw, vh)
-          const duration = Number.isFinite(video.duration) ? video.duration : shot.seconds
-          progress(Math.round(((i + Math.min(video.currentTime / duration, 1)) / shots.length) * 100))
-          await new Promise((resolve) => setTimeout(resolve, 1000 / 30))
+          signal.throwIfAborted()
+          if (!i && backing.buffer) backing.start(0, startAt(episode.shots, first) % backing.buffer.duration)
+          const layers = prepared.map(({ buffer, volume }) => {
+            const track = audio.createBufferSource()
+            track.buffer = buffer
+            const gain = audio.createGain()
+            gain.gain.value = volume
+            track.connect(gain).connect(mix)
+            track.start()
+            return track
+          })
+          const next = prepare(i + 1)
+          let lastTime = -1
+          let lastUpdate = performance.now()
+          while (!video.ended) {
+            signal.throwIfAborted()
+            if (video.currentTime !== lastTime) {
+              lastTime = video.currentTime
+              lastUpdate = performance.now()
+            }
+            if (video.error) throw new Error(`镜头 ${i + 1} 无法播放`)
+            if (performance.now() - lastUpdate > 60_000)
+              throw new Error(`镜头 ${i + 1} 播放停滞超过 60 秒，请检查原视频后重新导出。`)
+            const scale = Math.min(w / video.videoWidth, h / video.videoHeight)
+            const vw = video.videoWidth * scale,
+              vh = video.videoHeight * scale
+            c.fillStyle = '#000'
+            c.fillRect(0, 0, w, h)
+            c.drawImage(video, (w - vw) / 2, (h - vh) / 2, vw, vh)
+            drawSubtitle(c, cueAt(cues, video.currentTime))
+            const duration = Number.isFinite(video.duration) ? video.duration : shot.seconds
+            progress(Math.round(((i + Math.min(video.currentTime / duration, 1)) / shots.length) * 100))
+            // Drawing at a fixed 30 Hz discarded interpolated frames before capture.
+            await new Promise((resolve) => setTimeout(resolve, 1000 / Math.max(30, fps * 1.5)))
+          }
+          for (const track of layers) {
+            track.stop()
+            track.disconnect()
+          }
+          prepared = await next
         }
-        if (voices[i]) voice.stop()
-      }
-    })
+      },
+      fps,
+    )
   } finally {
     video.pause()
     video.removeAttribute('src')

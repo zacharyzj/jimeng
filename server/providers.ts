@@ -8,22 +8,25 @@ import { cliStatus, cliText } from './cli.ts'
 import { agyImage } from './agy-media.ts'
 import { codexImage } from './codex-media.ts'
 import { comfyImage, comfyVideo } from './comfy.ts'
+import { customImage, type CustomImageConfig } from './custom-image.ts'
+import type { CustomVideoConfig } from './custom-video.ts'
 import { antigravityImageCommand, codexImageCommand, checkedMedia, type MediaRequest } from './media.ts'
-import { geminiMediaModels } from '../src/media.ts'
+import { geminiMediaModels, wan14Model } from '../src/media.ts'
 
 export { login } from './cli.ts'
 
-export type Config = {
-  textTimeoutMinutes?: number
-  geminiKey?: string
-  preferGeminiCli?: boolean
-  deepseekKey?: string
-  codexModel?: string
-  geminiModel?: string
-  deepseekModel?: string
-  imageModel?: string
-  videoModel?: string
-}
+export type Config = CustomImageConfig &
+  CustomVideoConfig & {
+    textTimeoutMinutes?: number
+    geminiKey?: string
+    preferGeminiCli?: boolean
+    deepseekKey?: string
+    codexModel?: string
+    geminiModel?: string
+    deepseekModel?: string
+    imageModel?: string
+    videoModel?: string
+  }
 type Provider = 'codex' | 'gemini' | 'deepseek' | 'antigravity' | 'harness'
 type Status = { ready: boolean; detail: string; cli?: boolean; api?: boolean; unverified?: boolean }
 type Media = { type: 'image' | 'video'; mime_type: string; data: string }
@@ -308,6 +311,10 @@ export async function generateImage(
   signal.throwIfAborted()
   const { provider, model, resolution } = checkedMedia('image', request)
   const attachments = media(refs)
+  if (provider === 'custom') {
+    if (attachments.some((ref) => ref.type !== 'image')) throw Error('自定义图片 API 仅接收图片参考。')
+    return customImage(config, prompt, ratio, attachments, signal)
+  }
   if (provider === 'comfyui') {
     if (model !== 'z-image-turbo' && model !== 'flux-2-klein-4b') throw Error('本机图片模型不支持。')
     if (attachments.some((a) => a.type !== 'image')) throw Error('本机生图只接收图片参考。')
@@ -353,7 +360,18 @@ export async function generateVideo(
     const frames = media(refs)
     if (frames.length > 1 || frames.some((f) => f.type !== 'image'))
       throw Error('ComfyUI 仅接收一张首帧图片。')
-    return comfyVideo({ prompt, ratio, seconds, resolution, frame: frames[0] }, signal)
+    return comfyVideo(
+      {
+        model,
+        prompt,
+        ratio,
+        seconds,
+        resolution,
+        frame: frames[0],
+        lightx2v: model === wan14Model.id && request.lightx2v !== false,
+      },
+      signal,
+    )
   }
   const duration = Math.round(seconds)
   if (!Number.isFinite(duration) || duration < 3 || duration > 15) {

@@ -1,5 +1,7 @@
-// Native Wan 2.2 5B hybrid graph. The two official examples share a latent
-// node; omitting its start_image input switches to text-to-video.
+import { wan14Model as a14b, wanModel } from '../src/media.ts'
+
+// Native Wan 2.2 5B hybrid and two-stage A14B I2V. Only the 5B graph
+// accepts a missing start_image to switch to text-to-video.
 // https://docs.comfy.org/tutorials/video/wan/wan2_2
 // https://comfyanonymous.github.io/ComfyUI_examples/wan22/
 export const wanFiles = {
@@ -7,9 +9,19 @@ export const wanFiles = {
   clip: 'umt5_xxl_fp8_e4m3fn_scaled.safetensors',
   vae: 'wan2.2_vae.safetensors',
 } as const
+export const wan14Model = a14b.id
+export const wan14Files = {
+  high: 'Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf',
+  low: 'Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf',
+  clip: wanFiles.clip,
+  vae: 'wan_2.1_vae.safetensors',
+} as const
+export const lightx2vFiles = {
+  high: 'wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors',
+  low: 'wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors',
+} as const
 export const wanOutput = '90'
 
-const fps = 24
 type Dimensions = readonly [number, number]
 const sizes: Record<string, Record<'480p' | '720p', Dimensions>> = {
   '21:9': { '480p': [1120, 480], '720p': [1680, 720] },
@@ -21,6 +33,8 @@ const sizes: Record<string, Record<'480p' | '720p', Dimensions>> = {
 }
 
 type Brief = {
+  model?: string
+  lightx2v?: boolean
   prompt: string
   seed: number
   image?: string
@@ -36,12 +50,94 @@ type Graph = Record<
   { class_type: string; inputs: Record<string, string | number | [string, number]> }
 >
 
+// Keep even ultrawide shots within one landscape frame's pixel budget.
+// WanImageToVideo needs multiples of 16, Wan22ImageToVideoLatent of 32.
+function samplingSize(width: number, height: number, large: boolean): Dimensions {
+  const step = large ? 16 : 32
+  const budget = large ? (Math.min(width, height) === 480 ? 832 * 480 : 1280 * 720) : 1280 * 704
+  const scale = Math.min(1, Math.sqrt(budget / (width * height)))
+  const align = (n: number) => Math.round((n * scale) / step) * step
+  let w = align(width)
+  let h = align(height)
+  if (w * h > budget) {
+    if (w >= h) w -= step
+    else h -= step
+  }
+  return [w, h]
+}
+
+// Base (non-distilled) schedule from the ComfyUI example. Only the weight
+// loaders change for GGUF. The second sampler continues the first trajectory.
+// https://comfyanonymous.github.io/ComfyUI_examples/wan22/image_to_video_wan22_14B.json
+function a14Sampling(seed: number, baseSteps: number, fast: boolean): Graph {
+  // Comfy-Org/templates/video_wan2_2_14B_i2v.json. Each adapter belongs
+  // to exactly one expert. Distillation also changes CFG and the noise schedule.
+  const steps = fast ? 4 : baseSteps
+  const shift = fast ? 5 : 8
+  const split = steps / 2
+  const common: Graph[string]['inputs'] = {
+    steps,
+    cfg: fast ? 1 : 3.5,
+    sampler_name: 'euler',
+    scheduler: 'simple',
+    positive: ['8', 0],
+    negative: ['8', 1],
+  }
+  const graph: Graph = {
+    '1': { class_type: 'UnetLoaderGGUF', inputs: { unet_name: wan14Files.high } },
+    '4': { class_type: 'ModelSamplingSD3', inputs: { model: [fast ? '18' : '1', 0], shift } },
+    '9': {
+      class_type: 'KSamplerAdvanced',
+      inputs: {
+        ...common,
+        model: ['4', 0],
+        latent_image: ['8', 2],
+        add_noise: 'enable',
+        noise_seed: seed,
+        start_at_step: 0,
+        end_at_step: split,
+        return_with_leftover_noise: 'enable',
+      },
+    },
+    '15': { class_type: 'UnetLoaderGGUF', inputs: { unet_name: wan14Files.low } },
+    '16': { class_type: 'ModelSamplingSD3', inputs: { model: [fast ? '19' : '15', 0], shift } },
+    '17': {
+      class_type: 'KSamplerAdvanced',
+      inputs: {
+        ...common,
+        model: ['16', 0],
+        latent_image: ['9', 0],
+        add_noise: 'disable',
+        noise_seed: 0,
+        start_at_step: split,
+        end_at_step: steps,
+        return_with_leftover_noise: 'disable',
+      },
+    },
+  }
+  if (fast) {
+    graph['18'] = {
+      class_type: 'LoraLoaderModelOnly',
+      inputs: { model: ['1', 0], lora_name: lightx2vFiles.high, strength_model: 1 },
+    }
+    graph['19'] = {
+      class_type: 'LoraLoaderModelOnly',
+      inputs: { model: ['15', 0], lora_name: lightx2vFiles.low, strength_model: 1 },
+    }
+  }
+  return graph
+}
+
 function build(
-  { prompt, seed, image, prefix = 'muxu/shot' }: Brief,
+  { model, prompt, seed, image, prefix = 'muxu/shot', lightx2v = false }: Brief,
   [width, height]: Dimensions,
   frames: number,
   steps: number,
 ) {
+  const large = model === wan14Model
+  if (lightx2v && !large) throw Error('LightX2V 仅适用于 Wan 2.2 I2V A14B。')
+  if (model && !large && model !== wanModel.id) throw Error('不支持的 Wan 视频模型。')
+  if (large && !image) throw Error('Wan 2.2 I2V A14B 需要一张首帧图片。')
   if (typeof prompt !== 'string' || !prompt.trim()) throw Error('请提供镜头提示词。')
   if (!Number.isSafeInteger(seed) || seed < 0) throw Error('视频随机种子无效。')
   // Only server-generated upload names and output prefixes. Comfy accepts
@@ -56,58 +152,48 @@ function build(
     throw Error('ComfyUI 视频文件名前缀无效。')
   }
 
-  // Wan needs multiples of 32. Bound even ultrawide latent sizes to the
-  // reference 1280x704 pixel budget; restore exact output dimensions below.
-  const scale = Math.min(1, Math.sqrt((1280 * 704) / (width * height)))
-  const align = (n: number) => Math.floor((n * scale) / 32 + 0.5) * 32
+  const [sampleWidth, sampleHeight] = samplingSize(width, height, large)
+  const files = large ? wan14Files : wanFiles
   const graph: Graph = {
-    '1': { class_type: 'UNETLoader', inputs: { unet_name: wanFiles.unet, weight_dtype: 'fp8_e4m3fn' } },
-    '2': { class_type: 'CLIPLoader', inputs: { clip_name: wanFiles.clip, type: 'wan', device: 'default' } },
-    '3': { class_type: 'VAELoader', inputs: { vae_name: wanFiles.vae } },
-    '4': { class_type: 'ModelSamplingSD3', inputs: { model: ['1', 0], shift: 8 } },
+    '2': { class_type: 'CLIPLoader', inputs: { clip_name: files.clip, type: 'wan', device: 'default' } },
+    '3': { class_type: 'VAELoader', inputs: { vae_name: files.vae } },
     '5': { class_type: 'CLIPTextEncode', inputs: { clip: ['2', 0], text: prompt } },
     '6': {
       class_type: 'CLIPTextEncode',
       inputs: {
         clip: ['2', 0],
-        text: '模糊，过曝，画面闪烁，镜头抖动，人物变形，重复肢体，手指异常，字幕，水印，压缩噪点',
+        text:
+          '模糊，过曝，画面闪烁，镜头抖动，人物变形，面部扭曲，五官漂移，换脸，重复肢体，肢体穿模，手指异常，字幕，水印，压缩噪点' +
+          (/\b(?:walk\w*|march\w*|strid\w*|gait|footsteps?|heel-to-toe|jogging|running)\b|迈步|行走|行来|前行|奔跑|步态|抬轿/i.test(
+            prompt,
+          )
+            ? '，滑步，脚底悬浮，双腿僵直，静态人物平移，背景滑动，原地踏步，动作冻结'
+            : ''),
       },
     },
     '8': {
-      class_type: 'Wan22ImageToVideoLatent',
+      class_type: large ? 'WanImageToVideo' : 'Wan22ImageToVideoLatent',
       inputs: {
         vae: ['3', 0],
-        width: align(width),
-        height: align(height),
+        width: sampleWidth,
+        height: sampleHeight,
         batch_size: 1,
         // The temporal VAE reconstructs 4n+1 frames. Trim the final frame after
-        // decoding to preserve the requested shot duration at 24 fps.
+        // decoding to preserve the requested duration at 16 or 24 fps.
         length: frames + 1,
-      },
-    },
-    '9': {
-      class_type: 'KSampler',
-      inputs: {
-        model: ['4', 0],
-        positive: ['5', 0],
-        negative: ['6', 0],
-        latent_image: ['8', 0],
-        seed,
-        steps,
-        cfg: 5,
-        sampler_name: 'uni_pc',
-        scheduler: 'simple',
-        denoise: 1,
       },
     },
     '10': {
       class_type: 'VAEDecodeTiled',
       inputs: {
-        samples: ['9', 0],
+        samples: [large ? '17' : '9', 0],
         vae: ['3', 0],
-        tile_size: 384,
+        tile_size: large ? 320 : 384,
         overlap: 64,
-        temporal_size: 32,
+        // Decode the entire time axis of each spatial tile. Restarting Wan's
+        // causal VAE every second can cause a visible contrast pulse. The node
+        // floors the requested size / 4, so include the extra first latent.
+        temporal_size: Math.ceil((frames + 1) / 4) * 4,
         temporal_overlap: 8,
       },
     },
@@ -116,7 +202,7 @@ function build(
       class_type: 'ImageScale',
       inputs: { image: ['11', 0], upscale_method: 'bilinear', width, height, crop: 'center' },
     },
-    '13': { class_type: 'CreateVideo', inputs: { images: ['12', 0], fps } },
+    '13': { class_type: 'CreateVideo', inputs: { images: ['12', 0], fps: large ? 16 : 24 } },
     [wanOutput]: {
       class_type: 'SaveVideo',
       inputs: {
@@ -128,6 +214,34 @@ function build(
         codec: 'h264',
       },
     },
+  }
+  if (large) {
+    graph['8'].inputs.positive = ['5', 0]
+    graph['8'].inputs.negative = ['6', 0]
+    Object.assign(graph, a14Sampling(seed, steps, lightx2v))
+  } else {
+    graph['1'] = {
+      class_type: 'UNETLoader',
+      inputs: { unet_name: wanFiles.unet, weight_dtype: 'fp8_e4m3fn' },
+    }
+    graph['4'] = { class_type: 'ModelSamplingSD3', inputs: { model: ['1', 0], shift: image ? 5 : 8 } }
+    graph['9'] = {
+      class_type: 'KSampler',
+      inputs: {
+        model: ['4', 0],
+        positive: ['5', 0],
+        negative: ['6', 0],
+        latent_image: ['8', 0],
+        seed,
+        steps,
+        // Keep the supplied image as the dominant visual reference. Stronger
+        // text guidance washed out skin and highlights late in dark I2V shots.
+        cfg: image ? 4 : 5,
+        sampler_name: 'uni_pc',
+        scheduler: 'simple',
+        denoise: 1,
+      },
+    }
   }
   if (image) {
     graph['7'] = { class_type: 'LoadImage', inputs: { image } }
@@ -147,7 +261,8 @@ export function wanWorkflow(shot: Shot) {
     throw Error('Wan 2.2 每个镜头支持 3 至 5 秒，请修改镜头时长。')
   if (resolution !== '480p' && resolution !== '720p') throw Error('Wan 2.2 支持 480p 或 720p。')
   if (typeof ratio !== 'string' || !Object.hasOwn(sizes, ratio)) throw Error('Wan 2.2 画面比例无效。')
-  return build(shot, sizes[ratio][resolution], seconds * fps, 30)
+  const large = shot.model === wan14Model
+  return build(shot, sizes[ratio][resolution], seconds * (large ? 16 : 24), large ? 20 : 30)
 }
 
 // Separate entry point for local diagnostics. No HTTP field can select it.
@@ -158,3 +273,5 @@ export function wanSmokeWorkflow(brief: Brief) {
 // Use the same graph to keep capability probes in sync with required nodes.
 const complete = wanSmokeWorkflow({ prompt: 'probe', seed: 0, image: 'probe.png' })
 export const wanNodes = [...new Set(Object.values(complete).map((node) => node.class_type))]
+const complete14 = wanSmokeWorkflow({ model: wan14Model, prompt: 'probe', seed: 0, image: 'probe.png' })
+export const wan14Nodes = [...new Set(Object.values(complete14).map((node) => node.class_type))]

@@ -1,4 +1,4 @@
-// One unprivileged bootstrap for the three independent Windows environments.
+// One unprivileged bootstrap for the independent Windows environments.
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, mkdirSync, copyFileSync, readdirSync } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -9,10 +9,27 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 const local = join(root, '.local')
 const uv = join(local, 'tools', 'bin', 'uv.exe')
 const python = join(local, 'python311', 'Scripts', 'python.exe')
-const tools = { speech: 'qwen-tts', sync: 'musetalk', music: 'ace-music' }
-const [target, mode = 'setup'] = process.argv.slice(2)
+const tools = {
+  speech: 'qwen-tts',
+  kokoro: 'kokoro',
+  sync: 'musetalk',
+  latentsync: 'setup-latentsync',
+  music: 'ace-music',
+}
+const [target, mode = 'setup', ...options] = process.argv.slice(2)
 if (process.platform !== 'win32' || !Object.hasOwn(tools, target) || !['setup', 'status'].includes(mode))
-  throw Error('请在 Windows 中选择 speech、sync 或 music。')
+  throw Error('请在 Windows 中选择 speech、kokoro、sync、latentsync 或 music。')
+if (
+  options.length &&
+  !(
+    target === 'speech' &&
+    mode === 'setup' &&
+    options.length === 2 &&
+    options[0] === '--part' &&
+    ['runtime', 'model', 'clone', 'all'].includes(options[1])
+  )
+)
+  throw Error('语音分项安装可用 npm run local:speech -- setup --part clone。')
 const env = {
   ...process.env,
   UV_CACHE_DIR: join(local, 'uv-cache'),
@@ -56,7 +73,8 @@ if (mode === 'setup') {
   verify(uv, '6f6a56ca3972fb9cee588969bb47ae8578c8a19e484eb3cb6bea3aeaca8f4646')
   if (!existsSync(python)) call(uv, 'venv', '--python', '3.11', '--managed-python', join(local, 'python311'))
 } else if (!existsSync(python)) {
-  console.log(JSON.stringify({ ready: false, detail: '尚未安装本地 Python。' }))
+  const missing = { ready: false, detail: '尚未安装本地 Python。' }
+  console.log(JSON.stringify(target === 'speech' ? { ...missing, clone: missing } : missing))
   process.exit(0)
 }
-call(python, '-s', join(root, 'scripts', tools[target] + '.py'), mode)
+call(python, '-s', join(root, 'scripts', tools[target] + '.py'), mode, ...options)

@@ -1,5 +1,6 @@
 import { api } from './api.ts'
 import { record } from './project.ts'
+import { simpleSceneRules } from './simpleScenes.ts'
 import { readObject } from './skills.ts'
 import {
   applyProductionEdits,
@@ -96,6 +97,7 @@ function writerBrief(p: Project, t: WriterTarget, queue?: ReviewQueue) {
         queue.end +
         ' 集按顺序逐集发送。每轮只有一集，其他集未附上属于正常情况，不要索要全文。仅回应当前集，结合前集要点核对衔接，另在 summary 字段用 150 字内记录当前原稿的重要事实、伏笔和未解问题供后续集参考，不把提案当成已发生的剧情。'
       : '',
+    ...simpleSceneRules(p, 'script'),
     '用户明确要求改稿时，按下面的格式给出能直接应用的修改。只改涉及的集和字段，保留其余文字。不要增删集数。',
     '格式 {"reply":"答复或改动说明",' +
       (queue ? '"summary":"本集要点",' : '') +

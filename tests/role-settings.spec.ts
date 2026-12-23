@@ -137,13 +137,16 @@ test('编剧示例、大纲、正文、分析和分镜分别传递对应角色�
   await click('确认生成')
   await expect(page.getByRole('button', { name: '编辑分镜' })).toBeVisible()
   const writer = ['codex', 'writer-pro', 'high']
-  expect(calls.map((c) => [c.provider, c.model, c.effort])).toEqual([
-    writer,
-    writer,
-    writer,
-    ['antigravity', 'gravity-studio', 'medium'],
-    ['codex', 'writer-lite', 'low'],
-  ])
+  await expect
+    .poll(() => calls.map((c) => [c.provider, c.model, c.effort]))
+    .toEqual([
+      writer,
+      writer,
+      writer,
+      ['antigravity', 'gravity-studio', 'medium'],
+      ['codex', 'writer-lite', 'low'],
+      ['codex', 'writer-lite', 'low'],
+    ])
 })
 
 test('模型列表变化时保留已存选择并提示修正，临时切换示例编剧不沿用其他服务参数', async ({ page }) => {

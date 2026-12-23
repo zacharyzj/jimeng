@@ -1,0 +1,146 @@
+"""CPU-only YuNet candidates and appearance distances. No files or model downloads."""
+
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+
+os.environ["OPENCV_IO_MAX_IMAGE_PIXELS"] = str(1280 * 1280)
+os.environ["OPENCV_IO_MAX_IMAGE_WIDTH"] = "1280"
+os.environ["OPENCV_IO_MAX_IMAGE_HEIGHT"] = "1280"
+os.environ["OPENCV_OPENCL_RUNTIME"] = "disabled"
+import cv2
+import numpy as np
+
+MODEL = Path(__file__).resolve().parents[1] / ".local/musetalk/models/face_detection_yunet_2023mar.onnx"
+SHA256 = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
+
+
+def decode(encoded):
+    raw = base64.b64decode(encoded, validate=True)
+    if not raw.startswith(b"\xff\xd8\xff"):
+        raise ValueError("JPEG required")
+    image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+    if image is None or min(image.shape[:2]) < 32:
+        raise ValueError("Invalid JPEG")
+    return image
+
+
+def detect(detector, image):
+    height, width = image.shape[:2]
+    detector.setInputSize((width, height))
+    _, rows = detector.detect(image)
+    if rows is None:
+        return []
+    return [row for row in rows if min(row[2:4]) >= 36 and row[-1] >= .76]
+
+
+def mouth(image, row):
+    height, width = image.shape[:2]
+    x, y = (row[10:12] + row[12:14]) * .5
+    w, h = row[2:4]
+    span = np.clip(np.linalg.norm(row[10:12] - row[12:14]), .17 * w, .53 * w)
+    if not (.01 * width < x < .99 * width and 0 < y < height):
+        return None
+    # On animated profiles YuNet's far mouth corner can land inside the cheek.
+    # Search only a small neighborhood for a dark horizontal lip line. Reject
+    # background edges by requiring lighter pixels both above and below.
+    if span <= .27 * w:
+        rx, ry = round(w * .18), round(h * .09)
+        cx, cy = round(float(x)), round(float(y))
+        if rx < cx < width - rx and ry < cy < height - ry:
+            patch = image[cy-ry:cy+ry+1, cx-rx:cx+rx+1]
+            gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY).astype(np.float32)
+            k = max(2, round(h * .03))
+            edge = np.minimum(gray[:-2*k], gray[2*k:]) - gray[k:-k]
+            line = cv2.blur(np.clip(edge, 0, 75), (max(3, round(span * .55)), 1),
+                            borderType=cv2.BORDER_CONSTANT)
+            yy, xx = np.indices(line.shape)
+            score = line - 5 * (((xx - rx) / rx) ** 2 + ((yy + k - ry) / ry) ** 2)
+            j, i = np.unravel_index(score.argmax(), score.shape)
+            if score[j, i] >= 15:
+                x, y = cx + int(i) - rx, cy + int(j) - ry + k
+    u, v = float(x / width), float(y / height)
+    limit = min(.45, int(min(u, 1-u) * 2000) / 1000)
+    if limit < .01:
+        return None
+    return {"x": u, "y": v, "width": min(limit, max(.01, float(span / width)))}
+
+
+def appearance(lab, row):
+    """Small patches anchored to the face, not to the background of a design sheet."""
+    x, y, w, h = row[:4]
+    height, width = lab.shape[:2]
+    cx = x + w * .5
+    # For profiles move torso sampling back towards the visible shoulder.
+    body = cx - np.clip((row[8] - cx) * .65, -.28 * w, .28 * w)
+
+    def patch(mx, my, dx, dy):
+        x0, x1 = max(0, round(mx - dx*w)), min(width, round(mx + dx*w))
+        y0, y1 = max(0, round(y + (my - dy)*h)), min(height, round(y + (my + dy)*h))
+        if x1 <= x0 or y1 <= y0:
+            return None
+        return np.median(lab[y0:y1, x0:x1].reshape(-1, 3), axis=0)
+
+    # Hair crown and sides, cheek, shoulders and chest. Compare both sides as
+    # one region, allowing the pose or camera direction to change.
+    def sides(mx, my):
+        parts = [patch(mx + d*w, my, .17, .17) for d in (-.46, .46)]
+        valid = [p for p in parts if p is not None]
+        return np.mean(valid, axis=0) if valid else None
+
+    return [patch(cx, -.07, .33, .14), sides(cx, .22), patch(cx, .62, .19, .1),
+            sides(body, 1.47), patch(body, 1.79, .4, .24)]
+
+
+def distance(a, b):
+    # Referencing the local skin color partially cancels changes in illumination.
+    weights = (.24, .12, .08, .30, .26)
+    score = total = 0
+    if a[2] is None or b[2] is None:
+        return 1.
+    for i, (p, q) in enumerate(zip(a, b)):
+        if p is None or q is None:
+            continue
+        color = np.linalg.norm((p - q) / [175, 78, 78])
+        relative = np.linalg.norm((p - a[2] - q + b[2]) / [175, 78, 78])
+        score += weights[i] * (.45 * color + .55 * relative)
+        total += weights[i]
+    return float(score / total) if total >= .65 else 1.
+
+
+def analyze(data):
+    cv2.setNumThreads(2)
+    cv2.ocl.setUseOpenCL(False)
+    if MODEL.stat().st_size != 232589 or hashlib.sha256(MODEL.read_bytes()).hexdigest() != SHA256:
+        raise ValueError("Check local YuNet installation")
+    detector = cv2.FaceDetectorYN.create(str(MODEL), "", (320, 320), .70, .3, 5000,
+                                        cv2.dnn.DNN_BACKEND_OPENCV, cv2.dnn.DNN_TARGET_CPU)
+    image = decode(data["frame"])
+    rows = sorted(detect(detector, image), key=lambda r: r[0] + .5*r[2])
+    candidates = [(mouth(image, r), r) for r in rows]
+    faces = [m for m, _ in candidates if m]
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2Lab)
+    looks = [appearance(lab, r) for m, r in candidates if m]
+    distances = []
+    for encoded in data["references"]:
+        scores = []
+        if faces:
+            try:
+                ref = decode(encoded)
+                # Character sheets often include full-body views next to one large portrait.
+                found = sorted(detect(detector, ref), key=lambda r: r[2]*r[3], reverse=True)
+                if found:
+                    design = appearance(cv2.cvtColor(ref, cv2.COLOR_BGR2Lab), found[0])
+                    scores = [distance(look, design) for look in looks]
+            except (cv2.error, ValueError):
+                pass
+        distances.append(scores)
+    return {"faces": faces, "distances": distances}
+
+
+if __name__ == "__main__":
+    payload = json.loads(sys.stdin.buffer.read(28_000_000))
+    print(json.dumps(analyze(payload), allow_nan=False))

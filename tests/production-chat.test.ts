@@ -194,6 +194,7 @@ test('拒绝不在本次范围内的目标、非法时长、注入字段及重�
 
 test('改稿过期或切换到本地视频后，拒绝整批冲突建议', () => {
   const p = project()
+  p.mediaAgents = { image: { provider: 'demo' }, video: { provider: 'gemini' } }
   const edits = parseProductionEdits(p, shots, [{ shot: 2, camera: '拉远', seconds: 6 }])
   const local = {
     ...p,

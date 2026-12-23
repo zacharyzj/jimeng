@@ -1,7 +1,7 @@
 import { stat } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 
-test('导入剧本后按确认步骤制作资产、编辑分镜、生成视频并导出单集', async ({ page }) => {
+test('导入剧本后按确认步骤制作资产、编辑分镜、生成离线预演并导出单集', async ({ page }) => {
   test.setTimeout(90_000)
   const modelCalls: string[] = []
   await page.route(/\/api\/(text|image|video)$/, (route) => {
@@ -10,6 +10,9 @@ test('导入剧本后按确认步骤制作资产、编辑分镜、生成视频�
   })
   const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
   await page.goto('/')
+  await page.getByTitle('生成设置').click()
+  await page.getByLabel('视频生成', { exact: true }).selectOption('demo')
+  await click('完成')
   await click('上传剧本')
   await click('粘贴文本')
   await page
@@ -39,13 +42,13 @@ test('导入剧本后按确认步骤制作资产、编辑分镜、生成视频�
   await page.getByLabel('画面与动作').fill('林晚回头，望向正在靠岸的渡轮。')
   await click('保存镜头')
   await expect(page.getByText('林晚回头，望向正在靠岸的渡轮。')).toBeVisible()
-  await click('生成视频')
-  await expect(page.getByRole('dialog', { name: '确认生成视频' })).toBeVisible()
+  await click('生成预演')
+  await expect(page.getByRole('dialog', { name: '确认离线预演' })).toBeVisible()
   await expect(page.locator('video')).toHaveCount(0)
-  await click('确认生成')
+  await click('确认预演')
   await expect(page.locator('video')).toHaveJSProperty('videoWidth', 540, { timeout: 30_000 })
-  await click('生成本集视频')
-  await click('确认生成')
+  await click('生成本集预演')
+  await click('确认预演')
   await page.getByRole('button', { name: '进入剪辑' }).click({ timeout: 30_000 })
   await click('后移')
   await expect(page.getByRole('button', { name: '后移' })).toBeDisabled()
@@ -59,6 +62,9 @@ test('导入剧本后按确认步骤制作资产、编辑分镜、生成视频�
   expect((await stat(await result.path())).size).toBeGreaterThan(10_000)
   await expect(page.getByText('已保存', { exact: true })).toBeVisible()
   await page.reload()
+  await click('助手分工')
+  await expect(page.getByLabel('视频生成', { exact: true })).toHaveValue('demo')
+  await click('完成')
   await click('剪辑')
   await expect(page.locator('video')).toHaveJSProperty('videoWidth', 540)
   await click('分镜')

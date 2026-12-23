@@ -1,15 +1,18 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { CheckCircle2, ChevronDown, CircleDashed, KeyRound, LogIn, RefreshCw } from 'lucide-react'
-import { api, type Connections, loginPending, message } from './api.ts'
+import { api, type ApiSection, type Connections, loginPending, message } from './api.ts'
 import { Modal } from './ui.tsx'
 import { labels } from './project.ts'
-import { comfyImageModels, wanModel } from './media.ts'
+import { comfyImageModels, comfyVideoModels, comfyVideoStatus, wan14Model, wanModel } from './media.ts'
 import { saveModelDefaults } from './agentSettings.ts'
+import { ImageApiSettings, imageApiChanges, type ImageApiDraft } from './ImageApiSettings.tsx'
+import { VideoApiSettings, videoApiChanges, type VideoApiDraft } from './VideoApiSettings.tsx'
 import { defaultTextTimeout, textTimeoutChoices } from './timeouts.ts'
 import { isTextCLI, providerIds } from './types.ts'
 import './settings.css'
 
 type Props = {
+  section?: ApiSection
   connections?: Connections
   refresh: (next?: Connections) => void
   close: () => void
@@ -26,7 +29,22 @@ const modelFields: [keyof Connections['models'], string][] = [
   ['videoModel', 'Gemini 视频'],
 ]
 
-export function Settings({ connections, refresh, close }: Props) {
+export function Settings({ connections, refresh, close, section }: Props) {
+  const imageSection = useRef<HTMLDetailsElement>(null)
+  const videoSection = useRef<HTMLDetailsElement>(null)
+  const [imageDraft, setImageDraft] = useState<ImageApiDraft | null>()
+  const [videoDraft, setVideoDraft] = useState<VideoApiDraft | null>()
+  const [errorSection, setErrorSection] = useState<ApiSection>()
+  const [testing, setTesting] = useState(false)
+  const custom = connections?.media?.customImage
+  const customVideo = connections?.media?.customVideo
+  function openApi(name: ApiSection) {
+    const panel = name === 'imageApi' ? imageSection.current : videoSection.current
+    if (panel) {
+      panel.open = true
+      panel.scrollIntoView({ block: 'start' })
+    }
+  }
   const [models, setModels] = useState<Connections['models']>({})
   const [preferCli, setPreferCli] = useState<boolean>()
   const [timeoutMinutes, setTimeoutMinutes] = useState<number>()
@@ -38,15 +56,30 @@ export function Settings({ connections, refresh, close }: Props) {
   const [note, setNote] = useState('')
   const comfy = connections?.media?.comfyui
   const missingImages = comfyImageModels.some(({ id }) => !comfy?.images?.[id]?.ready)
+  const missing5 = !comfyVideoStatus(comfy, wanModel.id)?.ready
+  const missing14 = !comfyVideoStatus(comfy, wan14Model.id)?.ready
 
   async function run(action: Exclude<typeof busy, ''>) {
-    if (busy) return
+    if (busy || testing) return
     setError('')
+    setErrorSection(undefined)
     setNote('')
     setBusy(action)
+    let validating: ApiSection | undefined
     try {
       if (action === 'save') {
-        const changes: Record<string, string | boolean | number> = { ...models }
+        const changes: Record<string, unknown> = { ...models }
+        if (imageDraft !== undefined) {
+          validating = 'imageApi'
+          Object.assign(changes, imageApiChanges(imageDraft))
+        }
+        if (videoDraft !== undefined) {
+          validating = 'videoApi'
+          Object.assign(changes, videoApiChanges(videoDraft))
+        }
+        // Keep save failures visible next to the active form, even when the
+        // server rejects the key after the public settings passed validation.
+        if (videoDraft !== undefined && imageDraft !== undefined) validating = undefined
         if (preferCli !== undefined) changes.preferGeminiCli = preferCli
         if (timeoutMinutes !== undefined && timeoutMinutes !== activeTimeout)
           changes.textTimeoutMinutes = timeoutMinutes
@@ -54,6 +87,7 @@ export function Settings({ connections, refresh, close }: Props) {
           if (value === null || value.trim()) changes[provider + 'Key'] = value?.trim() ?? ''
         }
         const updated = await api<Connections>('config', changes)
+        validating = undefined
         refresh(updated)
         try {
           saveModelDefaults(updated)
@@ -63,7 +97,10 @@ export function Settings({ connections, refresh, close }: Props) {
         }
         close()
       } else if (action === 'comfyui' && connections) {
-        const state = await api<NonNullable<Connections['media']>['comfyui']>('start-comfy')
+        const state = await api<NonNullable<Connections['media']>['comfyui']>(
+          'start-comfy',
+          comfy?.canStart14 ? { model: wan14Model.id } : {},
+        )
         refresh({ ...connections, media: { ...connections.media, comfyui: state } })
         setNote('已启动本机 ComfyUI，请查看各模型的接入状态。')
       } else if (action === 'refresh') {
@@ -73,6 +110,10 @@ export function Settings({ connections, refresh, close }: Props) {
         setNote(await api('login', { provider: action }))
       }
     } catch (e) {
+      if (validating) {
+        setErrorSection(validating)
+        openApi(validating)
+      }
       setError(message(e))
     } finally {
       setBusy('')
@@ -201,7 +242,7 @@ export function Settings({ connections, refresh, close }: Props) {
           run('save')
         }}
       >
-        <fieldset className="stack" disabled={!!busy}>
+        <fieldset className="stack" disabled={!!busy || testing}>
           <div className="row spread">
             <small>检查本机登录、密钥配置和制作工具，不调用模型。</small>
             <button type="button" className="btn" onClick={() => run('refresh')}>
@@ -209,6 +250,56 @@ export function Settings({ connections, refresh, close }: Props) {
               {busy === 'refresh' ? '刷新中…' : '刷新状态'}
             </button>
           </div>
+          <details className="access-provider image-api" ref={imageSection} open={section === 'imageApi'}>
+            <summary className="row">
+              <ChevronDown size={15} />
+              <strong>自定义图片 API</strong>
+              <small>
+                {imageDraft === null
+                  ? '保存后清除'
+                  : imageDraft
+                    ? '待保存'
+                    : custom?.model
+                      ? custom.model + (custom.ready ? ' · 已配置' : ' · 需补充密钥')
+                      : '手动配置接口地址、模型 ID 和密钥'}
+              </small>
+            </summary>
+            <ImageApiSettings
+              status={custom}
+              draft={imageDraft}
+              change={(v) => {
+                setImageDraft(v)
+                setError('')
+              }}
+              testing={testing}
+              setTesting={setTesting}
+            />
+            {errorSection === 'imageApi' && error && <div role="alert">{error}</div>}
+          </details>
+          <details className="access-provider video-api" ref={videoSection} open={section === 'videoApi'}>
+            <summary className="row">
+              <ChevronDown size={15} />
+              <strong>自定义视频 API</strong>
+              <small>
+                {videoDraft === null
+                  ? '保存后清除'
+                  : videoDraft
+                    ? '待保存'
+                    : customVideo?.model
+                      ? customVideo.model + (customVideo.ready ? ' · 已配置' : ' · 需补充密钥')
+                      : 'EvoLink 或火山方舟 · 手动配置'}
+              </small>
+            </summary>
+            <VideoApiSettings
+              status={customVideo}
+              draft={videoDraft}
+              change={(v) => {
+                setVideoDraft(v)
+                setError('')
+              }}
+            />
+            {errorSection === 'videoApi' && error && <div role="alert">{error}</div>}
+          </details>
           <div className="access-sources">
             <div className="stack">
               <h4>本机 CLI</h4>
@@ -241,13 +332,19 @@ export function Settings({ connections, refresh, close }: Props) {
             <div className="local-models">
               {[
                 ...comfyImageModels.map(({ id, label }) => ({
+                  id,
                   label,
                   kind: '图片',
                   status: comfy?.images?.[id],
                 })),
-                { label: wanModel.label, kind: '视频', status: comfy },
-              ].map(({ label, kind, status }) => (
-                <section key={label} aria-label={kind === '视频' ? '本机视频服务' : label}>
+                ...comfyVideoModels.map(({ id, label }) => ({
+                  id,
+                  label,
+                  kind: '视频',
+                  status: comfyVideoStatus(comfy, id),
+                })),
+              ].map(({ id, label, kind, status }) => (
+                <section key={id} aria-label={id === wanModel.id ? '本机视频服务' : label}>
                   <div className="row access-name">
                     {status?.ready ? (
                       <CheckCircle2 size={17} className="access-ready" />
@@ -260,46 +357,82 @@ export function Settings({ connections, refresh, close }: Props) {
                     {!connections ? '检测中…' : '本机' + kind + (status?.ready ? '已就绪' : '待接入')}
                     {status?.port ? ' · 127.0.0.1:' + status.port : ''}
                   </small>
-                  {status?.detail && <small>{status.detail}</small>}
+                  {id === wan14Model.id && comfy?.canStart14 ? (
+                    <small>已安装，可在本机 8000 端口启动，不影响原有服务。</small>
+                  ) : (
+                    status?.detail && <small>{status.detail}</small>
+                  )}
+                  {id === wan14Model.id && <small>仅图生视频，需指定首帧或用 FLUX.2 Klein 4B 合成。</small>}
+                  {id === wan14Model.id && connections && (
+                    <small>
+                      {comfy?.lightx2v?.ready ? (
+                        'LightX2V 4 步加速已就绪 · 端口 ' + comfy.lightx2v.port
+                      ) : comfy?.canStart14 || comfy?.canStart ? (
+                        '启动本机 14B 服务后将检测 LightX2V 4 步加速。'
+                      ) : (
+                        <>
+                          可选 4 步加速，安装后刷新状态。<code>npm run comfy:lightx2v</code>
+                        </>
+                      )}
+                    </small>
+                  )}
                 </section>
               ))}
             </div>
-            {comfy?.canStart && (
+            {(comfy?.canStart || comfy?.canStart14) && (
               <button type="button" className="btn" onClick={() => void run('comfyui')}>
-                {busy === 'comfyui' ? '正在启动本机服务…' : '启动本机 ComfyUI'}
+                {busy === 'comfyui'
+                  ? '正在启动本机服务…'
+                  : comfy.canStart14
+                    ? '启动 14B 服务'
+                    : '启动本机 ComfyUI'}
               </button>
             )}
-            {connections && (!comfy?.ready || missingImages) && !comfy?.canStart && (
-              <small>
-                已安装时先启动本机服务，再点「刷新状态」。首次安装可在幕序组件或源码目录按需执行
-                {missingImages && (
-                  <>
-                    图片模型安装命令 <code>npm run comfy:images</code>
-                  </>
-                )}
-                {missingImages && !comfy?.ready && ' 或 '}
-                {!comfy?.ready && (
-                  <>
-                    视频模型安装命令 <code>npm run comfy:setup</code>
-                  </>
-                )}
-                {connections.desktop ? (
-                  <>
-                    ，随后执行 <code>npm run local:link</code> 并重启桌面版。
-                  </>
-                ) : (
-                  <>
-                    ，随后执行 <code>npm run comfy:start</code>。
-                  </>
-                )}
-              </small>
-            )}
+            {connections &&
+              (missing5 || (missing14 && !comfy?.canStart14) || missingImages) &&
+              !comfy?.canStart && (
+                <small>
+                  已安装时先启动本机服务，再点「刷新状态」。首次安装可在幕序组件或源码目录按需选择。
+                  {missingImages && (
+                    <>
+                      图片模型运行 <code>npm run comfy:images</code>。
+                    </>
+                  )}
+                  {missing5 && (
+                    <>
+                      默认视频模型 5B 运行 <code>npm run comfy:setup</code>。
+                    </>
+                  )}
+                  {missing14 && !comfy?.canStart14 && (
+                    <>
+                      可选视频模型 A14B 运行 <code>npm run comfy:14b</code>。
+                    </>
+                  )}
+                  {connections.desktop ? (
+                    <>
+                      随后执行 <code>npm run local:link</code> 并重启桌面版。
+                    </>
+                  ) : (
+                    <>
+                      随后执行 <code>npm run comfy:start</code>。
+                    </>
+                  )}
+                </small>
+              )}
           </section>
           <details>
             <summary className="row">
               <ChevronDown size={15} />
               自定义模型 ID <small>可选，留空使用默认模型</small>
             </summary>
+            <div className="row wrap image-api-link">
+              <button type="button" className="btn" onClick={() => openApi('imageApi')}>
+                添加自定义图片 API
+              </button>
+              <button type="button" className="btn" onClick={() => openApi('videoApi')}>
+                添加自定义视频 API
+              </button>
+            </div>
             <div className="access-models">
               {modelFields.map(([key, title]) => (
                 <label key={key}>
@@ -317,7 +450,7 @@ export function Settings({ connections, refresh, close }: Props) {
             </div>
           </details>
           <small>
-            模型 ID、文本等待上限和 Gemini CLI
+            服务地址、模型 ID、生成选项、文本等待上限和 Gemini CLI
             偏好保存在本机。手动输入的密钥在退出服务后清除。云端生成会向所选服务发送创作资料，可能产生费用。ComfyUI
             在本机生成图片和视频。
             {connections?.desktop && (
@@ -326,7 +459,11 @@ export function Settings({ connections, refresh, close }: Props) {
               </a>
             )}
           </small>
-          {error && <div role="alert">{error}</div>}
+          {error && (
+            <div role={errorSection ? undefined : 'alert'} className="access-error">
+              {error}
+            </div>
+          )}
           {note && <div role="status">{note}</div>}
           <div className="row access-actions">
             <button type="button" className="btn" onClick={close}>

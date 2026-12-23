@@ -1,8 +1,9 @@
 import { strict as assert } from 'node:assert'
 import { test, type TestContext } from 'node:test'
 import timers from 'node:timers/promises'
-import { wanModel } from '../src/media.ts'
-import { wanFiles, wanNodes, wanOutput } from './comfy-workflow.ts'
+import { wan14Model, wanModel } from '../src/media.ts'
+import { lightx2vFiles, wan14Files, wan14Nodes, wanFiles, wanNodes, wanOutput } from './comfy-workflow.ts'
+import { generateVideo } from './providers.ts'
 import { comfyImage, comfySmoke, comfyStatus, comfyVideo } from './comfy.ts'
 import { imageFiles, imageNodes, type ComfyImageModel } from './comfy-image-workflow.ts'
 
@@ -28,6 +29,16 @@ function nodes() {
   info.UNETLoader.input.required.unet_name = [[wanFiles.unet]]
   info.CLIPLoader.input.required.clip_name = ['COMBO', { options: [wanFiles.clip] }]
   info.VAELoader.input.required.vae_name = [[wanFiles.vae]]
+  return info
+}
+
+function largeNodes() {
+  const info = nodes()
+  delete info.UNETLoader
+  delete info.Wan22ImageToVideoLatent
+  for (const name of wan14Nodes) info[name] ??= { input: { required: {} } }
+  info.UnetLoaderGGUF.input.required.unet_name = [[wan14Files.high, wan14Files.low]]
+  info.VAELoader.input.required.vae_name = ['COMBO', { options: [wan14Files.vae] }]
   return info
 }
 
@@ -142,6 +153,93 @@ test('两种本机图片模型与视频独立检测，按对应端口生成并�
   assert.notEqual(
     ...(uploads.map((x) => ((x.init.body as FormData).get('image') as File).name) as [string, string]),
   )
+})
+
+test('按选定模型探测端口并转发首帧，兼容未指定型号的旧项目', async (t) => {
+  const { server, calls, first } = mockComfy(t)
+  server.override = ({ url }) =>
+    url.port === '8000' && url.pathname === '/object_info' ? Response.json(largeNodes()) : undefined
+  const status = await comfyStatus()
+  assert.equal(status.port, 8188)
+  assert.equal(status.videos?.[wanModel.id]?.port, 8188)
+  assert.equal(status.videos?.[wan14Model.id]?.port, 8000)
+  const ref = { name: '首帧', type: 'image' as const, data: 'data:image/png;base64,' + frame.data }
+  const request = { provider: 'comfyui', model: wan14Model.id, resolution: '480p', lightx2v: false }
+  await generateVideo(shot.prompt, [ref], shot.ratio, shot.seconds, {}, signal, request)
+  assert.equal(first('/upload/image').url.port, '8000')
+  const graph = JSON.parse(String(first('/prompt').init.body)).prompt
+  assert.equal(graph['8'].class_type, 'WanImageToVideo')
+  assert.deepEqual(
+    Object.values(graph)
+      .filter((n: any) => n.class_type === 'UnetLoaderGGUF')
+      .map((n: any) => n.inputs.unet_name),
+    [wan14Files.high, wan14Files.low],
+  )
+  await generateVideo(shot.prompt, [], shot.ratio, shot.seconds, {}, signal, { provider: 'comfyui' })
+  assert.deepEqual(
+    calls.filter((c) => c.url.pathname === '/prompt').map((c) => c.url.port),
+    ['8000', '8188'],
+  )
+})
+
+test('LightX2V 必须在同一端口有两份 LoRA 和完整 A14B，缺失时阻止上传并保留标准模式', async (t) => {
+  const { server, first, paths } = mockComfy(t)
+  const available = [lightx2vFiles.low] as string[]
+  server.override = ({ url }) => {
+    if (url.pathname !== '/object_info') return
+    const info = largeNodes()
+    info.LoraLoaderModelOnly = {
+      input: {
+        required: {
+          lora_name: ['COMBO', { options: url.port === '8000' ? available : [lightx2vFiles.high] }],
+        },
+      },
+    }
+    return Response.json(info)
+  }
+  const status = await comfyStatus()
+  assert.equal(status.videos?.[wan14Model.id]?.ready, true)
+  assert.equal(status.lightx2v?.ready, false)
+  const request = { provider: 'comfyui', model: wan14Model.id, lightx2v: true }
+  const ref = { name: '首帧', type: 'image' as const, data: 'data:image/png;base64,' + frame.data }
+  const run = (data: object) => generateVideo(shot.prompt, [ref], shot.ratio, shot.seconds, {}, signal, data)
+  await assert.rejects(run({ ...request, lightx2v: 'true' }), /LightX2V/)
+  await assert.rejects(run({ ...request, model: wanModel.id }), /LightX2V/)
+  await assert.rejects(run(request), /comfy:lightx2v/)
+  await assert.rejects(run({ provider: 'comfyui', model: wan14Model.id }), /comfy:lightx2v/)
+  assert.ok(!paths().includes('/upload/image'))
+  available.push(lightx2vFiles.high)
+  assert.equal((await comfyStatus()).lightx2v?.port, 8000)
+  await run({ provider: 'comfyui', model: wan14Model.id })
+  assert.equal(first('/upload/image').url.port, '8000')
+  const graph = JSON.parse(String(first('/prompt').init.body)).prompt
+  assert.equal(graph['9'].inputs.steps, 4)
+  assert.equal(graph['19'].inputs.lora_name, lightx2vFiles.low)
+})
+
+test('A14B 必须有首帧和两份权重，任一缺失都不能改用 5B', async (t) => {
+  const { server, paths } = mockComfy(t)
+  const input = { ...shot, model: wan14Model.id }
+  await assert.rejects(comfyVideo(input, signal), /A14B.*首帧/)
+  await assert.rejects(comfyVideo({ ...input, model: 'other', frame }, signal), /不支持/)
+  assert.equal(paths().length, 0)
+  await assert.rejects(comfyVideo({ ...input, frame }, signal), /UnetLoaderGGUF.*comfy:14b/)
+  const info = largeNodes()
+  server.override = ({ url }) => (url.pathname === '/object_info' ? Response.json(info) : undefined)
+  const status = await comfyStatus()
+  assert.equal(status.ready, false)
+  assert.equal(status.videos?.[wan14Model.id]?.ready, true)
+  for (const [available, missing] of [
+    [wan14Files.high, wan14Files.low],
+    [wan14Files.low, wan14Files.high],
+  ]) {
+    info.UnetLoaderGGUF.input.required.unet_name = [[available]]
+    await assert.rejects(
+      comfyVideo({ ...input, frame }, signal),
+      (e: Error) => e.message.includes(missing) && !e.message.includes(available),
+    )
+  }
+  assert.ok(paths().every((p) => p === '/system_stats' || p === '/object_info'))
 })
 
 test('优先使用就绪的 8188，节点不全时改用 8000，并提示显存不足', async (t) => {

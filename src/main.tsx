@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Clapperboard,
   FileText,
+  FolderOpen,
   House,
   LoaderCircle,
   PanelLeft,
@@ -22,10 +23,17 @@ import { Canvas } from './Canvas.tsx'
 import { Library } from './Library.tsx'
 import { api, message } from './api.ts'
 import { loadModelDefaults } from './agentSettings.ts'
-import type { Connections } from './api.ts'
+import type { ApiSection, Connections } from './api.ts'
 import { Conflict, loadLocal, removeProject, removeStyle, saveProject, saveStyle } from './store.ts'
 import type { Project, Style } from './types.ts'
 import { Modal } from './ui.tsx'
+
+type DesktopMessages = {
+  postMessage: (command: 'open-project-folder') => void
+  addEventListener: (type: 'message', handler: (event: MessageEvent) => void) => void
+  removeEventListener: (type: 'message', handler: (event: MessageEvent) => void) => void
+}
+const desktopMessages = (window as Window & { chrome?: { webview?: DesktopMessages } }).chrome?.webview
 
 const menu = [
   ['projects', '创作', House],
@@ -43,7 +51,7 @@ function App() {
   const [saves, setSaves] = useState<Record<string, string>>({})
   const [connections, setConnections] = useState<Connections>()
   const connectionRevision = useRef(0)
-  const [settings, setSettings] = useState(false)
+  const [settings, setSettings] = useState<false | 'normal' | ApiSection>(false)
   const [deleting, setDeleting] = useState<Project>()
   const [ready, setReady] = useState(false)
   const [collapsed, collapse] = useState(false)
@@ -60,6 +68,15 @@ function App() {
     clearTimeout(timer.current)
     timer.current = window.setTimeout(() => setHint(''), 4800)
   }
+  useEffect(() => {
+    if (!desktopMessages || !connections?.desktop) return
+    function onFolderResult({ data }: MessageEvent) {
+      if (data === 'project-folder-opened') notify('所有项目共用此目录，请勿直接修改数据库文件。')
+      if (data === 'project-folder-error') notify('无法打开项目目录，请检查本地存储和访问权限。')
+    }
+    desktopMessages.addEventListener('message', onFolderResult)
+    return () => desktopMessages.removeEventListener('message', onFolderResult)
+  }, [connections?.desktop])
   function refresh(next?: Connections) {
     const revision = ++connectionRevision.current
     if (next) {
@@ -178,8 +195,8 @@ function App() {
       notify(message(e))
     }
   }
-  function configure() {
-    setSettings(true)
+  function configure(section?: ApiSection) {
+    setSettings(section ?? 'normal')
   }
   const common = { projects: sorted, open, styles, notify, connections, configure }
   const compact = collapsed || inCanvas
@@ -231,7 +248,12 @@ function App() {
             {!projects.length && <small>暂无项目</small>}
           </div>
           <div className="spacer" />
-          <button className="side-item connect" title="模型接入" aria-label="模型接入" onClick={configure}>
+          <button
+            className="side-item connect"
+            title="模型接入"
+            aria-label="模型接入"
+            onClick={() => configure()}
+          >
             <Unplug />
             <span>模型接入</span>
             <ChevronRight size={14} />
@@ -280,10 +302,22 @@ function App() {
             <Plus />
           </button>
           <div className="spacer" />
-          <button className="model-status" onClick={configure} title="查看模型接入情况">
+          <button className="model-status" onClick={() => configure()} title="查看模型接入情况">
             <span className={connections ? 'dot' : 'dot wait'} />
             {connections ? '本地工作区' : '连接中'}
           </button>
+          {connections?.desktop && desktopMessages && (
+            <button
+              className="btn project-folder"
+              aria-label="打开本地路径"
+              title="在资源管理器中打开所有项目共用的数据目录"
+              disabled={!ready}
+              onClick={() => desktopMessages.postMessage('open-project-folder')}
+            >
+              <FolderOpen size={16} />
+              <span>打开本地路径</span>
+            </button>
+          )}
         </header>
         <div className="pages">
           {!ready ? (
@@ -366,7 +400,7 @@ function App() {
                         initial={initial === id}
                         started={() => setInitial('')}
                         saved={saves[id] || '已保存'}
-                        {...{ connections, configure, notify }}
+                        {...{ connections, configure, notify, refresh }}
                         onBusy={(busy) =>
                           setActive((ids) => (busy ? [...ids, id] : ids.filter((x) => x !== id)))
                         }
@@ -379,7 +413,13 @@ function App() {
           )}
         </div>
       </div>
-      {settings && <Settings {...{ connections, refresh }} close={() => setSettings(false)} />}
+      {settings && (
+        <Settings
+          {...{ connections, refresh }}
+          section={settings === 'normal' ? undefined : settings}
+          close={() => setSettings(false)}
+        />
+      )}
       {deleting && (
         <Modal title="删除项目" close={() => setDeleting(undefined)}>
           <div className="stack">

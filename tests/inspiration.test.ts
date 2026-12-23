@@ -22,6 +22,19 @@ test('每个预设有独立的离线故事，自定义风格也带入风格描�
   assert.equal(titles.size, presets.length + 1)
 })
 
+test('简化场景示例保留选择的风格，线上和离线均按少人、固定地点构思', () => {
+  for (const style of presets) {
+    const brief = { ...options, style }
+    for (const make of [offlineInspiration, inspirationPrompt]) {
+      assert.doesNotMatch(make(brief), /简化场景/)
+      const result = make({ ...brief, simpleScenes: true })
+      assert.ok(result.includes(style.name))
+      assert.match(result, /固定地点.*一至两人.*一个动作/)
+      assert.ok(!result.includes(style.image))
+    }
+  }
+})
+
 test('清除编剧返回的代码围栏，异常内容不能替换用户构想', () => {
   assert.equal(readInspiration(' ```text\n《雨夜》\n``` '), '《雨夜》')
   for (const invalid of [' ', undefined, {}, 'x'.repeat(4001)]) assert.throws(() => readInspiration(invalid))

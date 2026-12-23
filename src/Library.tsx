@@ -16,6 +16,8 @@ import {
 import type { Asset, Project, Reference, Style } from './types.ts'
 import { download, presets } from './project.ts'
 import { Modal, useMediaUrl } from './ui.tsx'
+import { isPreview } from './videoSource.ts'
+import { StyleBadge } from './StyleBadge.tsx'
 import './library.css'
 
 type Props = {
@@ -68,7 +70,7 @@ function collect(projects: Project[]) {
             kind: 'video',
             type: 'video',
             source: s.video,
-            name: `第 ${i + 1} 集 · 镜头 ${j + 1} · ${s.scene}`,
+            name: `第 ${i + 1} 集 · 镜头 ${j + 1} · ${s.scene}` + (isPreview(s) ? ' · 离线预演' : ''),
             description: [s.camera, s.description, s.dialogue].filter(Boolean).join('\n'),
           })
       }),
@@ -226,10 +228,14 @@ export function Library({ projects, styles, open, choose, removeStyle }: Props) 
       ) : showStyles ? (
         <div className="lib-grid lib-themes">
           {visible.map((s) => (
-            <button className="lib-card" key={s.name} onClick={() => preview(s)}>
+            <button
+              className="lib-card"
+              key={(styles.includes(s) ? 'custom:' : 'builtin:') + s.name}
+              onClick={() => preview(s)}
+            >
               <div className="lib-thumb">
                 <img loading="lazy" src={s.image} alt="" />
-                {styles.includes(s) && <span className="lib-tag">自定义</span>}
+                {styles.includes(s) ? <span className="lib-tag">自定义</span> : <StyleBadge theme={s} />}
               </div>
               <div className="lib-caption">
                 <div className="row spread">

@@ -1,5 +1,7 @@
-import type { Asset, Project, Style } from './types.ts'
+import type { Asset, Episode, Project, Shot, Style } from './types.ts'
 import { readDataURL } from './importFiles.ts'
+import { restoredMediaAgents } from './media.ts'
+import { markLegacyPreviews } from './videoSource.ts'
 
 const db = new Promise<IDBDatabase>((resolve, reject) => {
   const open = indexedDB.open('muxu-studio', 1)
@@ -24,12 +26,65 @@ async function transaction<T>(
   })
 }
 
-type Stored = Omit<Project, 'assets'> & {
+type FrameKey = 'firstFrame' | 'keyFrame'
+type StoredShot = Omit<Shot, FrameKey> & Partial<Record<FrameKey, string | Blob>>
+type EpisodeWith<S> = Omit<Episode, 'shots'> & { shots: S[] }
+type Stored = Omit<Project, 'assets' | 'episodes'> & {
   assets: (Omit<Asset, 'image'> & { image?: Blob | string })[]
+  episodes: EpisodeWith<StoredShot>[]
+  videoDefaultsVersion?: number
   revision?: string
 }
 const images = new WeakMap<Asset, Blob>()
+const frames = new WeakMap<Shot, Partial<Record<FrameKey, { url: string; blob: Blob }>>>()
+const frameKeys = ['firstFrame', 'keyFrame'] as const
 const seen = new Map<string, string>()
+
+// Process a few large first frames at a time. Script history contains text-only snapshots.
+async function mapShots<S, T>(episodes: EpisodeWith<S>[], convert: (s: S) => Promise<T>) {
+  const result: EpisodeWith<T>[] = []
+  for (const e of episodes) {
+    const shots: T[] = []
+    for (let i = 0; i < e.shots.length; i += 8)
+      shots.push(...(await Promise.all(e.shots.slice(i, i + 8).map(convert))))
+    result.push({ ...e, shots })
+  }
+  return result
+}
+
+async function restoreShot(stored: StoredShot): Promise<Shot> {
+  const { firstFrame, keyFrame, ...rest } = stored
+  const shot: Shot = rest
+  const cache: Partial<Record<FrameKey, { url: string; blob: Blob }>> = {}
+  for (const name of frameKeys) {
+    const value = name === 'firstFrame' ? firstFrame : keyFrame
+    if (value instanceof Blob) {
+      const url = await readDataURL(value)
+      shot[name] = url
+      cache[name] = { url, blob: value }
+    } else if (value) shot[name] = value
+  }
+  if (firstFrame || keyFrame) frames.set(shot, cache)
+  return shot
+}
+
+async function storeShot(shot: Shot): Promise<StoredShot> {
+  if (!shot.firstFrame && !shot.keyFrame) return shot
+  const stored: StoredShot = { ...shot }
+  const cache = frames.get(shot) ?? {}
+  for (const name of frameKeys) {
+    const url = shot[name]
+    if (!url?.startsWith('data:image/')) continue
+    let frame = cache[name]
+    if (frame?.url !== url) {
+      frame = { url, blob: await (await fetch(url)).blob() }
+      cache[name] = frame
+    }
+    stored[name] = frame.blob
+  }
+  frames.set(shot, cache)
+  return stored
+}
 
 export async function loadLocal(): Promise<[Project[], Style[]]> {
   const [projects, styles]: [Stored[], Style[]] = await Promise.all([
@@ -37,7 +92,7 @@ export async function loadLocal(): Promise<[Project[], Style[]]> {
     transaction('styles', 'readonly', (s) => s.getAll()),
   ])
   const loaded = await Promise.all(
-    projects.map(async ({ revision, assets, ...project }) => {
+    projects.map(async ({ revision, assets, episodes, videoDefaultsVersion, ...project }) => {
       seen.set(project.id, revision || 'legacy')
       const restored = await Promise.all(
         assets.map(async (a) => {
@@ -48,9 +103,15 @@ export async function loadLocal(): Promise<[Project[], Style[]]> {
           return asset
         }),
       )
-      return { ...project, assets: restored }
+      return {
+        ...project,
+        mediaAgents: restoredMediaAgents(project, videoDefaultsVersion),
+        assets: restored,
+        episodes: await mapShots(episodes, restoreShot),
+      }
     }),
   )
+  await markLegacyPreviews(loaded.filter((_, i) => !projects[i].videoDefaultsVersion))
   return [loaded, styles]
 }
 
@@ -93,7 +154,8 @@ export async function saveProject(p: Project) {
       return { ...a, image }
     }),
   )
-  return write(p.id, { ...p, assets, revision: crypto.randomUUID() })
+  const episodes = await mapShots(p.episodes, storeShot)
+  return write(p.id, { ...p, assets, episodes, videoDefaultsVersion: 2, revision: crypto.randomUUID() })
 }
 export const removeProject = (id: string) => write(id)
 export const saveStyle = (style: Style) => transaction('styles', 'readwrite', (s) => s.put(style))

@@ -283,6 +283,32 @@
   padding: 20px;
   overflow-wrap: anywhere;
 }
+.story-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 12px 0;
+}
+.story-images > button {
+  background: #111214;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.story-images > button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.story-images > button img {
+  display: block;
+  width: 118px;
+  max-width: 32vw;
+  height: 112px;
+  object-fit: contain;
+  margin-bottom: 4px;
+}
 .pr-script p,
 .pr .pr-description {
   line-height: 1.8;
@@ -302,6 +328,34 @@
 }
 .pr-script dd {
   margin: 0;
+}
+.pr-sampling {
+  margin: 0 0 18px;
+}
+.pr-sampling label {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  font-size: 13px;
+  margin-bottom: 5px;
+}
+.pr-sampling select {
+  max-width: 100%;
+  min-width: 0;
+  padding-block: 7px;
+  font-size: 13px;
+}
+.pr-sampling-mark {
+  position: absolute;
+  right: 5px;
+  top: 5px;
+  font-size: 10px;
+  font-style: normal;
+  color: var(--accent);
+  background: #111318e6;
+  border-radius: 4px;
+  padding: 2px 5px;
 }
 .pr-cast {
   flex-wrap: wrap;
@@ -333,6 +387,66 @@
   height: clamp(220px, 38vh, 420px);
   border-radius: 9px;
   background: #0c0d0f;
+}
+.pr-records {
+  width: 100%;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pr-records .pr-btn {
+  padding-inline: 8px;
+  font-size: 12px;
+}
+.pr-report {
+  display: grid;
+  gap: 16px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.pr-report section {
+  display: grid;
+  gap: 9px;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.pr-report h3 {
+  font-size: 14px;
+}
+.pr-report :is(p, li) {
+  white-space: pre-wrap;
+  user-select: text;
+}
+.pr-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.pr-metrics span {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--raised);
+}
+.pr-warnings {
+  color: #ffcf8c;
+}
+.pr-report ul {
+  display: grid;
+  gap: 6px;
+  padding-left: 18px;
+  margin: 0;
+}
+.pr-suggestion {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--lime-bg);
+}
+.pr-suggestion strong {
+  display: block;
+  color: var(--accent);
+  margin-bottom: 4px;
 }
 .pr-cut {
   margin-bottom: 20px;

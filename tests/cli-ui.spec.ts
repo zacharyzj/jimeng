@@ -42,7 +42,9 @@ test('自动检测本机 CLI，区分待验证状态，示例优先复用已登�
   const harness = dialog.locator('.access-provider').filter({ hasText: 'DeepSeek Harness' })
   await expect(harness).toContainText('登录待验证')
   await expect(harness.getByRole('button')).toHaveCount(0)
-  await expect(dialog.locator('input[type=password]')).toHaveCount(2)
+  await expect(dialog.locator('.access-sources input[type=password]')).toHaveCount(2)
+  await expect(dialog.locator('.image-api input[type=password]')).toHaveCount(1)
+  await expect(dialog.locator('.image-api input[type=password]')).toBeHidden()
   await expect(dialog.getByLabel('DeepSeek API Key')).toBeVisible()
   state.providers.harness = { ready: true, cli: true, unverified: false, detail: 'Harness CLI 已登录' }
   await click('刷新状态')
@@ -98,7 +100,9 @@ test('CLI 按项目分工生成，仅发送文字参考，待验证编剧需确�
   await click('生成第 1 集分镜')
   await click('确认生成')
   await expect(page.getByRole('button', { name: '编辑分镜' })).toBeVisible()
-  expect(calls.map((c) => c.provider)).toEqual(['harness', 'harness', 'antigravity', 'harness'])
+  await expect
+    .poll(() => calls.map((c) => c.provider))
+    .toEqual(['harness', 'harness', 'antigravity', 'harness', 'harness'])
   for (const call of calls.slice(0, 2)) expect(call.prompt).toContain('冬夜的候车室')
   for (const call of calls) {
     expect(call.refs).toEqual([])

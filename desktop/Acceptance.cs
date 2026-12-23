@@ -45,8 +45,32 @@ internal static class Acceptance
                 await Check(web, field + ".value===" + expected);
             }
         }
+        // Inspect both choices without changing the saved 5B selection or starting a render.
+        await Check(web, @"(()=>{
+            const model = document.querySelector('dialog select[aria-label=视频生成模型]');
+            return !model.disabled && model.value === 'wan2.2-ti2v-5b' &&
+                [['wan2.2-ti2v-5b','5B'],['wan2.2-i2v-a14b-q4-k-m','A14B']].every(([id,label]) =>
+                    Array.from(model.options).some(o => !o.disabled && o.value === id && o.text.includes(label)));
+        })()");
+        Program.Trace(create ? "WanOptions create" : "WanOptions reopen");
         await web.ExecuteScriptAsync("document.querySelector('dialog button.primary').click()");
         await Check(web, "!document.querySelector('dialog')");
+    }
+
+    private static async Task VerifyProjectFolder(CoreWebView2 web)
+    {
+        await Check(web, @"(()=>{
+            const b = document.querySelector('.model-status + button[aria-label=打开本地路径]');
+            if (!b || b.disabled) return false;
+            const r = b.getBoundingClientRect();
+            return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+        })()");
+        // The host must ignore any payload with extra path data.
+        await web.ExecuteScriptAsync(@"window.chrome.webview.postMessage({action:'open-project-folder',path:'elsewhere'});
+            window.chrome.webview.postMessage('open-project-folder/elsewhere');
+            document.querySelector('.project-folder').click()");
+        await Check(web, "document.querySelector('.toast')?.textContent.includes('所有项目共用此目录')");
+        await web.ExecuteScriptAsync("document.querySelector('.toast').click()");
     }
 
     internal static async Task Verify(CoreWebView2 web)
@@ -61,7 +85,8 @@ internal static class Acceptance
               const [status,sound]=await Promise.all([read('status'),read('sound-status')]);
               const local=status.media.comfyui;
               window.componentCheck=[local.canStart || (local.ready && local.images['z-image-turbo'].ready &&
-                local.images['flux-2-klein-4b'].ready),sound.speech.ready,sound.sync.ready,sound.music.ready]
+                local.images['flux-2-klein-4b'].ready),sound.speech.ready,sound.sync.ready,sound.music.ready,
+                sound.latentsync.ready && sound.latentsync.segmented, sound.postprocess.upscale && sound.postprocess.interpolate]
             })()");
             await Check(web, "Array.isArray(window.componentCheck)");
             Program.Trace("PASS components " + await web.ExecuteScriptAsync("window.componentCheck"));
@@ -104,10 +129,12 @@ internal static class Acceptance
             await Check(web, "document.querySelector('[aria-label=创作构想]').value.includes('东方奇幻')");
             await web.ExecuteScriptAsync("document.querySelector('.composer .submit').click()");
             await Check(web, "document.body.textContent.includes('生成第 1 集正文') && document.body.textContent.includes('已保存')");
+            await VerifyProjectFolder(web);
             await web.ExecuteScriptAsync("document.querySelector('[title=返回工作室]').click()");
         }
         await Check(web, "document.querySelector('.studio .project-card b')?.innerText.length && document.documentElement.dataset.busy==='false'");
         string title = await web.ExecuteScriptAsync("document.querySelector('.studio .project-card b').innerText");
+        if (step == "reopen") await VerifyProjectFolder(web);
         await VerifyAgentSettings(web, step == "create");
         if (step == "reopen")
         {

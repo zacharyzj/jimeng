@@ -1,4 +1,6 @@
 import type { Episode, Project, Provider, Role, Script, Style, Version } from './types.ts'
+import { isPreview } from './videoSource.ts'
+import { defaultVideoAgent } from './media.ts'
 
 export const ratios = ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16']
 export const portraits = ['单人物立绘', '特写 + 三视图', '特写 + 无头三视图']
@@ -18,6 +20,10 @@ export const presets: Style[] = [
   ['悬疑电影', '雨夜的城市，青蓝冷调与暖橙远光，硬侧光，湿润材质，悬疑电影的克制与张力。'],
   ['日系动画', '手绘二维动画，清透赛璐璐上色，粉紫色晚霞、细腻高光与富有生活气息的细节。'],
   ['未来科幻', '写实太空科幻，深蓝与银灰主色，精密工业设计，冷峻硬光，宏大而孤独的环境。'],
+  [
+    '卡通雪地',
+    '明亮的三维卡通动画，圆润的动物造型，绒毛、针织与毛绒道具细节。粉雪坡、覆雪松林与远处雪峰，晴蓝天空、冷蓝雪影与暖金轮廓光。低机位横向跟拍，重心转移带起雪粉，滑行轨迹和装备接触连续。',
+  ],
 ].map(([name, prompt], i) => ({ name, prompt, image: '/styles/' + i + '.jpg' }))
 
 export function emptyEpisode(): Episode {
@@ -27,7 +33,8 @@ export const hasBody = (e: Episode) => !!e.body.trim()
 export const written = (p: Project) => p.episodes.every(hasBody)
 export const planned = (p: Project) => p.episodes.every((e) => !!e.outline.trim())
 export function stage(p: Project) {
-  if (p.episodes.some((e) => e.shots.some((s) => s.video))) return '剪辑'
+  if (p.episodes.some((e) => e.shots.some((s) => s.video && !isPreview(s)))) return '剪辑'
+  if (p.episodes.some((e) => e.shots.some(isPreview))) return '分镜预演'
   if (p.episodes.some((e) => e.shots.length)) return '分镜'
   if (p.assets.length) return '制作资产'
   if (written(p)) return '待分析'
@@ -81,6 +88,7 @@ export function makeProject(
   >,
 ): Project {
   const project: Project = {
+    mediaAgents: { image: { provider: 'demo' }, video: defaultVideoAgent() },
     ...fields,
     id: crypto.randomUUID(),
     updated: Date.now(),

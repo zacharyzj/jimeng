@@ -9,8 +9,12 @@ import { generate, generateImage, generateVideo, login, status, usesGeminiCLI } 
 import { loadCatalog, checkedOptions, transportCatalog } from './catalog.ts'
 import { antigravityImageCommand, codexImageCommand } from './media.ts'
 import { comfyStatus } from './comfy.ts'
+import { customImageStatus, testImageConnection, updateImageConfig } from './custom-image.ts'
+import { customVideoStatus, updateVideoConfig, videoTask } from './custom-video.ts'
+import { wan14Model } from '../src/media.ts'
 import { installed, launchComfy } from './comfy-service.ts'
 import { renderLocal, soundRequest, soundStatus } from './local-render.ts'
+import { matchFaces } from './face-match.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Config } from './providers.ts'
 import type { Reference } from '../src/types.ts'
@@ -19,6 +23,11 @@ import { defaultTextTimeout, isTimeout, textTimeoutChoices } from '../src/timeou
 const port = Number(process.env.PORT || 4317)
 const host = '127.0.0.1'
 const packaged = isSea()
+const reviewSkill = (
+  packaged
+    ? getAsset('director-review.md', 'utf8')
+    : await readFile(new URL('../skills/director-review/SKILL.md', import.meta.url), 'utf8')
+).replace(/^---[\s\S]+?\n---\s*/, '')
 const desktop = packaged && process.argv.includes('--desktop')
 const ticket = desktop ? process.env.MUXU_DESKTOP_TICKET : undefined
 delete process.env.MUXU_DESKTOP_TICKET
@@ -33,6 +42,7 @@ const mime: Record<string, string> = {
   '.jpeg': 'image/jpeg',
   '.jpg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.wav': 'audio/wav',
   '.svg': 'image/svg+xml',
   '.wasm': 'application/wasm',
   '.bcmap': 'application/octet-stream',
@@ -77,23 +87,31 @@ async function body(req: IncomingMessage) {
 }
 
 async function api(path: string, data: Record<string, unknown>, signal: AbortSignal) {
+  if (path === '/api/video-task') return videoTask(config, data, signal)
   if (path === '/api/sound-status') return soundStatus()
   if (path === '/api/sound') return soundRequest(data, signal)
+  if (path === '/api/face-match') return matchFaces(data, signal)
   if (path === '/api/start-comfy') {
     const current = await comfyStatus(signal)
-    if (current.port) return current
+    const secondary = data.model === wan14Model.id && current.canStart14
+    if (current.port && !secondary) return current
     signal.throwIfAborted()
-    const child = launchComfy(true)
+    const port = secondary ? 8000 : 8188
+    const child = launchComfy(true, port)
     const until = Date.now() + 180_000
     while (Date.now() < until) {
       await delay(1000, undefined, { signal })
       const status = await comfyStatus(signal)
-      if (status.port) return status
       if (child.exitCode !== null || !child.pid)
-        throw Error('启动失败，请检查 8188 端口和 .local/comfy.log。')
+        throw Error('启动失败，请检查 ' + port + ' 端口和 .local/comfy.log。')
+      if (secondary) {
+        if (status.videos?.[wan14Model.id]?.ready) return status
+      } else if (status.port) return status
     }
     throw Error('ComfyUI 尚在启动，请稍后刷新状态，或查看 .local/comfy.log。')
   }
+  if (path === '/api/test-image-api')
+    return testImageConnection(updateImageConfig(config, data, true), signal)
   if (path === '/api/config') {
     const next = { ...config }
     if (data.textTimeoutMinutes !== undefined) {
@@ -114,12 +132,16 @@ async function api(path: string, data: Record<string, unknown>, signal: AbortSig
         throw Error('模型 ID 不正确。')
       next[field] = value.trim() || undefined
     }
-    config = next
+    config = updateVideoConfig(updateImageConfig(next, data), data)
   }
   if (path === '/api/status' || path === '/api/config') {
     const {
       geminiKey,
       deepseekKey,
+      customImage: imageSettings,
+      customImageKey,
+      customVideo,
+      customVideoKey,
       preferGeminiCli,
       textTimeoutMinutes = defaultTextTimeout,
       ...models
@@ -139,6 +161,8 @@ async function api(path: string, data: Record<string, unknown>, signal: AbortSig
       media: {
         antigravityImage: !!imageCli,
         codexImage: !!codexCli,
+        customImage: customImageStatus({ customImage: imageSettings, customImageKey }),
+        customVideo: customVideoStatus({ customVideo, customVideoKey }),
         comfyui: { ...comfyui, canStart: !comfyui.port && installed() },
       },
       desktop,
@@ -173,7 +197,14 @@ async function api(path: string, data: Record<string, unknown>, signal: AbortSig
       provider === 'antigravity' ||
       provider === 'harness')
   ) {
-    return generate(provider, prompt, refs, config, signal, checkedOptions(provider, data, catalog))
+    return generate(
+      provider,
+      data.directorReview === true ? reviewSkill + '\n\n' + prompt : prompt,
+      refs,
+      config,
+      signal,
+      checkedOptions(provider, data, catalog),
+    )
   }
   if (typeof ratio !== 'string' || !['21:9', '16:9', '4:3', '1:1', '3:4', '9:16'].includes(ratio))
     throw Error('画面比例不正确。')
@@ -221,7 +252,17 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
     let pulse: NodeJS.Timeout | undefined
     try {
       const input = await body(req)
-      if (['/api/text', '/api/image', '/api/video', '/api/sound', '/api/start-comfy'].includes(path)) {
+      if (
+        [
+          '/api/text',
+          '/api/image',
+          '/api/video',
+          '/api/video-task',
+          '/api/sound',
+          '/api/face-match',
+          '/api/start-comfy',
+        ].includes(path)
+      ) {
         pulse = setInterval(() => {
           if (!res.destroyed && !res.writableEnded && !res.writableNeedDrain) res.write('\n')
         }, 25000)

@@ -1,15 +1,24 @@
 import type { Config, status } from '../server/providers.ts'
+import type { CustomImageStatus } from './customImage.ts'
+import type { CustomVideoStatus } from './customVideo.ts'
 import { isTimeout } from './timeouts.ts'
 import { isTextCLI, type ComfyStatus, type ModelOption, type Provider, type TextCLI } from './types.ts'
 
 type Providers = Awaited<ReturnType<typeof status>>
+export type ApiSection = 'imageApi' | 'videoApi'
 export type Connections = {
   desktop?: boolean
-  media?: { antigravityImage?: boolean; codexImage?: boolean; comfyui?: ComfyStatus }
+  media?: {
+    antigravityImage?: boolean
+    codexImage?: boolean
+    comfyui?: ComfyStatus
+    customImage?: CustomImageStatus
+    customVideo?: CustomVideoStatus
+  }
   catalog?: Partial<Record<Exclude<Provider, 'demo'>, ModelOption[]>>
   // Older services may not advertise the two new CLI adapters.
   providers: Omit<Providers, TextCLI> & Partial<Pick<Providers, TextCLI>>
-  models: Omit<Config, 'geminiKey' | 'deepseekKey' | 'preferGeminiCli' | 'textTimeoutMinutes'>
+  models: Pick<Config, 'codexModel' | 'deepseekModel' | 'geminiModel' | 'imageModel' | 'videoModel'>
   preferGeminiCli?: boolean
   textTimeoutMinutes?: number
   keys: { gemini: boolean; deepseek: boolean }

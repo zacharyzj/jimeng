@@ -25,7 +25,7 @@ internal sealed class StudioWindow : Form
     internal StudioWindow(EventWaitHandle activate)
     {
         show = activate;
-        Text = Program.Title;
+        Text = Program.Title + "  v" + Bundle.Version;
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         BackColor = Color.FromArgb(16, 17, 19);
         StartPosition = FormStartPosition.CenterScreen;
@@ -95,7 +95,15 @@ internal sealed class StudioWindow : Form
         core.Settings.IsGeneralAutofillEnabled = false;
         core.Settings.IsPasswordAutosaveEnabled = false;
         core.Settings.AreDefaultContextMenusEnabled = false;
-        core.Settings.IsWebMessageEnabled = false;
+        core.Settings.AreHostObjectsAllowed = false;
+        core.Settings.IsWebMessageEnabled = true;
+        core.WebMessageReceived += (s, e) => {
+            // Only this top-level app page can request the fixed profile folder.
+            // Never accept a path, URL or shell arguments from web content.
+            if (closing || !loaded || e.Source != Service.Origin || core.Source != Service.Origin ||
+                e.WebMessageAsJson != "\"open-project-folder\"") return;
+            OpenProjectFolder(core);
+        };
         core.NewWindowRequested += (s, e) => e.Handled = true;
         core.NavigationStarting += (s, e) => {
             if (e.Uri != Service.Origin) e.Cancel = true;
@@ -124,6 +132,32 @@ internal sealed class StudioWindow : Form
             }
         };
         core.DownloadStarting += SaveDownload;
+    }
+
+    private void OpenProjectFolder(CoreWebView2 core)
+    {
+        try
+        {
+            // This WebView profile stores every project in the same IndexedDB.
+            string profile = core.Profile.ProfilePath;
+            if (String.IsNullOrEmpty(profile) || !Path.IsPathRooted(profile))
+                throw new DirectoryNotFoundException();
+            string folder = Path.Combine(profile, "IndexedDB");
+            if (!Directory.Exists(folder)) throw new DirectoryNotFoundException(folder);
+            if (Program.Testing) Program.Trace("ProjectFolder " + folder);
+            else
+            {
+                var start = new ProcessStartInfo(folder) { UseShellExecute = true, Verb = "open" };
+                using (Process explorer = Process.Start(start)) { }
+            }
+        }
+        catch (Exception error)
+        {
+            Program.Trace(error.ToString());
+            core.PostWebMessageAsString("project-folder-error");
+            return;
+        }
+        core.PostWebMessageAsString("project-folder-opened");
     }
 
     // Return to the UI message loop before showing a modal system dialog.

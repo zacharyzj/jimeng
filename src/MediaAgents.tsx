@@ -1,6 +1,16 @@
 import { Film, Image } from 'lucide-react'
-import type { Connections } from './api.ts'
-import { defaultComfyImage, mediaChoices, mediaReady } from './media.ts'
+import type { ApiSection, Connections } from './api.ts'
+import {
+  comfyVideoIssue,
+  customImageLabel,
+  customVideoLabel,
+  defaultComfyImage,
+  defaultVideoAgent,
+  mediaChoices,
+  mediaReady,
+  wan14Model,
+  wanModel,
+} from './media.ts'
 import { labels } from './project.ts'
 import type { MediaAgent, MediaAgents as Settings, MediaKind, MediaProvider } from './types.ts'
 
@@ -8,7 +18,7 @@ type Props = {
   value: Settings
   change: (value: Settings) => void
   connections?: Connections
-  configure: () => void
+  configure: (section?: ApiSection) => void
   imageOnly?: boolean
 }
 
@@ -18,28 +28,47 @@ function MediaRow({ kind, value, change, connections, configure }: Props & { kin
   const title = names[kind]
   const Icon = kind === 'image' ? Image : Film
   const agent = value[kind]
-  const { provider, resolution = '' } = agent
+  const { provider } = agent
+  const customImage = provider === 'custom' && kind === 'image'
+  const customVideo = provider === 'customVideo' && kind === 'video'
+  const custom = customImage || customVideo
+  const video = connections?.media?.customVideo
+  const settings = video?.settings
   const localImage = provider === 'comfyui' && kind === 'image'
   const localVideo = provider === 'comfyui' && kind === 'video'
-  const model = agent.model || (localImage ? defaultComfyImage : '')
   const choices = mediaChoices(kind, connections)
   const service = choices.find((option) => option.provider === provider)
   const models = service?.models ?? []
+  const model = custom
+    ? models[0]?.id || ''
+    : agent.model || (localImage ? defaultComfyImage : localVideo ? wanModel.id : '')
+  const resolution = custom ? models[0]?.resolutions[0] || '' : agent.resolution || (localVideo ? '480p' : '')
+  const i2v = localVideo && model === wan14Model.id
   const selected = models.find((option) => option.id === model)
   const sizes = selected?.resolutions ?? []
   const offline = provider === 'demo'
-  const providerName = provider === 'comfyui' ? 'ComfyUI' : labels[provider]
+  const providerName =
+    provider === 'comfyui'
+      ? 'ComfyUI'
+      : provider === 'custom'
+        ? customImageLabel
+        : provider === 'customVideo'
+          ? customVideoLabel
+          : labels[provider]
   const fallbackLabel = offline
     ? kind === 'image'
       ? '示意图'
       : '动态分镜'
-    : provider === 'gemini' || localVideo
+    : provider === 'gemini'
       ? '跟随服务默认'
       : 'CLI 内置模型'
   const missingModel = !!model && !selected
   const missingSize = !!resolution && !sizes.includes(resolution)
   const unavailable = !offline && !mediaReady(agent, kind, connections)
-  const missingImage = localImage && selected && !selected.status?.ready
+  const fast = i2v && agent.lightx2v !== false
+  const boosted = connections?.media?.comfyui?.lightx2v
+  const missingLocal =
+    provider === 'comfyui' && selected && (!selected.status?.ready || (fast && !boosted?.ready))
   function set(next: MediaAgent) {
     change({ ...value, [kind]: next })
   }
@@ -55,6 +84,7 @@ function MediaRow({ kind, value, change, connections, configure }: Props & { kin
         onChange={(e) => {
           const next = e.target.value as MediaProvider
           if (next === 'comfyui') {
+            if (kind === 'video') return set(defaultVideoAgent())
             const localModels = choices.find((c) => c.provider === next)?.models ?? []
             const first = localModels.find((m) => m.status?.ready) ?? localModels[0]
             set({ provider: next, model: first?.id, resolution: first?.resolutions[0] })
@@ -79,18 +109,24 @@ function MediaRow({ kind, value, change, connections, configure }: Props & { kin
           aria-label={title + '模型'}
           value={model}
           title={model || undefined}
-          disabled={offline || (!model && !models.length)}
+          disabled={custom || offline || (!model && !models.length)}
           onChange={(e) => {
             const id = e.target.value
             const next = models.find((m) => m.id === id)
             set({
               provider,
               model: id || undefined,
-              resolution: next?.resolutions.includes(resolution) ? resolution : undefined,
+              ...(localVideo && id === wan14Model.id ? { lightx2v: true } : {}),
+              resolution: next?.resolutions.includes(resolution)
+                ? resolution
+                : localVideo
+                  ? '480p'
+                  : undefined,
             })
           }}
         >
-          {!localImage && <option value="">{fallbackLabel}</option>}
+          {custom && !model && <option value="">{service?.ready ? '服务默认' : '待配置'}</option>}
+          {!custom && provider !== 'comfyui' && <option value="">{fallbackLabel}</option>}
           {missingModel && (
             <option value={model} disabled>
               {model} · 已保存
@@ -99,7 +135,7 @@ function MediaRow({ kind, value, change, connections, configure }: Props & { kin
           {models.map((m) => (
             <option key={m.id} value={m.id} title={m.id || undefined}>
               {m.label}
-              {localImage && !m.status?.ready && (connections ? ' · 待接入' : ' · 检测中')}
+              {provider === 'comfyui' && !m.status?.ready && (connections ? ' · 待接入' : ' · 检测中')}
             </option>
           ))}
         </select>
@@ -109,22 +145,24 @@ function MediaRow({ kind, value, change, connections, configure }: Props & { kin
         <select
           aria-label={title + '分辨率'}
           value={resolution}
-          disabled={!resolution && !sizes.length}
+          disabled={custom || (!resolution && !sizes.length)}
           onChange={(e) =>
-            set({ provider, model: model || undefined, resolution: e.target.value || undefined })
+            set({ ...agent, model: model || undefined, resolution: e.target.value || undefined })
           }
         >
-          <option value="">
-            {localImage
-              ? '按画幅'
-              : offline
-                ? '离线预设'
-                : localVideo && !model
-                  ? '默认 480p'
-                  : !model && !sizes.length && models.some((m) => m.resolutions.length)
-                    ? '先选模型'
-                    : '默认'}
-          </option>
+          {!localVideo && !(customVideo && resolution) && (
+            <option value="">
+              {custom
+                ? '跟随接口'
+                : localImage
+                  ? '按画幅'
+                  : offline
+                    ? '离线预设'
+                    : !model && !sizes.length && models.some((m) => m.resolutions.length)
+                      ? '先选模型'
+                      : '默认'}
+            </option>
+          )}
           {missingSize && (
             <option value={resolution} disabled>
               {resolution} · 已保存
@@ -140,8 +178,39 @@ function MediaRow({ kind, value, change, connections, configure }: Props & { kin
       {!connections && offline && kind === 'image' && (
         <small className="agent-note">正在检测本机图片工具，完成后将更新服务列表。</small>
       )}
-      {localVideo && !unavailable && (
-        <small className="agent-note">本机渲染，每个镜头最长 5 秒。建议先用 480p 试做一个镜头。</small>
+      {offline && kind === 'video' && (
+        <small className="agent-note warn">仅制作动态分镜，人物为示意绘制。离线预演不会生成 AI 成片。</small>
+      )}
+      {i2v && (
+        <label className="agent-note wan-mode">
+          <span>默认采样模式</span>
+          <select
+            aria-label="视频采样模式"
+            value={fast ? 'lightx2v' : 'standard'}
+            onChange={(event) =>
+              set({
+                provider,
+                model,
+                resolution,
+                lightx2v: event.target.value === 'lightx2v',
+              })
+            }
+          >
+            <option value="lightx2v">
+              LightX2V 加速 · 4 步{!boosted?.ready && (connections ? ' · 待接入' : ' · 检测中')}
+            </option>
+            <option value="standard">标准 · 20 步</option>
+          </select>
+        </label>
+      )}
+      {localVideo && (i2v || !unavailable) && (
+        <small className="agent-note">
+          {i2v && 'A14B 仅支持图生视频，可在分镜详情为单个镜头单独设置采样模式。'}
+          本机渲染，每个镜头 3 至 5 秒。建议先用 480p 试做一个镜头。
+          {connections?.media?.comfyui?.images?.['flux-2-klein-4b']?.ready
+            ? '没有指定首帧时，先由 FLUX.2 Klein 4B 合成。'
+            : connections && !unavailable && 'FLUX.2 Klein 4B 未就绪，请补齐模型或手动指定首帧。'}
+        </small>
       )}
       {localImage && !unavailable && (
         <small className="agent-note">
@@ -153,22 +222,53 @@ function MediaRow({ kind, value, change, connections, configure }: Props & { kin
       {provider === 'codex' && !unavailable && (
         <small className="agent-note">生图仅使用 Codex CLI 的 ChatGPT 登录，不支持直接使用 API Key。</small>
       )}
-      {unavailable && (
+      {customImage && (
+        <small className={'agent-note' + (unavailable ? ' warn' : '')}>
+          {unavailable
+            ? connections?.media?.customImage?.detail || '请先配置自定义图片 API。'
+            : connections?.media?.customImage?.references === true
+              ? '将发送图片提示词和最多两张参考图（风格图、同名角色图）。'
+              : '只发送图片提示词，不发送参考图。'}
+          <button type="button" className="media-connect" onClick={() => configure('imageApi')}>
+            配置图片 API
+          </button>
+        </small>
+      )}
+      {customVideo && (
+        <small className={'agent-note' + (unavailable ? ' warn' : '')}>
+          {unavailable || !settings ? (
+            video?.detail || '请先配置自定义视频 API。'
+          ) : (
+            <>
+              {settings.mode === 'image'
+                ? '图生视频，使用已生成的分镜首帧或手动指定的首帧。首帧和提示词将发送到所选服务。'
+                : '文生视频，仅发送提示词，不发送首帧。'}
+              {settings.audio ? '请求生成声音。' : '不请求生成声音。'}云端生成可能收费。
+            </>
+          )}
+          <button type="button" className="media-connect" onClick={() => configure('videoApi')}>
+            配置视频 API
+          </button>
+        </small>
+      )}
+      {unavailable && !custom && (
         <small className="agent-note warn">
           {!connections ? (
             '正在检测服务…'
-          ) : !service?.ready || missingImage ? (
+          ) : !service?.ready || missingLocal ? (
             <>
               {!service
                 ? '未检测到已保存的服务，请刷新状态或重新选择。'
                 : localImage
                   ? selected?.status?.detail || '请启动本机 ComfyUI 并检查图片模型，再刷新状态。'
                   : localVideo
-                    ? connections.media?.comfyui?.detail || '请先启动本机 ComfyUI，再刷新状态。'
+                    ? connections.media?.comfyui?.canStart
+                      ? '请在「模型接入」启动本机 ComfyUI，再生成视频。'
+                      : comfyVideoIssue(connections.media?.comfyui, model, fast)
                     : provider === 'gemini'
                       ? '请配置 Gemini API Key。Gemini CLI 登录仅用于文本。'
                       : '请确认本机 ' + providerName + ' CLI 已登录并支持' + title + '。'}
-              <button type="button" className="media-connect" onClick={configure}>
+              <button type="button" className="media-connect" onClick={() => configure()}>
                 检查接入
               </button>
             </>

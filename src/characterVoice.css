@@ -1,0 +1,155 @@
+.cv-meta,
+.cv-link,
+.cv-tabs,
+.cv-status,
+.cv-consent,
+.cv-current,
+.cv-actions,
+.cv-reference {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.cv-meta {
+  justify-content: space-between;
+  margin-top: 3px;
+  min-height: 24px;
+}
+.cv-meta small {
+  min-width: 0;
+}
+.pr .cv-link {
+  flex-shrink: 0;
+  max-width: 56%;
+  font-size: 12px;
+  gap: 5px;
+  color: var(--accent);
+  padding: 2px 4px;
+  border-radius: 5px;
+}
+.cv-link:hover {
+  background: var(--raised);
+}
+.cv-link span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.pr dialog:has(.cv-dialog) {
+  width: min(530px, 94vw);
+}
+.cv-dialog {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.cv-current {
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: -5px;
+}
+.cv-field,
+.cv-audition {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.cv-field select,
+.cv-dialog audio {
+  width: 100%;
+  min-width: 0;
+}
+.cv-dialog audio {
+  height: 38px;
+}
+.cv-tabs {
+  padding: 4px;
+  background: var(--bg);
+  border-radius: 10px;
+  gap: 4px;
+}
+.pr .cv-tabs button {
+  flex: 1;
+  border-radius: 7px;
+  padding: 7px;
+  color: var(--muted);
+}
+.cv-tabs button[aria-pressed='true'] {
+  background: var(--raised);
+  color: var(--accent);
+}
+.cv-status {
+  padding: 6px 8px 6px 12px;
+  border-radius: 9px;
+  background: var(--bg);
+  justify-content: space-between;
+}
+.cv-status small svg,
+.cv-status code {
+  color: var(--accent);
+}
+.cv-reference .pr-btn {
+  flex: none;
+}
+.cv-consent {
+  align-items: flex-start;
+  cursor: pointer;
+}
+.cv-consent input {
+  flex: none;
+  margin: 4px 2px 0;
+}
+.cv-actions {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+  flex-wrap: wrap;
+}
+.cv-library,
+.cv-filters,
+.cv-upload {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+}
+.cv-library {
+  grid-template-columns: minmax(0, 1fr);
+}
+.cv-filters {
+  grid-template-columns: 1fr 1fr 1.25fr;
+}
+.cv-upload {
+  grid-template-columns: 2fr 1fr 1fr;
+}
+.cv-dialog :is(select, input[type='search']) {
+  min-width: 0;
+  width: 100%;
+  text-overflow: ellipsis;
+  padding-block: 8px;
+}
+.cv-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+@media (max-width: 460px) {
+  .cv-reference {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .cv-dialog {
+    gap: 11px;
+  }
+  .cv-upload,
+  .cv-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .cv-upload input,
+  .cv-filters select:last-child {
+    grid-column: 1/-1;
+  }
+}

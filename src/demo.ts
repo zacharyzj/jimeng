@@ -1,8 +1,10 @@
+import { simpleScenesEnabled } from './simpleScenes.ts'
 import type { Asset, Episode, Project, Shot, Task } from './types.ts'
 
 // Offline writing is a worked example. Analysis and shot breakdown below operate
 // on the actual script, including imported scripts that never used the example.
 function example(p: Project, i: number) {
+  const simple = simpleScenesEnabled(p)
   const reference = p.references.find((r) => r.type === 'text')?.data || ''
   const premise = (p.prompt || reference).trim()
   const coastal = /潮汐来信|登船|码头/.test(premise)
@@ -29,12 +31,14 @@ function example(p: Project, i: number) {
     ? `台风封港前夜，邮递员${lead}收到一封来自十年后的亲笔信。${warning}`
     : premise.slice(0, 120) || '所有人都忘了那一个雨夜，只有一封信留下了证据。'
   const event = first
-    ? `${lead}赶到${place}，在最后一刻抓住${partner}的手。`
+    ? simple
+      ? `在${place}，${lead}最后一刻抓住了${partner}的手。`
+      : `${lead}赶到${place}，在最后一刻抓住${partner}的手。`
     : last
       ? `${place}的钟停了。${lead}低头，脚下的石板裂开一条细缝，浑浊的水涌了上来。`
       : `${lead}从${clue}里读出一组数字。那是${place}的坐标，后面还有一行倒计时。只剩 ${180 - Math.floor((i * 180) / n)} 分钟。`
   const twist = last
-    ? `两人离开后，地面塌陷。信纸浮出最后一行字，原来${partner}才是被派来救${lead}的人。`
+    ? `${simple ? '两人离开后，身后传来地面塌陷的闷响。' : '两人离开后，地面塌陷。'}信纸浮出最后一行字，原来${partner}才是被派来救${lead}的人。`
     : first
       ? `雨水浸透信封，另一行署名隐约出现。那是${partner}的笔迹。`
       : `${partner}用手指轻轻擦过纸面，一幅${place}的地图浮出。两个人所在的位置被画上了红叉。`
@@ -44,12 +48,12 @@ function example(p: Project, i: number) {
   const coat = period ? '墨色长袍' : '深蓝夹克'
   const arrival = `场${i + 1}-1 夜 内 ${origin}
 出场人物：${lead}（${period ? '青布长衫' : '白衬衫'}）
-△ 雨点敲打窗棂。桌角的灯突然暗了，一封信从门缝下滑进来。
-△ ${lead}蹲下身，把马尾拨到肩后，拂开信封上的水珠。收件人和寄件人是同一个名字。
+△ ${simple ? '窗外传来雨声。暖黄的灯光下，一封信从门缝下滑进来。' : '雨点敲打窗棂。桌角的灯突然暗了，一封信从门缝下滑进来。'}
+△ ${lead}${simple ? '拂去' : '蹲下身，把马尾拨到肩后，拂开'}信封上的水珠。收件人和寄件人是同一个名字。
 ${lead}（低声）：是我的字……日期怎么会在十年后？
 △ 她将信纸举到灯下，指尖捏出一道折痕。
 ${lead}（念）：${warning}
-△ 远处钟声骤响。她一把抓起${outfit}，冲向门外。\n\n`
+△ 远处钟声骤响。她一把抓起${outfit}${simple ? '。画外响起关门声。' : '，冲向门外。'}\n\n`
   const goodbye = coastal
     ? `△ 渡轮的汽笛远去。信纸背面，一行新字在晨光里慢慢显出来。\n${lead}（画外音）：你把他留下了。十年后的今天，我终于又能自己走到海边了。`
     : `△ 信纸背面缓缓浮出最后一句话。\n${partner}（画外音）：十年前来不及告诉你。今天，换我来接你。`
@@ -57,12 +61,12 @@ ${lead}（念）：${warning}
     (first ? arrival : '') +
     `场${i + 1}-${first ? 2 : 1} 晨 外 ${place}
 出场人物：${lead}（${outfit}）、${partner}（${coat}）
-△ 风卷着细雨，路面映着微弱的晨光。${partner}背对来路，抬脚跨过一道积水。
+△ ${simple ? `晨光平稳地落在${partner}背上。画外传来雨声。` : `风卷着细雨，路面映着微弱的晨光。${partner}背对来路，抬脚跨过一道积水。`}
 △ ${custom && custom !== outline ? custom : event}
 ${lead}（喘息）：${first ? '等一下！你看这封信。' : last ? '你听见了没有？这下面好像有水声。' : '这些数字，到底是什么意思？'}
 △ ${partner}回头，目光在她被冻得发白的手上停了一瞬。
 ${partner}：${last ? '别站在那里。往我这边走，快！' : '把信给我。再晚就来不及了。'}
-△ ${last ? '他拉她后退两步。一声闷响盖过了钟声，刚刚站过的地面轰然塌陷。' : twist}
+△ ${last ? (simple ? '他拉她退到一旁。画外传来地面塌陷的闷响。她望向刚才站过的地方。' : '他拉她后退两步。一声闷响盖过了钟声，刚刚站过的地面轰然塌陷。') : twist}
 ${lead}：${last ? '我一直以为，要救的人是你。' : first ? '你怎么会在信上签过名？' : '被标出来的是我们？'}
 ${last ? goodbye : '△ 他抬眼望向远处。画面切黑。'}`
   return { title, episode: { title: name, outline, body } }
@@ -170,9 +174,136 @@ function analyze(episodes: Episode[]) {
   return [...assets.values()]
 }
 
-function direct(episode: Episode, limit: number) {
+// Keep the imported scene and line order. The simplified breakdown only
+// changes what the camera sees; dialogue is split without rewriting the text.
+function simpleShots(scene: Scene, limit: number): Shot[] {
+  const shots: Shot[] = []
+  const cast = [...scene.cast.keys()]
+  let focus = cast.length <= 2 ? cast : []
+  let timeCue = ''
+  function mentioned(text: string) {
+    const names = cast.filter((name) => text.includes(name))
+    for (const role of text.match(/内侍|轿夫|侍卫|侍从|宫女|女官|随从/g) || []) {
+      const matches = cast.filter((name) => name.endsWith(role))
+      names.push(matches.length === 1 ? matches[0] : role)
+    }
+    return [...new Set(names)]
+  }
+  function take(camera: string, characters: string[], description: string, line = '') {
+    description = timeCue + description
+    timeCue = ''
+    const seconds = Math.ceil((line || description).length / (line ? 5 : 9))
+    shots.push({
+      id: crypto.randomUUID(),
+      scene: scene.place,
+      camera: camera + ' · 固定',
+      description,
+      characters,
+      dialogue: line,
+      seconds: Math.min(limit, Math.max(3, seconds)),
+    })
+  }
+  for (const beat of scene.beats) {
+    if (beat.dialogue) {
+      const speaker = beat.dialogue.match(dialogue)?.[1]
+      const voice = !speaker || /旁白|画外音|[（(](?:画外|内心|OS|VO)/i.test(beat.dialogue.split(/[：:]/)[0])
+      if (!voice) focus = [speaker]
+      const chars = [...beat.dialogue]
+      const width = limit * 5
+      for (let i = 0; i < chars.length; i += width) {
+        const part = chars.slice(i, i + width).join('')
+        if (voice) take('局部特写', [], '原地取景，保持环境光线，台词从画外传来。', part)
+        else take('近景', focus, speaker + '说话，焦点落在面部。', part)
+      }
+      continue
+    }
+    const procession = /抬.{0,12}(?:轿|凤驾|步辇|肩舆)|群像|人群|众人|队伍|列队|分列|跪迎|跪伏/.test(
+      beat.action,
+    )
+    const complex = procession || mentioned(beat.action).length > 2
+    const clauses = beat.action
+      .split(complex ? /[，,。！？；!?;]/ : /[。！？；!?;]/)
+      .map((c) => c.trim())
+      .filter(Boolean)
+    // Keep a time cue, surroundings and lights in a single establishing shot.
+    // A comma in a description is not necessarily a change of action.
+    if (complex) {
+      const timeOnly = /^(?:深夜|夜晚|清晨|黄昏|傍晚|黎明|正午|白天|夜幕降临)$/
+      const environment = /宫灯|灯笼|灯光|光线|月光|阳光|高墙|宫墙|朱墙|屋檐|长廊|窗外|天色/
+      let opening = 0
+      for (const part of clauses) {
+        if (
+          (!timeOnly.test(part) && !environment.test(part)) ||
+          mentioned(part).length ||
+          /抬|跪|行走|说|跑|推门|队伍|人群/.test(part)
+        )
+          break
+        opening++
+      }
+      if (opening === 1 && clauses.length > 1 && timeOnly.test(clauses[0])) {
+        timeCue = clauses.shift() + '，'
+      } else if (opening > 1) {
+        const setting = clauses.splice(0, opening)
+        take('环境中景', [], setting.join('，') + '。只取一处前景，其余背景虚化。')
+      }
+    }
+    for (const action of clauses) {
+      const named = mentioned(action)
+      const carrying = /抬(?!头|眼|眸|手|脚|腿|脸)([着起]?)(.{0,12}?(?:轿子?|凤驾|步辇|肩舆))(.*)/.exec(
+        action,
+      )
+      const reaction = /跪迎|跪伏|跪下|俯首|垂首|侧目|回望|注视/.exec(action)
+      if (/空镜|无人出镜/.test(action)) {
+        take('中景', [], action)
+      } else if (carrying) {
+        // Only the subject before the verb is lifting. Never infer bearers
+        // or spectators from the scene-wide cast list.
+        const bearers = mentioned(action.slice(0, carrying.index))
+        focus = bearers.length ? bearers.slice(0, 2) : ['抬轿人']
+        const [, verb, vehicle, movement] = carrying
+        const lift = verb === '起' ? '抬起' : '托住'
+        take('肩部特写', focus, focus.join('、') + '用肩头' + lift + vehicle + '的抬杆，肩上衣料受压。')
+        const sound = /停|不动/.test(movement) ? '画外脚步声停住' : '画外传来负重的脚步声'
+        take('局部特写', [], vehicle + movement + '，只取轿帘下沿的细节，' + sound + '。')
+      } else if (reaction && procession) {
+        const observers = mentioned(action.slice(0, reaction.index))
+        focus = observers.length ? observers.slice(0, 2) : ['在场者']
+        take('反应近景', focus, focus.join('、') + action.slice(reaction.index) + '。')
+      } else if (!named.length && /传来|响起|铃声|钟声|脚步声|闷响/.test(action) && shots.length) {
+        shots[shots.length - 1].description += ' 画外声，' + action + '。'
+      } else if (named.length > 2) {
+        // Split a list of co-subjects, never replace an interaction such as
+        // "甲护住乙，挡在丙面前" with a guessed action shared by the three.
+        const parts = action.split(/[、和与及]/)
+        const end = parts.pop()!
+        const last = named.find((name) => end.startsWith(name))
+        if (!last || parts.length < 2 || !parts.every((name) => named.includes(name))) {
+          focus = named.slice(0, 2)
+          take('中近景', focus, action + '。')
+          continue
+        }
+        const movement = end.slice(last.length)
+        const actors = [...parts, last]
+        for (let i = 0; i < actors.length; i += 2) {
+          focus = actors.slice(i, i + 2)
+          take('局部特写', focus, focus.join('、') + movement + '，其余动作留在画外。')
+        }
+      } else {
+        if (named.length) focus = named
+        take(procession ? '局部特写' : '中近景', procession ? named : focus, action + '。')
+      }
+    }
+  }
+  return shots
+}
+
+function direct(episode: Episode, limit: number, simple: boolean) {
   const shots: Shot[] = []
   for (const scene of breakdown(episode)) {
+    if (simple) {
+      shots.push(...simpleShots(scene, Math.max(3, Math.min(limit, 5))))
+      continue
+    }
     let first = true
     const cast = [...scene.cast.keys()]
     for (const beat of scene.beats) {
@@ -204,6 +335,7 @@ function direct(episode: Episode, limit: number) {
 export function demoResult(p: Project, task: Task, index: number, instruction: string): Partial<Project> {
   const note = instruction.trim()
   if (task === 'analyze') return { assets: analyze(p.episodes) }
+  const simple = simpleScenesEnabled(p)
   const episodes = [...p.episodes]
   if (task === 'outline') {
     return {
@@ -216,7 +348,7 @@ export function demoResult(p: Project, task: Task, index: number, instruction: s
   }
   if (task === 'body') {
     const current = episodes[index].body
-    const body = current && note ? current : example(p, index).episode.body
+    const body = current && (note || simple) ? current : example(p, index).episode.body
     const edit = note.match(/^(?:把|将)?(.+?)(?:改成|改为|替换为|换成)([^。]+)。?$/)
     const revised =
       edit && body.includes(edit[1])
@@ -226,7 +358,7 @@ export function demoResult(p: Project, task: Task, index: number, instruction: s
           : body
     episodes[index] = { ...episodes[index], body: revised }
   } else {
-    episodes[index] = { ...episodes[index], shots: direct(episodes[index], p.shotLength) }
+    episodes[index] = { ...episodes[index], shots: direct(episodes[index], p.shotLength, simple) }
   }
   return { episodes }
 }

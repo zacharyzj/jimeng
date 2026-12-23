@@ -1,25 +1,124 @@
 import { useEffect, useRef, useState } from 'react'
-import { LoaderCircle, Mic, Music, AudioLines } from 'lucide-react'
+import { LoaderCircle, Mic, Music, AudioLines, SlidersHorizontal } from 'lucide-react'
 import { api, message } from './api.ts'
-import type { Episode, Shot } from './types.ts'
+import type { Episode, Shot, Project } from './types.ts'
+import { castVoices, initialVoice, speechRequest, voiceVersion } from './dubbingVoice.ts'
 import { readDataURL } from './importFiles.ts'
 import { useMediaUrl, Modal, RenderTime } from './ui.tsx'
-import { voices, type SoundTool, type SoundStatus } from './sound.ts'
-import { musicTimeout, speechTimeout, syncTimeout } from './timeouts.ts'
+import { LipCalibration, LipPreview, MouthPicker } from './MouthPicker.tsx'
+import { DialogueEditor, useDialogue, voiceIssue } from './DialoguePanel.tsx'
+import { identifySpeakers, resolveSpeakers } from './faceMatch.ts'
+import { labels } from './project.ts'
+import { canReview } from './videoReview.ts'
+import { inspectVideo } from './videoQuality.ts'
+import { attributeLines, auditSync } from './directorReview.ts'
+import { AuditLines } from './ShotAudit.tsx'
+import { dubTurns, parseDialogue } from './voiceTurns.ts'
+import { AmbiencePanel } from './AmbiencePanel.tsx'
+import { SubtitlesPanel } from './SubtitlesPanel.tsx'
+import { addAmbience } from './shotAmbience.ts'
+import { voiceCatalog } from './voiceCatalog.ts'
+import { subtitleFor } from './subtitles.ts'
+import {
+  changePost,
+  cleanEnhancement,
+  lipDraft,
+  lipModels,
+  lipSettings,
+  lipSummary,
+  offscreen,
+  postInput,
+  postSummary,
+  removeLipSync,
+  type Effects,
+  type PostVideo,
+  type ProcessedShot,
+  type SoundTool,
+  type SoundStatus,
+} from './sound.ts'
+import { musicTimeout, speechTimeout, syncTimeout, postprocessTimeout } from './timeouts.ts'
 import './sound.css'
 
-type Props = { episode: Episode; shot: Shot; commit: (patch: Partial<Episode>) => void; close: () => void }
-const names = { speech: 'Qwen3-TTS', sync: 'MuseTalk', music: 'ACE-Step' }
-const limits = { speech: speechTimeout, sync: syncTimeout, music: musicTimeout }
-const tasks = { speech: '生成配音', sync: '同步口型', music: '生成音乐' }
-const controls = { speech: Mic, sync: AudioLines, music: Music }
-export function SoundPanel({ episode, shot, commit, close }: Props) {
+type Panel = 'sound' | 'post'
+type Props = {
+  project: Project
+  initialPanel: Panel
+  episode: Episode
+  shot: Shot
+  commit: (patch: Partial<Episode>) => void
+  close: () => void
+}
+const names = { speech: 'Qwen3-TTS', sync: 'MuseTalk', music: 'ACE-Step', postprocess: '本镜后期' }
+const limits = {
+  speech: speechTimeout,
+  sync: syncTimeout,
+  music: musicTimeout,
+  postprocess: postprocessTimeout,
+}
+const tasks = { speech: '生成配音', sync: '同步口型', music: '生成音乐', postprocess: '处理本镜' }
+const controls = { speech: Mic, sync: AudioLines, music: Music, postprocess: SlidersHorizontal }
+const options = [
+  ['deflicker', '减闪', '平滑明暗跳变'],
+  ['interpolate', '2× 补帧', 'RIFE · 保持时长'],
+  ['upscale', '2× 超分辨率', 'Real-ESRGAN · 宽高翻倍'],
+] as const
+
+function asVideoData(clip: Blob) {
+  // Strip the optional MediaRecorder codecs parameter for the local media endpoint.
+  return readDataURL(clip.slice(0, clip.size, clip.type.split(';')[0]))
+}
+export function SoundPanel({ project, initialPanel, episode, shot, commit, close }: Props) {
+  const [panel, open] = useState(initialPanel)
   const [status, setStatus] = useState<SoundStatus>()
-  const [text, setText] = useState(
-    shot.dubbing?.text ?? shot.dialogue.replace(/^[^：:\n]{1,10}[：:]\s*/gm, ''),
+  const [effects, choose] = useState<Effects>({
+    deflicker: !!shot.processed?.deflicker,
+    interpolate: !!shot.processed?.interpolate,
+    upscale: !!shot.processed?.upscale,
+  })
+  const [before, compare] = useState(false)
+  const selected = options.filter(([key]) => effects[key])
+  const canProcess =
+    !!shot.video && selected.length > 0 && selected.every(([key]) => status?.postprocess?.[key])
+  const [text, setText] = useState(shot.dubbing?.text ?? subtitleFor(shot).text)
+  const cast = castVoices(project)
+  const [voice, setVoice] = useState(() => initialVoice(shot, cast))
+  const profile = cast.get(voice)?.profile
+  const reference = profile?.kind === 'reference' ? profile : undefined
+  const previewUrl = useMediaUrl(reference?.audio)
+  const preset = profile?.kind === 'preset' ? profile.voice : voice
+  const selectedPreset = voiceCatalog.find((item) => item.id === preset)
+  const [multi, setMulti] = useState(() => {
+    if (shot.dubbing || shot.synced) return !!shot.dubbing?.dialogue
+    const lines = parseDialogue(shot.dialogue, shot.characters)
+    return lines.length > 1 || (shot.characters.length > 1 && lines.some((l) => !l.offscreen))
+  })
+  const [lip, setLip] = useState(() =>
+    lipDraft(shot.lipSync ?? (shot.synced ? { model: 'musetalk' } : undefined)),
   )
-  const [voice, setVoice] = useState(shot.dubbing?.voice || 'Vivian')
-  const [narration, narrate] = useState(shot.dubbing?.narration || false)
+  const latent = multi || lip.model === 'latentsync'
+  const [useEnhanced, setUseEnhanced] = useState(true)
+  const clean = cleanEnhancement(shot)
+  const autoEnhance = latent && useEnhanced
+  const enhanced = autoEnhance && clean?.interpolate && clean.upscale ? clean : undefined
+  const needsPost = autoEnhance && !enhanced
+  const postReady =
+    status?.postprocess?.interpolate &&
+    status.postprocess.upscale &&
+    (!effects.deflicker || status.postprocess.deflicker)
+  const clipSeconds = enhanced?.seconds || shot.quality?.duration || shot.seconds
+  const timing = lipSettings(multi ? { ...lip, model: 'latentsync', start: '', end: '' } : lip, clipSeconds)
+  function service(kind: SoundTool) {
+    if (kind === 'sync') return lipModels[timing.value.model]
+    if (kind === 'speech' && multi) return '分段配音'
+    return kind === 'speech' && selectedPreset?.source === 'Kokoro' ? 'Kokoro' : names[kind]
+  }
+  const [previewing, preview] = useState(false)
+  const version = voiceVersion(voice, profile)
+  const [narration, narrate] = useState(shot.dubbing?.narration ?? offscreen(shot.dialogue))
+  const [manual, setManual] = useState(!!shot.mouth)
+  const [mouth, setMouth] = useState(shot.mouth)
+  const [progress, showProgress] = useState('')
+  const index = episode.shots.indexOf(shot)
   const [prompt, describe] = useState(
     episode.music?.prompt || '舒缓的电影配乐，钢琴与弦乐，克制、温暖，纯音乐，无人声',
   )
@@ -28,23 +127,35 @@ export function SoundPanel({ episode, shot, commit, close }: Props) {
   const [volume, changeVolume] = useState(episode.music?.volume ?? 0.2)
   const [error, fail] = useState('')
   const [notice, note] = useState('')
-  const [job, setJob] = useState<{ kind: SoundTool; since: number }>()
+  const [job, setJob] = useState<{ kind: SoundTool | 'ambience'; since: number }>()
   const busy = job?.kind
   const [refresh, scan] = useState(0)
+  const dialogue = useDialogue(shot, cast)
+  const voiceError = multi ? voiceIssue(dialogue, cast, status) : ''
+  const oldTools = multi && status?.latentsync?.ready && !status.latentsync.segmented
   const abort = useRef<AbortController>(null)
   const speech = useMediaUrl(shot.dubbing?.audio)
   const bgm = useMediaUrl(episode.music?.audio)
   const sync = useMediaUrl(shot.synced)
   const source = useMediaUrl(shot.video)
+  const result = useMediaUrl(shot.processed?.video)
+  const lipSource = enhanced ? result : source
+  const syncBefore = shot.lipSync?.afterPost ? result : source
+  const postBefore = shot.lipSync?.afterPost ? source : sync || source
   const stale =
     !!shot.dubbing &&
-    (shot.dubbing.text !== text.trim() ||
-      shot.dubbing.voice !== voice ||
-      shot.dubbing.narration !== narration)
+    (multi
+      ? dialogue.stale
+      : !!shot.dubbing.dialogue ||
+        shot.dubbing.text !== text.trim() ||
+        shot.dubbing.voice !== voice ||
+        (shot.dubbing.voiceVersion ?? shot.dubbing.voice) !== version ||
+        shot.dubbing.narration !== narration)
   const [length, measure] = useState(0)
   useEffect(() => {
     const c = new AbortController()
     setStatus(undefined)
+    fail('')
     api<SoundStatus>('sound-status', {}, c.signal)
       .then(setStatus)
       .catch((e) => {
@@ -55,7 +166,10 @@ export function SoundPanel({ episode, shot, commit, close }: Props) {
   useEffect(() => () => abort.current?.abort(), [])
   const save = (patch: Partial<Shot>) =>
     commit({ shots: episode.shots.map((s) => (s.id === shot.id ? { ...s, ...patch } : s)) })
-  async function make(kind: SoundTool) {
+  function changeVoice(dubbing?: Shot['dubbing']) {
+    save({ dubbing, ...removeLipSync(shot) })
+  }
+  async function make(kind: SoundTool | 'ambience', batch = false) {
     if (abort.current) return
     const c = new AbortController()
     abort.current = c
@@ -63,57 +177,212 @@ export function SoundPanel({ episode, shot, commit, close }: Props) {
     note('')
     setJob({ kind, since: Date.now() })
     try {
-      let data: Record<string, unknown>
-      if (kind === 'speech') data = { kind, text: text.trim(), voice }
-      else if (kind === 'music') data = { kind, prompt, seconds }
-      else {
-        if (!shot.dubbing || !shot.video || stale || narration) throw Error('请确认本镜头的视频和对白配音。')
-        // MediaRecorder can append a comma-separated codecs parameter. Send
-        // the plain container MIME type used by the local media endpoint.
-        const video = shot.video.slice(0, shot.video.size, shot.video.type.split(';')[0])
-        data = { kind, video: await readDataURL(video), audio: await readDataURL(shot.dubbing.audio) }
+      if (kind === 'ambience') {
+        const { shots, count } = await addAmbience(
+          episode,
+          batch ? 'episode' : index,
+          c.signal,
+          (done, total) => showProgress(`合成环境音 · ${done + 1} / ${total}`),
+        )
+        c.signal.throwIfAborted()
+        commit({ shots })
+        note(`已生成 ${count} 个镜头的环境音，将用于连播和导出。`)
+        return
       }
-      const url = await api<string>('sound', data, c.signal)
-      if (!url.startsWith(kind === 'sync' ? 'data:video/mp4;base64,' : 'data:audio/wav;base64,'))
-        throw Error('未收到有效的媒体文件。')
-      const blob = await (await fetch(url, { signal: c.signal })).blob()
-      c.signal.throwIfAborted()
-      if (kind === 'speech')
-        save({ dubbing: { text: text.trim(), voice, narration, audio: blob }, synced: undefined })
-      else if (kind === 'music') commit({ music: { audio: blob, volume, prompt } })
-      else save({ synced: blob })
-      note(names[kind] + ' 已完成，将用于连播和导出。')
+      async function decode(url: string) {
+        const video = kind === 'sync' || kind === 'postprocess'
+        if (!url?.startsWith(video ? 'data:video/mp4;base64,' : 'data:audio/wav;base64,'))
+          throw Error('未收到有效的媒体文件。')
+        const blob = await (await fetch(url, { signal: c.signal })).blob()
+        c.signal.throwIfAborted()
+        if (!blob.size) throw Error('收到的媒体文件为空。')
+        return blob
+      }
+      async function processVideo(input: Blob, settings: Effects): Promise<ProcessedShot> {
+        const data = { kind: 'postprocess', ...settings, video: await asVideoData(input) }
+        const { video, width, height, fps, seconds } = await api<PostVideo<string>>('sound', data, c.signal)
+        if (![width, height, fps, seconds].every((n) => Number.isFinite(n) && n > 0))
+          throw Error('未收到有效的后期视频参数。')
+        return { ...settings, video: await decode(video), width, height, fps, seconds }
+      }
+      if (kind === 'speech' && multi) {
+        if (dialogue.sourceError || voiceError) throw Error(dialogue.sourceError || voiceError)
+        let script = dialogue.source
+        let lines = dialogue.voiced
+        if (dialogue.unlabelled) {
+          showProgress('导演正在识别台词归属…')
+          lines = dialogue.labelTurns(await attributeLines(project, shot, lines, c.signal))
+          script = lines
+            .map((l) => (l.name || '旁白') + (l.offscreen ? '（画外音）' : '') + '：' + l.text)
+            .join('\n')
+        }
+        showProgress('逐句配音 · 1 / ' + lines.length)
+        const { audio, turns } = await dubTurns(project, lines, clipSeconds, c.signal, (done, total) =>
+          showProgress('逐句配音 · ' + Math.min(done + 1, total) + ' / ' + total),
+        )
+        c.signal.throwIfAborted()
+        dialogue.setSource(script)
+        changeVoice({
+          audio,
+          text: turns.map((l) => l.text).join('\n'),
+          voice: 'dialogue',
+          narration: turns.every((l) => l.offscreen),
+          dialogue: { source: script, turns },
+        })
+      } else if (kind === 'postprocess') {
+        const input = postInput(shot)
+        if (!input || !canProcess) throw Error('请确认本镜头的视频和所需组件。')
+        save(changePost(shot, await processVideo(input, effects)))
+        compare(false)
+      } else {
+        let data: Record<string, unknown>
+        let base = enhanced
+        let match: ReturnType<typeof resolveSpeakers> | undefined
+        if (kind === 'speech') data = await speechRequest(voice, profile, text.trim(), readDataURL)
+        else if (kind === 'music') data = { kind, prompt, seconds }
+        else {
+          if (timing.error) throw Error(timing.error)
+          if (!shot.dubbing || !shot.video || stale || (!multi && (narration || (manual && !mouth))))
+            throw Error('请确认本镜头的视频和对白配音。')
+          if (multi && (dialogue.syncError || !dialogue.turns.length || oldTools))
+            throw Error(dialogue.syncError || '请确认分段配音和组件版本。')
+          if (multi) {
+            showProgress('导演正在确认说话人…')
+            const selection = await identifySpeakers(project, shot, dialogue.onscreen, c.signal)
+            match = resolveSpeakers(selection, dialogue.turns)
+            if (!match.segments.length) {
+              note('导演未找到能可靠匹配的说话人，已跳过口型并保留现有视频和配音。')
+              return
+            }
+          }
+          if (needsPost) {
+            showProgress('第 1 步 · 2× 补帧与超分')
+            base = await processVideo(shot.video, {
+              deflicker: effects.deflicker,
+              upscale: true,
+              interpolate: true,
+            })
+          }
+          c.signal.throwIfAborted()
+          showProgress(
+            (needsPost ? '第 2 步 · ' : '') +
+              (match ? '同步 ' + match.segments.length + ' 段对白' : '同步口型'),
+          )
+          data = {
+            kind,
+            ...timing.value,
+            model: latent ? timing.value.model : undefined,
+            video: await asVideoData(base?.video ?? shot.video),
+            audio: await readDataURL(shot.dubbing.audio),
+            mouth: !multi && manual ? mouth : undefined,
+            segments: match?.segments.map(({ start, end, mouth }) => ({ start, end, mouth })),
+          }
+        }
+        const blob = await decode(await api<string>('sound', data, c.signal))
+        if (kind === 'speech')
+          changeVoice({
+            text: text.trim(),
+            voice,
+            manualVoice: !profile,
+            voiceVersion: version,
+            narration,
+            audio: blob,
+          })
+        else if (kind === 'music') commit({ music: { audio: blob, volume, prompt } })
+        else {
+          if (base)
+            choose({ deflicker: base.deflicker, interpolate: base.interpolate, upscale: base.upscale })
+          const completed: Shot = {
+            ...shot,
+            synced: blob,
+            lipSync: {
+              ...timing.value,
+              afterPost: base ? true : undefined,
+              segments: match?.segments,
+              casting: match && {
+                provider: project.agents.director,
+                skipped: match.skipped,
+                decisions: match.decisions,
+              },
+            },
+            mouth: !multi && manual ? mouth : undefined,
+            processed: base,
+          }
+          save(completed)
+          showProgress('导演复核口型与音轨…')
+          try {
+            const sheet = canReview(project)
+              ? (await inspectVideo(blob, completed, c.signal)).sheet
+              : undefined
+            const updated = { ...episode, shots: episode.shots.map((s, i) => (i === index ? completed : s)) }
+            const audit = await auditSync(project, updated, index, sheet, c.signal)
+            c.signal.throwIfAborted()
+            save({ ...completed, lipSync: { ...completed.lipSync!, audit } })
+          } catch (e) {
+            note(c.signal.aborted ? '同步已保存，已停止导演复核。' : '同步已保存，复核未完成。' + message(e))
+            return
+          }
+        }
+      }
+      note(
+        kind === 'postprocess' && shot.lipSync?.afterPost
+          ? '画面增强已更新，请重新同步口型。'
+          : service(kind) + ' 已完成，将用于连播和导出。',
+      )
     } catch (e) {
       fail(c.signal.aborted ? '已取消本机任务。' : message(e))
     } finally {
       abort.current = null
+      showProgress('')
       setJob(undefined)
     }
   }
   function action(kind: SoundTool, disabled: boolean) {
     const Icon = controls[kind]
+    let component = status?.[kind]
+    if (kind === 'speech' && reference) component = status?.clone
+    if (kind === 'speech' && selectedPreset?.source === 'Kokoro') component = status?.kokoro
+    if (kind === 'speech' && multi)
+      component = { ready: !voiceError, detail: voiceError || '按实际录音时长排入本镜，超长时保留原配音。' }
+    if (kind === 'sync' && latent) component = status?.latentsync
     return (
       <div className="snd-action">
         <button
           type="button"
           className="pr-btn"
-          disabled={!!busy || !status?.[kind]?.ready || disabled}
+          disabled={!!busy || !component?.ready || disabled}
           onClick={() => void make(kind)}
         >
           {kind === busy ? <LoaderCircle className="spin" /> : <Icon />}
-          {busy === kind ? '本机处理中…' : tasks[kind]}
+          {busy === kind
+            ? progress || '本机处理中…'
+            : kind === 'speech' && multi
+              ? '生成分段配音'
+              : tasks[kind]}
         </button>
         {job?.kind === kind ? (
-          <RenderTime since={job.since} service={names[kind]} minutes={limits[kind]} queued />
+          <RenderTime since={job.since} service={service(kind)} minutes={limits[kind]} queued />
         ) : (
-          <small>{status?.[kind]?.detail || '正在检查本地组件…'}</small>
+          <small>
+            {status ? component?.detail || '未找到本地组件，请更新本地工具包。' : '正在检查本地组件…'}
+            {kind === 'sync' &&
+              latent &&
+              status &&
+              !component?.ready &&
+              !component?.detail?.includes('npm run local:latentsync') && (
+                <>
+                  {' '}
+                  安装后刷新组件。<code>npm run local:latentsync</code>
+                </>
+              )}
+          </small>
         )}
       </div>
     )
   }
   return (
     <Modal
-      title="配音与配乐"
+      title="后期处理"
       wide
       close={() => {
         abort.current?.abort()
@@ -123,145 +392,452 @@ export function SoundPanel({ episode, shot, commit, close }: Props) {
       <div className="snd">
         <div className="snd-info">
           <span>
-            本机生成 · 镜头 {episode.shots.indexOf(shot) + 1} · {shot.seconds} 秒
+            本机渲染 · 镜头 {index + 1} · {shot.seconds} 秒
           </span>
           <button className="pr-btn" disabled={!!busy} onClick={() => scan((x) => x + 1)}>
             刷新组件
           </button>
         </div>
-        <fieldset disabled={!!busy}>
-          <legend>镜头配音</legend>
-          <div className="snd-row">
-            <select
-              aria-label="配音类型"
-              value={narration ? 'narration' : 'dialogue'}
-              onChange={(e) => narrate(e.target.value === 'narration')}
-            >
-              <option value="dialogue">角色对白</option>
-              <option value="narration">旁白</option>
-            </select>
-            <select aria-label="配音音色" value={voice} onChange={(e) => setVoice(e.target.value)}>
-              {Object.entries(voices).map(([key, label]) => (
-                <option key={key} value={key}>
+        <div className="snd-tabs">
+          <button disabled={!!busy} aria-pressed={panel === 'sound'} onClick={() => open('sound')}>
+            配音与配乐
+          </button>
+          <button disabled={!!busy} aria-pressed={panel === 'post'} onClick={() => open('post')}>
+            画面增强
+          </button>
+        </div>
+        {panel === 'post' ? (
+          <fieldset disabled={!!busy}>
+            <legend>镜头后期</legend>
+            <small>
+              {shot.video
+                ? `每次从${shot.synced && !shot.lipSync?.afterPost ? '口型同步视频' : '原片'}处理，保留原片和独立音轨。MuseTalk 请先同步口型。LatentSync 可先增强画面再同步口型。`
+                : '请先生成本镜视频。'}
+            </small>
+            {shot.lipSync?.afterPost && (
+              <small className="warn">重新处理或撤销增强会清除基于当前增强画面的口型。</small>
+            )}
+            <div className="snd-effects">
+              {options.map(([key, label, detail]) => (
+                <label key={key}>
+                  <input
+                    type="checkbox"
+                    aria-label={label}
+                    checked={effects[key]}
+                    disabled={!effects[key] && !status?.postprocess?.[key]}
+                    onChange={(e) => choose({ ...effects, [key]: e.target.checked })}
+                  />
                   {label}
-                </option>
+                  <small>
+                    {detail}
+                    {status && !status.postprocess?.[key] && ' · 不可用'}
+                  </small>
+                </label>
               ))}
-            </select>
-          </div>
-          <textarea
-            aria-label="配音文本"
-            rows={2}
-            maxLength={600}
-            value={text}
-            placeholder="输入需要朗读的台词或旁白"
-            onChange={(e) => setText(e.target.value)}
-          />
-          {action('speech', !text.trim())}
-          {speech && (
-            <>
-              <div className="snd-row">
-                <audio
-                  key={speech}
+            </div>
+            {action('postprocess', !canProcess)}
+            {shot.processed && result && (
+              <>
+                <div className="snd-row">
+                  <strong>已应用</strong>
+                  <small>{postSummary(shot.processed)}</small>
+                </div>
+                <video
+                  key={String(before)}
+                  className="snd-preview"
+                  muted
                   controls
-                  src={speech}
-                  onLoadedMetadata={(e) => measure(e.currentTarget.duration)}
+                  playsInline
+                  src={before ? postBefore : result}
                 />
-                <a className="pr-btn" href={speech} download="镜头配音.wav">
-                  下载配音
-                </a>
-                <button
-                  className="pr-btn"
-                  onClick={() => {
-                    save({ dubbing: undefined, synced: undefined })
-                    measure(0)
-                  }}
-                >
-                  移除配音
-                </button>
-              </div>
-              {length > shot.seconds + 0.1 && (
-                <small className="warn">
-                  录音长于镜头，预览和导出将在镜头结束时截断。请精简配音文本后重新生成。
+                <div className="snd-row">
+                  <button className="pr-btn" aria-pressed={before} onClick={() => compare(!before)}>
+                    {before ? '看处理结果' : '看处理前'}
+                  </button>
+                  <a className="pr-btn" href={result} download="后期视频.mp4">
+                    {shot.lipSync?.afterPost ? '下载增强底片' : '下载后期视频'}
+                  </a>
+                  <button
+                    className="pr-btn"
+                    onClick={() => {
+                      save(changePost(shot))
+                      fail('')
+                      note(
+                        shot.lipSync?.afterPost
+                          ? '已撤销增强和口型，保留原片与配音。'
+                          : '已恢复处理前的视频。',
+                      )
+                    }}
+                  >
+                    撤销画面增强
+                  </button>
+                </div>
+                <small>
+                  正在预览{before ? '处理前' : '处理后'}
+                  的画面。配音、环境音和配乐在镜头播放器及导出本集时混入。
+                </small>
+              </>
+            )}
+          </fieldset>
+        ) : (
+          <>
+            <div className="snd-tabs" aria-label="配音方式">
+              <button disabled={!!busy} aria-pressed={!multi} onClick={() => setMulti(false)}>
+                单人配音
+              </button>
+              <button disabled={!!busy} aria-pressed={multi} onClick={() => setMulti(true)}>
+                多人分段
+              </button>
+            </div>
+            <fieldset disabled={!!busy}>
+              <legend>{multi ? '分段配音' : '镜头配音'}</legend>
+              {multi ? (
+                <DialogueEditor dialogue={dialogue} cast={cast} />
+              ) : (
+                <>
+                  <div className="snd-row">
+                    <select
+                      aria-label="配音类型"
+                      value={narration ? 'narration' : 'dialogue'}
+                      onChange={(e) => narrate(e.target.value === 'narration')}
+                    >
+                      <option value="dialogue">角色对白</option>
+                      <option value="narration">旁白 / 画外音</option>
+                    </select>
+                    <select
+                      aria-label="配音音色"
+                      value={voice}
+                      onChange={(e) => {
+                        setVoice(e.target.value)
+                        preview(false)
+                      }}
+                    >
+                      {cast.size > 0 && (
+                        <optgroup label="跟随角色">
+                          {[...cast.values()].map((o) => (
+                            <option key={o.value} value={o.value}>
+                              {o.label}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {['千问', 'Kokoro'].map((group) => (
+                        <optgroup key={group} label={group + ' · 仅本镜使用'}>
+                          {voiceCatalog
+                            .filter((item) => item.source === group)
+                            .map((item) => (
+                              <option key={item.id} value={item.id}>
+                                {item.label}
+                              </option>
+                            ))}
+                        </optgroup>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="pr-btn"
+                      aria-pressed={previewing}
+                      onClick={() => preview(!previewing)}
+                    >
+                      {previewing ? '关闭试听' : '试听音色'}
+                    </button>
+                  </div>
+                  {previewing && (
+                    <audio
+                      aria-label="本镜音色试听"
+                      controls
+                      autoPlay
+                      src={reference ? previewUrl : selectedPreset?.preview}
+                    />
+                  )}
+                  <small>
+                    {profile
+                      ? '跟随「' + cast.get(voice)?.name + '」的资产音色。更换绑定后需要重新生成配音。'
+                      : '当前选择仅用于本镜。可在「资产 → 角色音色」绑定预设或导入自己的录音。'}
+                  </small>
+                  <textarea
+                    aria-label="配音文本"
+                    rows={2}
+                    maxLength={600}
+                    value={text}
+                    placeholder="输入需要朗读的台词或旁白"
+                    onChange={(e) => setText(e.target.value)}
+                  />
+                </>
+              )}
+              {action('speech', multi ? !!dialogue.sourceError : !text.trim())}
+              {speech && (
+                <>
+                  <div className="snd-row">
+                    <audio
+                      key={speech}
+                      controls
+                      src={speech}
+                      onLoadedMetadata={(e) => measure(e.currentTarget.duration)}
+                    />
+                    <a className="pr-btn" href={speech} download="镜头配音.wav">
+                      下载配音
+                    </a>
+                    <button
+                      className="pr-btn"
+                      onClick={() => {
+                        changeVoice()
+                        measure(0)
+                      }}
+                    >
+                      移除配音
+                    </button>
+                  </div>
+                  {length > clipSeconds + 0.05 && (
+                    <small className="warn">
+                      录音长于镜头，预览和导出将在镜头结束时截断。请精简配音文本后重新生成。
+                    </small>
+                  )}
+                  {stale && <small>文字或音色已修改，请重新生成配音以应用变化。</small>}
+                  <small>
+                    有配音的镜头会静音原声。重新生成或移除配音会清除旧口型及基于该口型的画面增强。
+                  </small>
+                </>
+              )}
+            </fieldset>
+            <fieldset disabled={!!busy}>
+              <legend>对白口型</legend>
+              {multi ? (
+                <>
+                  <strong>LatentSync 1.6 · 导演自动分段</strong>
+                  <small>
+                    导演 · {labels[project.agents.director]}　
+                    {project.agents.director === 'demo'
+                      ? '在本机结合站位和造型匹配人脸。'
+                      : canReview(project)
+                        ? '同步时将本镜首帧、角色造型图和分镜对白交给导演判断，可能消耗额度。'
+                        : '同步时导演依据本镜对白、站位与本机检测结果判断，可能消耗额度。'}
+                    无把握的角色保留声音和原画。
+                  </small>
+                  {dialogue.syncError && <small>{dialogue.syncError}</small>}
+                  {shot.lipSync?.casting?.decisions.map((m) => (
+                    <small key={m.name}>
+                      {m.name} · 人脸 {m.face + 1}　{m.reason}
+                    </small>
+                  ))}
+                  {!!shot.lipSync?.casting?.skipped.length && (
+                    <small className="warn">已跳过口型 · {shot.lipSync.casting.skipped.join('、')}</small>
+                  )}
+                </>
+              ) : narration ? (
+                <small>旁白和画外音只混入声音，不同步口型。</small>
+              ) : (
+                <>
+                  <div className="snd-row">
+                    <select
+                      aria-label="口型模型"
+                      value={lip.model}
+                      onChange={(e) =>
+                        setLip({ ...lip, model: e.target.value === 'latentsync' ? 'latentsync' : 'musetalk' })
+                      }
+                    >
+                      <option value="musetalk">MuseTalk 1.5</option>
+                      <option value="latentsync">LatentSync 1.6</option>
+                    </select>
+                    <select
+                      aria-label="口型定位"
+                      value={manual ? 'manual' : 'auto'}
+                      onChange={(e) => setManual(e.target.value === 'manual')}
+                      disabled={!source}
+                    >
+                      <option value="auto">自动定位</option>
+                      <option value="manual">手动点选说话人</option>
+                    </select>
+                    <small>单人正脸建议自动定位。多人、动漫或侧脸可手动点选。</small>
+                  </div>
+                  {manual && lipSource && (
+                    <MouthPicker key={lipSource} source={lipSource} mouth={mouth} setMouth={setMouth} />
+                  )}
+                  <LipCalibration draft={lip} setDraft={setLip} seconds={clipSeconds} timing={timing} />
+                </>
+              )}
+              {multi && (
+                <div className="snd-row">
+                  <label>
+                    偏移（毫秒）
+                    <input
+                      aria-label="口型偏移"
+                      type="number"
+                      min="-300"
+                      max="300"
+                      step="1"
+                      value={lip.offsetMs}
+                      onChange={(e) => setLip({ ...lip, offsetMs: e.target.value })}
+                    />
+                  </label>
+                  <small className={timing.error ? 'warn' : ''}>
+                    {timing.error || '正值让所有口型延后，负值提前，配音时间不变。'}
+                  </small>
+                </div>
+              )}
+              {latent && source && (multi || !narration) && (
+                <>
+                  <div className="snd-row">
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={useEnhanced}
+                        onChange={(e) => setUseEnhanced(e.target.checked)}
+                      />
+                      {clean?.upscale && clean.interpolate ? '在增强片上同步' : '先超分、补帧，再同步口型'}
+                    </label>
+                    <small>
+                      {enhanced
+                        ? postSummary(enhanced) + ' · 复用干净底片'
+                        : needsPost
+                          ? '从原片自动完成 2× 补帧、2× 超分，再同步。'
+                          : '本次直接使用原片。'}
+                    </small>
+                  </div>
+                  {needsPost && status && !postReady && (
+                    <small className="warn">
+                      请运行 npm run local:postprocess 安装增强组件并刷新，或取消勾选使用原片。
+                    </small>
+                  )}
+                </>
+              )}
+              {oldTools && (
+                <small className="warn">本地工具尚不支持分段口型。请更新组件目录中的脚本并刷新。</small>
+              )}
+              {shot.processed && !autoEnhance && (
+                <small className="warn">将使用原片，同步成功后清除旧画面增强。</small>
+              )}
+              {project.agents.director !== 'demo' && (multi || !narration) && (
+                <small>
+                  同步后自动交给{labels[project.agents.director]}导演复核{canReview(project) ? '抽帧、' : ''}
+                  台词、时间和音轨电平，可能消耗额度。不会上传音频。
                 </small>
               )}
-              {stale && <small>文字或音色已修改，请重新生成配音以应用变化。</small>}
-              <small>有配音的镜头会静音原声。重新生成或移除配音会清除旧的口型结果。</small>
-            </>
-          )}
-        </fieldset>
-        <fieldset disabled={!!busy}>
-          <legend>对白口型</legend>
-          <small>使用原镜头视频和当前对白配音，适合清晰、单人正脸镜头。旁白无需同步。</small>
-          {action('sync', !source || !speech || narration || stale || length > shot.seconds + 0.1)}
-          {sync && (
-            <div className="snd-row">
-              <a className="pr-btn" href={sync} download="同步口型.mp4">
-                下载口型视频
-              </a>
-              <button className="pr-btn" onClick={() => save({ synced: undefined })}>
-                恢复原镜头
-              </button>
-            </div>
-          )}
-        </fieldset>
-        <fieldset disabled={!!busy}>
-          <legend>本集背景音乐</legend>
-          <textarea
-            aria-label="配乐描述"
-            maxLength={500}
-            rows={2}
-            value={prompt}
-            onChange={(e) => describe(e.target.value)}
-          />
-          <div className="snd-row">
-            <label>
-              秒数{' '}
-              <input
-                aria-label="配乐秒数"
-                type="number"
-                min="10"
-                max="120"
-                value={seconds}
-                onChange={(e) => durationChange(+e.target.value)}
+              {action(
+                'sync',
+                !lipSource ||
+                  !speech ||
+                  (multi ? !!dialogue.syncError || !dialogue.turns.length || !!oldTools : narration) ||
+                  (needsPost && !postReady) ||
+                  stale ||
+                  !!timing.error ||
+                  length > clipSeconds + 0.05 ||
+                  (!multi && manual && !mouth),
+              )}
+              {sync && (
+                <small>
+                  当前结果 · {lipModels[shot.lipSync?.model ?? 'musetalk']} · {lipSummary(shot.lipSync ?? {})}
+                  {shot.lipSync?.afterPost && ' · 已在增强片上同步'}
+                </small>
+              )}
+              {sync && shot.lipSync?.audit && (
+                <details className="shot-audit">
+                  <summary>导演审查 · 口型与声音</summary>
+                  <div>
+                    <AuditLines title="同步后复核" audit={shot.lipSync.audit} />
+                  </div>
+                </details>
+              )}
+              {sync && syncBefore && (
+                <LipPreview
+                  key={sync}
+                  source={syncBefore}
+                  result={sync}
+                  enhanced={!!shot.lipSync?.afterPost}
+                />
+              )}
+              {sync && (
+                <div className="snd-row">
+                  <a className="pr-btn" href={sync} download="同步口型.mp4">
+                    下载口型视频
+                  </a>
+                  <button
+                    className="pr-btn"
+                    onClick={() => {
+                      save({ ...removeLipSync(shot), mouth: undefined })
+                      fail('')
+                      note(shot.lipSync?.afterPost ? '已移除口型，保留增强画面。' : '已恢复原镜头。')
+                    }}
+                  >
+                    {shot.lipSync?.afterPost ? '恢复增强底片' : '恢复原镜头'}
+                  </button>
+                </div>
+              )}
+            </fieldset>
+            <AmbiencePanel
+              episode={episode}
+              index={index}
+              disabled={!!busy}
+              progress={progress}
+              make={(batch) => void make('ambience', batch)}
+              save={(ambience) => save({ ambience })}
+            />
+            <SubtitlesPanel
+              episode={episode}
+              shot={shot}
+              disabled={!!busy}
+              save={(subtitles) => commit({ subtitles })}
+            />
+            <fieldset disabled={!!busy}>
+              <legend>本集背景音乐</legend>
+              <textarea
+                aria-label="配乐描述"
+                maxLength={500}
+                rows={2}
+                value={prompt}
+                onChange={(e) => describe(e.target.value)}
               />
-            </label>
-            <label>
-              混音音量 {Math.round(volume * 100)}%{' '}
-              <input
-                aria-label="背景音乐音量"
-                type="range"
-                min="0"
-                max="1"
-                step="0.01"
-                value={volume}
-                onChange={(e) => {
-                  const v = +e.target.value
-                  changeVolume(v)
-                  if (episode.music) commit({ music: { ...episode.music, volume: v } })
-                }}
-              />
-            </label>
-          </div>
-          <small>本集约 {duration} 秒。音乐不足时循环播放，超出时随画面结束。</small>
-          {action('music', !prompt.trim() || !Number.isInteger(seconds) || seconds < 10 || seconds > 120)}
-          {bgm && (
-            <div className="snd-row">
-              <audio
-                controls
-                src={bgm}
-                ref={(node) => {
-                  if (node) node.volume = volume
-                }}
-              />
-              <a className="pr-btn" href={bgm} download="本集配乐.wav">
-                下载音乐
-              </a>
-              <button className="pr-btn" onClick={() => commit({ music: undefined })}>
-                移除音乐
-              </button>
-            </div>
-          )}
-        </fieldset>
+              <div className="snd-row">
+                <label>
+                  秒数{' '}
+                  <input
+                    aria-label="配乐秒数"
+                    type="number"
+                    min="10"
+                    max="120"
+                    value={seconds}
+                    onChange={(e) => durationChange(+e.target.value)}
+                  />
+                </label>
+                <label>
+                  混音音量 {Math.round(volume * 100)}%{' '}
+                  <input
+                    aria-label="背景音乐音量"
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.01"
+                    value={volume}
+                    onChange={(e) => {
+                      const v = +e.target.value
+                      changeVolume(v)
+                      if (episode.music) commit({ music: { ...episode.music, volume: v } })
+                    }}
+                  />
+                </label>
+              </div>
+              <small>本集约 {duration} 秒。音乐不足时循环播放，超出时随画面结束。</small>
+              {action('music', !prompt.trim() || !Number.isInteger(seconds) || seconds < 10 || seconds > 120)}
+              {bgm && (
+                <div className="snd-row">
+                  <audio
+                    controls
+                    src={bgm}
+                    ref={(node) => {
+                      if (node) node.volume = volume
+                    }}
+                  />
+                  <a className="pr-btn" href={bgm} download="本集配乐.wav">
+                    下载音乐
+                  </a>
+                  <button className="pr-btn" onClick={() => commit({ music: undefined })}>
+                    移除音乐
+                  </button>
+                </div>
+              )}
+            </fieldset>
+          </>
+        )}
         {busy && (
           <button className="pr-btn" onClick={() => abort.current?.abort()}>
             停止生成

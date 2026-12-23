@@ -24,10 +24,12 @@ import { InspirationDialog } from './InspirationDialog.tsx'
 import { readReference, readScript } from './importFiles.ts'
 import { importScript } from './skills.ts'
 import { CheckBadge, Modal, Pop } from './ui.tsx'
-import { Agents } from './Agents.tsx'
+import { Agents, SceneOption } from './Agents.tsx'
+import { StyleBadge, StyleGuide } from './StyleBadge.tsx'
+import { simpleScenesEnabled } from './simpleScenes.ts'
 import { loadAgentDefaults, saveAgentDefaults, invalidOptions, type AgentSettings } from './agentSettings.ts'
 import { canUse, message } from './api.ts'
-import type { Connections } from './api.ts'
+import type { ApiSection, Connections } from './api.ts'
 import { isTextCLI, type Project, type Reference, type Style } from './types.ts'
 
 function orientation(ratio: string) {
@@ -43,7 +45,7 @@ type Props = {
   open: (id: string) => void
   remove: (p: Project) => void
   notify: (text: string) => void
-  configure: () => void
+  configure: (section?: ApiSection) => void
   connections?: Connections
   library: () => void
   chosen?: Style
@@ -91,19 +93,23 @@ export function StyleCards({
 }) {
   return (
     <div className="style-grid">
-      {styles.map((s) => (
-        <button
-          key={s.name}
-          className={'style-card ' + (s.name === current?.name ? 'selected' : '')}
-          title={s.prompt}
-          aria-pressed={s.name === current?.name}
-          onClick={() => select(s)}
-        >
-          <img src={s.image} alt="" />
-          <span>{s.name}</span>
-          {s.name === current?.name && <CheckBadge />}
-        </button>
-      ))}
+      {styles.map((s, index) => {
+        const selected = s.name === current?.name && s.image === current.image
+        return (
+          <button
+            key={index + ':' + s.name}
+            className={'style-card ' + (selected ? 'selected' : '')}
+            title={s.prompt}
+            aria-pressed={selected}
+            onClick={() => select(s)}
+          >
+            <img src={s.image} alt="" />
+            <span className="style-name">{s.name}</span>
+            <StyleBadge theme={s} />
+            {selected && <CheckBadge />}
+          </button>
+        )
+      })}
     </div>
   )
 }
@@ -211,7 +217,9 @@ export function Studio({
   const [ratio, setRatio] = useState('9:16')
   const [audience, setAudience] = useState('中国大陆观众')
   const [count, setCount] = useState('3')
-  const [{ agents, agentOptions, mediaAgents }, setAgents] = useState(loadAgentDefaults)
+  const [defaults, setAgents] = useState(loadAgentDefaults)
+  const { agents, agentOptions, mediaAgents, simpleScenes } = defaults
+  const localVideo = mediaAgents.video.provider === 'comfyui'
   const [saveFailed, setSaveFailed] = useState(false)
   function changeAgents(settings: AgentSettings) {
     setAgents(settings)
@@ -305,7 +313,7 @@ export function Studio({
         audience: audience.trim(),
         references: writing ? refs : [],
       })
-      create({ ...p, mediaAgents, agentOptions }, writing)
+      create({ ...p, mediaAgents, agentOptions, simpleScenes }, writing)
       if (writing) {
         setText('')
         setRefs([])
@@ -518,6 +526,14 @@ export function Studio({
                 <span>{labels[agents.writer]}</span>
                 {writing ? ' · ' + count + ' 集' : ''}
               </button>
+              {localVideo && (
+                <SceneOption
+                  compact
+                  local
+                  checked={simpleScenes}
+                  change={(enabled) => changeAgents({ ...defaults, simpleScenes: enabled })}
+                />
+              )}
             </div>
             <button className="primary submit" disabled={loading} onClick={submit}>
               {writing ? '生成大纲' : '进入画布'} <ArrowUp size={18} />
@@ -526,7 +542,10 @@ export function Studio({
         </section>
         <section className="shelf">
           <div className="row spread">
-            <h2>画面风格</h2>
+            <div className="row wrap">
+              <h2>画面风格</h2>
+              <StyleGuide />
+            </div>
             <button className="soft" onClick={() => setDialog('styles')}>
               <LayoutGrid size={14} />
               全部风格
@@ -534,7 +553,7 @@ export function Studio({
             </button>
           </div>
           <StyleCards
-            styles={presets.some((s) => s.name === style.name) ? presets : [...presets.slice(0, 5), style]}
+            styles={presets.some((s) => s.name === style.name) ? presets : [...presets.slice(0, -1), style]}
             select={choose}
             current={style}
           />
@@ -562,7 +581,13 @@ export function Studio({
       </div>
       {dialog === 'sample' && (
         <InspirationDialog
-          brief={{ style, audience: audience.trim(), count: +count, ratio }}
+          brief={{
+            style,
+            audience: audience.trim(),
+            count: +count,
+            ratio,
+            simpleScenes: simpleScenesEnabled(defaults),
+          }}
           writer={agents.writer}
           writerOptions={agentOptions?.writer}
           connections={connections}
@@ -624,6 +649,7 @@ export function Studio({
               agents={agents}
               agentOptions={agentOptions}
               mediaAgents={mediaAgents}
+              simpleScenes={simpleScenes}
               change={changeAgents}
               connections={connections}
               configure={configure}
@@ -641,6 +667,7 @@ export function Studio({
       {dialog === 'styles' && (
         <Modal title="选择画面风格" wide close={() => setDialog(null)}>
           <div className="stack">
+            <StyleGuide />
             <StyleCards styles={all} current={style} select={choose} />
             <button className="btn" onClick={() => setDialog('custom')}>
               <Plus size={16} />

@@ -1,4 +1,4 @@
-"""Project-local Qwen3-TTS CustomVoice installer and offline WAV worker for Windows."""
+"""Project-local Qwen3-TTS CustomVoice and optional Base installer and offline WAV worker."""
 import argparse
 from contextlib import redirect_stdout
 import hashlib
@@ -7,8 +7,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+import wave
 
 
 LOCAL = Path(__file__).resolve().parent.parent / ".local"
@@ -19,7 +21,8 @@ PYTHON = VENV / "Scripts/python.exe"
 UV = LOCAL / "tools/bin/uv.exe"
 MODEL = HOME / "Qwen3-TTS-12Hz-0.6B-CustomVoice"
 REVISION = "85e237c12c027371202489a0ec509ded67b5e4b5"
-MODEL_SOURCE = f"https://huggingface.co/Qwen/{MODEL.name}/resolve/{REVISION}/"
+BASE = HOME / "Qwen3-TTS-12Hz-0.6B-Base"
+BASE_REVISION = "5d83992436eae1d760afd27aff78a71d676296fc"
 # Hugging Face uses SHA-256 for LFS files and Git blob IDs for repository files.
 MODEL_FILES = {
     "config.json": (4908, "5e8d5fc100536984e3a89bd87ef08e59e322b29b"),
@@ -33,6 +36,12 @@ MODEL_FILES = {
     "speech_tokenizer/preprocessor_config.json": (234, "ba40914f4f49ab98a8ca545d4892ef7291a39592"),
     "tokenizer_config.json": (7344, "6ff9fd60cc623bb54bbd603cbd418c97a11528d7"),
     "vocab.json": (2776833, "4783fe10ac3adce15ac8f358ef5462739852c569"),
+}
+# Both official releases have the same tokenizer and generation settings.
+BASE_FILES = {
+    **MODEL_FILES,
+    "config.json": (4494, "4e923f500f5c3eeb78d44072e7049b28817c2e04"),
+    "model.safetensors": (1829344272, "180b3b10eb1c9f1b4db7806d5475bae3071c0243c299d49926bab1da3b6946f6"),
 }
 # Official CUDA 12.8 wheels for CPython 3.11 x64, fetched separately for resumability.
 WHEELS = {
@@ -75,9 +84,23 @@ def download(url, dest, size, digest):
     part.replace(dest)
 
 
-def install_model():
-    for name, info in MODEL_FILES.items():
-        download(MODEL_SOURCE + name, MODEL / name, *info)
+def install_model(clone=False):
+    target, other, revision, files = ((BASE, MODEL, BASE_REVISION, BASE_FILES) if clone
+                                      else (MODEL, BASE, REVISION, MODEL_FILES))
+    source = f"https://huggingface.co/Qwen/{target.name}/resolve/{revision}/"
+    for name, info in files.items():
+        dest = target / name
+        shared = other / name
+        if not dest.exists() and matches(shared, *info):
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                dest.hardlink_to(shared)
+            except OSError:
+                # Non-NTFS installations may not support hard links.
+                part = dest.with_suffix(dest.suffix + ".part")
+                shutil.copyfile(shared, part)
+                part.replace(dest)
+        download(source + name, dest, *info)
 
 
 def uv(*args):
@@ -115,7 +138,7 @@ def install_runtime():
         uv("pip", "check", "--python", PYTHON)
 
 
-def status():
+def runtime_ready():
     required = {
         "qwen-tts": "0.1.1", "torch": "2.11.0+cu128", "torchaudio": "2.11.0+cu128",
         "transformers": "4.57.3", "accelerate": "1.12.0",
@@ -125,13 +148,44 @@ def status():
         name = (dist.name or "").lower().replace("_", "-")
         if name in required:
             packages[name] = dist.version
-    if not PYTHON.is_file() or packages != required:
+    return PYTHON.is_file() and packages == required
+
+
+def status(clone=False):
+    if not runtime_ready():
         return False, "请运行 Qwen3-TTS 的 setup --part runtime 安装依赖"
-    for name, (size, _) in MODEL_FILES.items():
-        path = MODEL / name
+    target, files = (BASE, BASE_FILES) if clone else (MODEL, MODEL_FILES)
+    for name, (size, _) in files.items():
+        path = target / name
         if not path.is_file() or path.stat().st_size != size:
+            if clone:
+                return False, "请运行 npm run local:speech -- setup --part clone 安装 Qwen3-TTS 0.6B Base"
             return False, "请运行 Qwen3-TTS 的 setup --part model 补全语音模型"
-    return True, "Qwen3-TTS 0.6B CustomVoice 已安装，可离线合成中文"
+    if clone:
+        return True, "Qwen3-TTS 0.6B Base 已安装，可离线使用授权参考音频"
+    return True, "Qwen3-TTS 0.6B CustomVoice 已安装，可离线合成中英文"
+
+
+def read_reference(value, output):
+    # The SDK accepts URLs, paths and base64. Supply only locally decoded PCM so
+    # it cannot interpret a client-controlled string as a network location.
+    path = output.with_name("reference.wav")
+    if (not isinstance(value, str) or Path(value) != path or path == output
+            or path.resolve() != path or path.is_symlink() or not path.is_file()
+            or path.stat().st_size > 1024 ** 2):
+        raise ValueError("需要同一任务目录下的 reference.wav")
+    try:
+        with wave.open(str(path), "rb") as source:
+            count = source.getnframes()
+            if ((source.getnchannels(), source.getsampwidth(), source.getframerate()) != (1, 2, 24000)
+                    or source.getcomptype() != "NONE" or not 3 * 24000 <= count <= 20 * 24000):
+                raise ValueError("参考音频需为 3 至 20 秒的 24 kHz 单声道 16 位 PCM WAV")
+            samples = source.readframes(count)
+    except (wave.Error, EOFError):
+        raise ValueError("参考音频不是有效的 WAV") from None
+    if len(samples) != 2 * count or not any(samples):
+        raise ValueError("参考音频不完整或为静音")
+    return samples
 
 
 def read_request():
@@ -142,14 +196,11 @@ def read_request():
         req = json.loads(raw.decode("utf-8-sig"))
     except (UnicodeError, json.JSONDecodeError):
         raise ValueError("语音请求需要 UTF-8 JSON") from None
-    if not isinstance(req, dict) or any(not isinstance(req.get(k), str) for k in ("text", "voice", "output")):
-        raise ValueError("语音请求缺少 text、voice 或 output")
+    if not isinstance(req, dict) or any(not isinstance(req.get(k), str) for k in ("text", "output")):
+        raise ValueError("语音请求缺少 text 或 output")
     text = req["text"].strip()
     if not text or len(text) > 600 or not any(c.isalnum() for c in text):
         raise ValueError("请提供含文字或数字的台词，每段最多 600 字")
-    voice = next((v for v in VOICES if v.lower() == req["voice"].strip().lower()), None)
-    if not voice:
-        raise ValueError("请选择有效的 Qwen3-TTS 预设声音")
     output = Path(req["output"])
     if (not output.is_absolute() or output.drive.lower() != LOCAL.drive.lower()
             or output.suffix.lower() != ".wav" or ".." in output.parts
@@ -159,7 +210,19 @@ def read_request():
         raise ValueError("WAV 路径超出项目工作目录")
     if output.exists() or output.is_symlink():
         raise ValueError("目标音频已存在，请指定新的文件名")
-    return text, voice, output
+    if "reference" in req:
+        transcript = req.get("referenceText", "")
+        if not isinstance(transcript, str) or len(transcript) > 600:
+            raise ValueError("参考音频原文最多 600 字")
+        reference = read_reference(req["reference"], output)
+        return dict(text=text, output=output, reference=reference, transcript=transcript.strip())
+    requested = req.get("voice")
+    if not isinstance(requested, str) or req.get("referenceText"):
+        raise ValueError("请选择有效的 Qwen3-TTS 预设声音或提供授权参考音频")
+    voice = next((v for v in VOICES if v.lower() == requested.strip().lower()), None)
+    if not voice:
+        raise ValueError("请选择有效的 Qwen3-TTS 预设声音")
+    return dict(text=text, voice=voice, output=output)
 
 
 def segments(text, limit=120):
@@ -174,7 +237,7 @@ def segments(text, limit=120):
         yield text
 
 
-def synthesize(text, voice, output):
+def synthesize(text, output, voice=None, reference=None, transcript=""):
     os.environ.update(
         HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1",
         HF_HOME=str(HOME / "hf"), TORCH_HOME=str(HOME / "torch"),
@@ -189,17 +252,29 @@ def synthesize(text, voice, output):
         raise RuntimeError("未检测到可用的 NVIDIA CUDA 显卡")
     dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
     model = Qwen3TTSModel.from_pretrained(
-        str(MODEL), device_map="cuda:0", dtype=dtype, attn_implementation="sdpa",
+        str(BASE if reference is not None else MODEL), device_map="cuda:0", dtype=dtype, attn_implementation="sdpa",
         local_files_only=True,
     )
     chunks = []
+    language = "Chinese" if re.search(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]", text) else "English"
     with torch.inference_mode():
+        if reference is not None:
+            waveform = np.frombuffer(reference, dtype="<i2").astype(np.float32) / 32768.0
+            # Extract once and reuse across long dialogue. Never persist the prompt.
+            prompt = model.create_voice_clone_prompt(
+                ref_audio=(waveform, 24000), ref_text=transcript or None,
+                x_vector_only_mode=not transcript,
+            )
         for fragment in segments(text):
             # Cap anomalous repeats on short dialogue (12.5 audio frames per second).
-            wavs, rate = model.generate_custom_voice(
-                text=fragment, language="Chinese", speaker=voice,
+            options = dict(
+                text=fragment, language=language,
                 max_new_tokens=max(128, 10 * len(fragment) + 48),
             )
+            if reference is not None:
+                wavs, rate = model.generate_voice_clone(**options, voice_clone_prompt=prompt)
+            else:
+                wavs, rate = model.generate_custom_voice(**options, speaker=voice)
             samples = np.asarray(wavs[0], dtype=np.float32).reshape(-1)
             if rate != 24000 or not samples.size or not np.isfinite(samples).all() or not samples.any():
                 raise RuntimeError("模型未输出有效音频")
@@ -221,22 +296,25 @@ def main():
     parser = argparse.ArgumentParser()
     actions = parser.add_subparsers(dest="action", required=True)
     setup = actions.add_parser("setup")
-    setup.add_argument("--part", choices=("runtime", "model", "all"), default="all")
+    setup.add_argument("--part", choices=("runtime", "model", "clone", "all"), default="all")
     actions.add_parser("status")
     actions.add_parser("run")
     args = parser.parse_args()
     if args.action == "status":
         ready, detail = status()
-        emit(ready=ready, detail=detail)
+        clone_ready, clone_detail = status(clone=True)
+        emit(ready=ready, detail=detail, clone={"ready": clone_ready, "detail": clone_detail})
         return
     if args.action == "setup":
         try:
-            if args.part in ("runtime", "all"):
+            if args.part in ("runtime", "all") or (args.part == "clone" and not runtime_ready()):
                 install_runtime()
             if args.part in ("model", "all"):
                 install_model()
+            if args.part == "clone":
+                install_model(clone=True)
         except (OSError, ValueError, subprocess.CalledProcessError) as exc:
-            print(f"安装未完成，可重新运行 setup 继续。{exc}", file=sys.stderr)
+            print(f"安装未完成，可重新运行 setup --part {args.part} 继续。{exc}", file=sys.stderr)
             return 1
         print("安装与校验完成")
         return
@@ -248,7 +326,7 @@ def main():
         )
     try:
         request = read_request()
-        ready, detail = status()
+        ready, detail = status(clone="reference" in request)
         if not ready:
             raise ValueError(detail)
     except (OSError, ValueError) as exc:
@@ -256,7 +334,7 @@ def main():
         return 1
     try:
         with redirect_stdout(sys.stderr):
-            duration = synthesize(*request)
+            duration = synthesize(**request)
     except Exception as exc:
         if sys.flags.dev_mode:
             raise
@@ -268,7 +346,7 @@ def main():
             reason = f"本机语音合成失败（{type(exc).__name__}），请检查模型与 CUDA 依赖"
         emit(ok=False, detail=reason)
         return 1
-    emit(ok=True, detail="本机中文语音已生成", seconds=duration)
+    emit(ok=True, detail="本机语音已生成", seconds=duration)
 
 
 if __name__ == "__main__":

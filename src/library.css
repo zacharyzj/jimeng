@@ -132,6 +132,13 @@
   object-fit: cover;
   transition: transform 0.35s;
 }
+.lib-thumb .style-badge {
+  top: 0;
+  left: 0;
+  border-top-left-radius: 14px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
 .lib-card:hover img {
   transform: scale(1.04);
 }

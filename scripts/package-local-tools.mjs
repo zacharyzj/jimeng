@@ -18,10 +18,15 @@ const zip = folder + '.zip'
 const scripts = {}
 for (const name of [
   'comfy:setup',
+  'comfy:14b',
+  'comfy:lightx2v',
   'comfy:images',
   'local:speech',
+  'local:kokoro',
   'local:sync',
+  'local:latentsync',
   'local:music',
+  'local:postprocess',
   'local:link',
 ]) {
   const command = project.scripts[name]
@@ -32,15 +37,26 @@ const manifest = { name: 'jimeng-studio', type: 'module', version, scripts }
 const files = new Map([['package.json', Buffer.from(JSON.stringify(manifest, null, 2) + '\n')]])
 for (const name of [
   'scripts/setup-comfy.mjs',
+  'scripts/comfy-gguf.mjs',
   'scripts/comfy-image-files.mjs',
   'scripts/setup-local.mjs',
+  'scripts/setup-postprocess.mjs',
   'scripts/link-local.mjs',
   'scripts/qwen-tts.py',
+  'scripts/kokoro.py',
   'scripts/musetalk.py',
+  'scripts/face_match.py',
+  'scripts/setup-latentsync.py',
+  'scripts/latent_worker.py',
+  'docs/lip-sync-workflows.md',
   'scripts/ace-music.py',
+  'scripts/postprocess.py',
+  'scripts/deflicker.py',
   'docs/qwen-tts.md',
+  'docs/kokoro.md',
   'docs/musetalk.md',
   'docs/ace-music.md',
+  'docs/postprocess.md',
   'docs/local-tools.md',
 ]) {
   const source = join(root, name)

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, message } from './api.ts'
-import { assetsForShot } from './skills.ts'
+import { message } from './api.ts'
+import { frameDescription, framePrompt } from './autoFrame.ts'
+import { videoContext } from './shotDesign.ts'
 import type { Project, Shot } from './types.ts'
 import { Modal, RenderTime } from './ui.tsx'
 import { comfyImageTimeout } from './timeouts.ts'
-import { mediaRefs } from './generate.ts'
+import { composeFrame } from './generate.ts'
 import { readReference } from './importFiles.ts'
 import './sound.css'
 
@@ -20,12 +21,11 @@ export function ShotFrame({
   close: () => void
 }) {
   const available = p.assets.filter((a) => a.image)
-  const suggested = assetsForShot(p, shot).filter((a) => a.image)
+  const context = videoContext(p, shot, undefined, '')
+  const suggested = context.designs.filter((a) => a.image && !a.imageOutdated)
   const [actor, selectActor] = useState(suggested.find((a) => a.kind === 'character')?.id || '')
   const [background, selectScene] = useState(suggested.find((a) => a.kind === 'scene')?.id || '')
-  const [description, describe] = useState(
-    [shot.scene, shot.description, shot.camera, p.style.prompt].filter(Boolean).join('。'),
-  )
+  const [description, describe] = useState(() => frameDescription(p, context.shot))
   const [image, setImage] = useState(shot.firstFrame)
   const [error, fail] = useState('')
   const [since, setSince] = useState<number>()
@@ -40,21 +40,7 @@ export function ShotFrame({
     fail('')
     try {
       const picked = [actor, background].map((id) => available.find((a) => a.id === id)).filter((a) => !!a)
-      const refs = await mediaRefs(picked.map((a) => ({ name: a.name, type: 'image', data: a.image! })))
-      const prompt = [
-        ...picked.map(
-          (a, i) =>
-            '图' + (i + 1) + (a.kind === 'scene' ? '提供场景环境' : '提供角色长相与衣着') + '，' + a.name,
-        ),
-        description,
-        '生成单幅电影镜头。仅呈现故事中的人物，不出现排版、三视图、文字或水印。',
-      ].join('。')
-      const data = await api<string>(
-        'image',
-        { provider: 'comfyui', model: 'flux-2-klein-4b', prompt, refs, ratio: p.ratio },
-        task.signal,
-      )
-      if (!data.startsWith('data:image/png;base64,')) throw Error('没有收到首帧图片。')
+      const data = await composeFrame(p, framePrompt(description, picked), picked, task.signal)
       if (!task.signal.aborted) setImage(data)
     } catch (e) {
       if (!task.signal.aborted) fail(message(e))
@@ -67,8 +53,9 @@ export function ShotFrame({
     <Modal title="镜头首帧" wide close={close}>
       <div className="snd">
         <small>
-          可上传图片，也可用本机 FLUX.2 Klein 4B 将角色和场景合成到同一画面。应用后下次用 Wan
-          生成视频会优先采用这张图，已有视频保留。
+          可上传图片，或用本机 FLUX.2 Klein 4B 合成首帧。Wan 和自定义 API
+          图生视频会使用指定首帧，已有视频保留。
+          恢复自动选择会移除指定首帧，可在分镜中重新补图。文生视频不会发送图片。
         </small>
         <fieldset disabled={busy}>
           <legend>首帧参考</legend>

@@ -1,26 +1,66 @@
 import { Clapperboard, Palette, PenLine, Settings2 } from 'lucide-react'
-import type { Connections } from './api.ts'
+import type { ApiSection, Connections } from './api.ts'
 import { effortLabel, invalidOptions, modelsFor, roleIds, type AgentSettings } from './agentSettings.ts'
 import { roles } from './project.ts'
 import { isTextCLI, type AgentOptions, type Provider } from './types.ts'
 import { AgentSelect } from './ui.tsx'
 import { MediaAgents } from './MediaAgents.tsx'
+import { wanLabel } from './media.ts'
 import './agents.css'
 
 type Props = AgentSettings & {
   change: (settings: AgentSettings) => void
   connections?: Connections
-  configure: () => void
+  configure: (section?: ApiSection) => void
   scope: 'defaults' | 'project'
   saveFailed?: boolean
 }
 
 const roleIcons = { writer: PenLine, analyst: Palette, director: Clapperboard }
 
+export function SceneOption({
+  local,
+  videoModel,
+  checked,
+  change,
+  busy,
+  compact,
+}: {
+  local: boolean
+  videoModel?: string
+  checked?: boolean
+  change: (enabled: boolean) => void
+  busy?: boolean
+  compact?: boolean
+}) {
+  const hint = local
+    ? '写剧本和分镜时优先安排一至两人同框，每镜一个动作。群戏拆成特写、反应镜头和画外声，保留关键情节。'
+    : '请在视频生成中选择 ComfyUI 本机。切换回来后会恢复之前的选择。'
+  return (
+    <label className={'scene-option' + (compact ? ' scene-compact' : '')} title={hint}>
+      <input
+        type="checkbox"
+        aria-label="简化场景"
+        checked={local && checked === true}
+        disabled={!local || busy}
+        onChange={(e) => change(e.target.checked)}
+      />
+      <span>简化场景</span>
+      {!compact && (
+        <>
+          <span className="scene-model">{local ? wanLabel(videoModel) : 'Wan 2.2'}</span>
+          <small>{hint}</small>
+        </>
+      )}
+    </label>
+  )
+}
+
 export function Agents({
   agents,
   agentOptions,
   mediaAgents,
+  simpleScenes,
   change,
   connections,
   configure,
@@ -37,7 +77,7 @@ export function Agents({
               ? '自动保存为新建项目的默认分工'
               : '自动保存到当前项目'}
         </small>
-        <button className="soft" onClick={configure}>
+        <button className="soft" onClick={() => configure()}>
           <Settings2 size={15} />
           模型接入设置
         </button>
@@ -66,6 +106,7 @@ export function Agents({
               agents: { ...agents, [role]: service },
               agentOptions: { ...agentOptions, [role]: next },
               mediaAgents,
+              simpleScenes,
             })
           }
           return (
@@ -142,9 +183,15 @@ export function Agents({
       )}
       <MediaAgents
         value={mediaAgents}
-        change={(next) => change({ agents, agentOptions, mediaAgents: next })}
+        change={(next) => change({ agents, agentOptions, mediaAgents: next, simpleScenes })}
         connections={connections}
         configure={configure}
+      />
+      <SceneOption
+        local={mediaAgents.video.provider === 'comfyui'}
+        videoModel={mediaAgents.video.model}
+        checked={simpleScenes}
+        change={(enabled) => change({ agents, agentOptions, mediaAgents, simpleScenes: enabled })}
       />
     </div>
   )

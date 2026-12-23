@@ -240,7 +240,18 @@ def job_paths(data):
         raise JobError("不允许链接或外部路径。")
     if output.exists() or not all(p.is_file() and 0 < p.stat().st_size <= 36 * 1024**2 for p in (video, audio)):
         raise JobError("输入文件无效或输出文件已存在。")
-    return video, audio, output
+    return video, audio, output, mouth_hint(request)
+
+
+def mouth_hint(request):
+    if "mouth" not in request:
+        return None
+    hint = request["mouth"]
+    if isinstance(hint, dict) and all(type(hint.get(k)) in (float, int) for k in ("x", "y", "width")):
+        x, y, w = hint["x"], hint["y"], hint["width"]
+        if .01 <= w <= .45 and w / 2 <= x <= 1 - w / 2 and 0 < y < 1:
+            return x, y, w
+    raise JobError("嘴部定位超出画面，请重新点选。")
 
 
 def prepare_worker():
@@ -329,26 +340,66 @@ def read_voice(path, duration):
     return samples
 
 
-def encode(video, dest, info, samples, edit):
+def apply_face_delta(source, before, after, bt709):
+    """Apply only model changes, retaining native luma and chroma elsewhere.
+
+    RGB round trips can shift the exposure of an entire YUV frame. Difference
+    two identical conversions so a silent frame and a spoken one stay matched.
+    """
+    import av
+    import numpy as np
+
+    original = source.to_ndarray(format="yuv420p")
+    rows, cols = np.where(np.any(before != after, axis=2))
+    if not len(rows):
+        return source.reformat(format="yuv420p")
+    # Even coordinates align 4:2:0 chroma. Include an unchanged guard band.
+    w, h = source.width, source.height
+    left, top = max(0, int(cols.min()) - 6) & ~1, max(0, int(rows.min()) - 6) & ~1
+    right, bottom = min(w, int(cols.max()) + 8) & ~1, min(h, int(rows.max()) + 8) & ~1
+
+    def convert(pixels):
+        crop = np.ascontiguousarray(pixels[top:bottom, left:right])
+        rgb = av.VideoFrame.from_ndarray(crop, format="bgr24")
+        return rgb.reformat(format="yuv420p", dst_colorspace="ITU709" if bt709 else "ITU601").to_ndarray()
+
+    delta = convert(after).astype(np.int16) - convert(before)
+    height = bottom - top
+    y = original[top:bottom, left:right]
+    y[:] = np.clip(y + delta[:height], 0, 255)
+    chroma = original[h:].reshape(2, h // 2, w // 2)
+    uv = chroma[:, top // 2:bottom // 2, left // 2:right // 2]
+    uv[:] = np.clip(uv + delta[height:].reshape(uv.shape), 0, 255)
+    return av.VideoFrame.from_ndarray(original, format="yuv420p")
+
+
+def encode(video, dest, info, samples, edit, speaking):
     import av
 
     width, height, count, fps = info
     with open_video(video) as source, av.open(str(dest), "w", format="mp4", options={"movflags": "+faststart"}) as out:
-        image = out.add_stream("libx264", rate=fps, options={"crf": "18", "preset": "veryfast"})
+        image = out.add_stream("libx264", rate=fps, options={"crf": "14", "preset": "fast"})
         image.width, image.height, image.pix_fmt = width, height, "yuv420p"
+        bt709 = source.streams.video[0].codec_context.colorspace == 1
+        if bt709:
+            image.codec_context.colorspace = 1
+            image.codec_context.color_range = 1
         voice = out.add_stream("aac", rate=24000)
         voice.layout = "mono"
         found = 0
         for i, frame in enumerate(source.decode(video=0)):
             original = frame.to_ndarray(format="bgr24")
-            changed = edit(i, original)
+            changed = edit(i, original.copy())
             if changed is not None:
                 found += 1
-            rendered = av.VideoFrame.from_ndarray(original if changed is None else changed, format="bgr24")
+            if changed is None:
+                rendered = frame.reformat(format="yuv420p")
+            else:
+                rendered = apply_face_delta(frame, original, changed, bt709)
             rendered.pts, rendered.time_base = i, 1 / fps
             out.mux(image.encode(rendered))
-        if found < count * 0.2:
-            raise JobError("没有检测到足够清晰的人脸，请选择单人正面镜头。")
+        if found < sum(speaking) * 0.2:
+            raise JobError("对白时没有检测到足够清晰的人脸，请标记说话人的嘴部或使用画外音。")
         out.mux(image.encode())
         for offset in range(0, len(samples), 1024):
             chunk = samples[offset:offset + 1024].reshape(1, -1)
@@ -363,8 +414,24 @@ def encode(video, dest, info, samples, edit):
             raise JobError("输出视频时长校验失败。")
 
 
-def face_locator(width, height):
+def speech_frames(samples, count, fps):
+    import numpy as np
+
+    # Keep the original drawing during pauses, including the silence appended
+    # to short lines. A small guard band includes lip closures and consonants.
+    span = 24000 / float(fps)
+    energy = np.array([np.sqrt(np.mean(samples[round(i * span):round((i + 1) * span)] ** 2))
+                       for i in range(count)])
+    if not energy.size or energy.max() < 1e-5:
+        raise JobError("没有检测到有效的对白声音。")
+    threshold = max(1e-5, float(energy.max()) * .025)
+    pad = max(1, round(float(fps) * .07))
+    return [bool(np.max(energy[max(0, i - pad):i + pad + 1]) >= threshold) for i in range(count)]
+
+
+def face_locator(width, height, hint=None, need_lips=False):
     import cv2
+    import numpy as np
 
     # YuNet replaces DWPose + mmcv CUDA extensions on Windows. Track a single
     # dominant face. Leave ambiguous or occluded frames untouched.
@@ -372,31 +439,68 @@ def face_locator(width, height):
     size = (round(width * scale), round(height * scale))
     detector = cv2.FaceDetectorYN.create("models/face_detection_yunet_2023mar.onnx", "", size, 0.7)
     previous = None
+    anchor = np.array([hint[0] * width, hint[1] * height], dtype=np.float32) if hint else None
+    gray = None
+    initial_width = None
+    missing = 0
 
     def locate(frame):
-        nonlocal previous
+        nonlocal previous, gray, anchor, initial_width, missing
         image = cv2.resize(frame, size, interpolation=cv2.INTER_AREA) if scale != 1 else frame
         _, rows = detector.detect(image)
-        if rows is None:
-            previous = None
-            return None
-        faces = sorted(rows, key=lambda row: row[2] * row[3], reverse=True)
-        if len(faces) > 1 and faces[1][2] * faces[1][3] > 0.6 * faces[0][2] * faces[0][3]:
-            previous = None
-            return None
-        face = faces[0] / scale
+        faces = sorted(rows / scale, key=lambda row: row[2] * row[3], reverse=True) if rows is not None else []
+        region = None
+        if hint:
+            # Bind the click to one detected face. Follow the actual mouth with
+            # optical flow; never fall back to a bigger face when the speaker exits.
+            current = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            if gray is not None and not missing:
+                tracked, valid, err = cv2.calcOpticalFlowPyrLK(
+                    gray, current, anchor.reshape(1, 1, 2), None, winSize=(25, 25), maxLevel=2)
+                if valid[0, 0] and err[0, 0] < 18 and np.linalg.norm(tracked[0, 0] - anchor) < initial_width * .28:
+                    anchor = tracked[0, 0]
+            gray = current
+            candidates = []
+            for row in faces:
+                center = (row[10:12] + row[12:14]) * .5
+                distance = np.linalg.norm(center - anchor)
+                if initial_width and not .55 < row[2] / initial_width < 1.8:
+                    continue
+                if distance <= row[2] * .34:
+                    candidates.append((distance, row))
+            if len(candidates) != 1 or missing > 5:
+                if initial_width is None:
+                    raise JobError("首帧未能定位说话人的脸，请在嘴唇中心重新点选。")
+                missing += 1
+                return None
+            face = candidates[0][1]
+            missing = 0
+            if initial_width is None:
+                initial_width = face[2]
+            lip_width = np.clip(hint[2] * width * face[2] / initial_width, .12 * face[2], .58 * face[2])
+            region = (*anchor, float(lip_width))
+        else:
+            if not faces or (len(faces) > 1 and faces[1][2] * faces[1][3] > 0.6 * faces[0][2] * faces[0][3]):
+                previous = None
+                return None
+            face = faces[0]
+            if need_lips:
+                center = (face[10:12] + face[12:14]) * .5
+                span = np.clip(np.linalg.norm(face[10:12] - face[12:14]), .20 * face[2], .53 * face[2])
+                region = (*center, float(span))
         x, y, w, h = face[:4]
         # Center the unmasked half around the bridge of the nose, as in v1.5.
         nose_bridge = ((face[5] + face[7]) / 2 + face[9]) / 2
         top = max(y - h * 0.12, min(y + h * 0.15, 2 * nose_bridge - (y + h)))
-        box = (max(0, x), max(0, top), min(width, x + w), min(height, y + h + 10))
+        pad = .1 * w if hint else 0
+        box = (max(0, x - pad), max(0, top), min(width, x + w + pad), min(height, y + h + 10))
         if box[2] - box[0] < 48 or box[3] - box[1] < 48:
             previous = None
             return None
         if previous and max(abs(a - b) for a, b in zip(box, previous)) < 0.15 * w:
             box = tuple(0.7 * a + 0.3 * b for a, b in zip(box, previous))
         previous = box
-        return tuple(round(float(v)) for v in box)
+        return tuple(round(float(v)) for v in box), region
 
     return locate
 
@@ -423,35 +527,198 @@ def face_parser(device):
     return LocalParser(left_cheek_width=90, right_cheek_width=90)
 
 
-def render(video, audio, output):
-    prepare_worker()
+def blend_lips(frame, prediction, box, region):
+    """Feather only the selected lips. Match local colour without redrawing the jaw."""
     import cv2
+    import numpy as np
+
+    x, y, x2, y2 = box
+    cx, cy, width = region
+    patch = frame[y:y2, x:x2]
+    yy, xx = np.ogrid[y:y2, x:x2]
+    radius = ((xx - cx) / (.85 * width)) ** 2 + ((yy - cy) / (.65 * width)) ** 2
+    ring = (radius > .6) & (radius < 1.2)
+    if not ring.any():
+        return None
+    alpha = np.clip((1 - radius) / .64, 0, 1)[..., None]
+    enhanced = prediction.astype(np.float32)
+    enhanced += .52 * (enhanced - cv2.GaussianBlur(enhanced, (0, 0), max(.8, width * .053)))
+    delta = enhanced - patch
+    offset = np.clip(np.median(delta[ring], axis=0), -26, 26)
+    patch[:] = np.clip(np.rint(patch + alpha * (delta - offset)), 0, 255)
+    return frame
+
+
+def whisper_index(index, fps, size):
+    # The upstream feature window assumes 2 Whisper tokens per video frame.
+    # Keep that 25 Hz grid even for 16/32 fps footage and sample the frame centre.
+    return min(size - 1, int((index + .5) * 25 / float(fps)))
+
+
+def timing_settings(request):
+    model = request.get("model", "musetalk")
+    offset = request.get("offsetMs", 0)
+    start, end = request.get("start", 0), request.get("end")
+    if model not in ("musetalk", "latentsync"):
+        raise JobError("不支持的口型模型。")
+    if type(offset) is not int or abs(offset) > 300:
+        raise JobError("口型偏移必须在正负 300 毫秒内。")
+    if "start" in request or "end" in request:
+        if ("start" not in request or type(start) not in (float, int)
+                or type(end) not in (float, int) or not 0 <= start < end <= 30):
+            raise JobError("口型时间段无效。")
+    return model, start, end, offset
+
+
+def segment_settings(request):
+    if "segments" not in request:
+        return None
+    if request.get("model") != "latentsync" or any(k in request for k in ("start", "end", "mouth")):
+        raise JobError("分段口型仅支持 LatentSync，不能同时指定整镜嘴部或时间段。")
+    parts = request["segments"]
+    if not isinstance(parts, list) or not 1 <= len(parts) <= 24:
+        raise JobError("请指定 1 到 24 段画内对白。")
+    segments = []
+    previous = 0
+    for number, part in enumerate(parts, 1):
+        if not isinstance(part, dict) or "mouth" not in part:
+            raise JobError(f"第 {number} 段对白需要标记说话人的嘴部。")
+        start, end = part.get("start"), part.get("end")
+        if (type(start) not in (int, float) or type(end) not in (int, float)
+                or not previous <= start < end <= 30):
+            raise JobError(f"第 {number} 段对白时间无效，请按时间排序且不要重叠。")
+        try:
+            segments.append((start, end, mouth_hint(part)))
+        except JobError as exc:
+            raise JobError(f"第 {number} 段对白的{exc}") from None
+        previous = end
+    return segments
+
+
+def drive_track(voice, start, end, offset):
+    """Isolate the requested span and move only the model conditioning, never the export audio."""
+    import numpy as np
+    first, last = round(start * 24000), len(voice) if end is None else round(end * 24000)
+    if first >= len(voice) or last > len(voice) + 240:
+        raise JobError("口型时间段超出视频。")
+    shift = offset * 24
+    out = np.zeros_like(voice)
+    lo, hi = max(first, first + shift), min(len(voice), last, last + shift, len(voice) + shift)
+    if lo < hi:
+        out[lo:hi] = voice[lo - shift:hi - shift]
+    return out
+
+
+def speech_window(voice, start, end, offset, count, fps):
+    drive = drive_track(voice, start, end, offset)
+    speaking = [active and start <= (i + .5) / float(fps) < (end or 31)
+                for i, active in enumerate(speech_frames(drive, count, fps))]
+    if not any(speaking):
+        raise JobError("所选时间段没有可用于口型同步的对白。")
+    return drive, speaking
+
+
+def segment_predictions(runner, video, info, voice, segments, offset, folder):
+    """Each first-frame target gets an isolated conditioning track and tracker.
+
+    Group repeated turns by anchor. All predictions use the untouched input,
+    and the disjoint speaking masks allow a single final encode.
+    """
+    import numpy as np
+    width, height, count, fps = info
+    owners = [None] * count
+    tracks = {}
+    for number, (start, end, hint) in enumerate(segments, 1):
+        try:
+            drive, speaking = speech_window(voice, start, end, offset, count, fps)
+        except JobError as exc:
+            raise JobError(f"第 {number} 段对白无法同步。{exc}") from None
+        if hint not in tracks:
+            tracks[hint] = (np.zeros_like(voice), [False] * count)
+        isolated, active = tracks[hint]
+        isolated += drive
+        for i, talking in enumerate(speaking):
+            if talking:
+                owners[i] = (number, hint)
+                active[i] = True
+
+    edits = {}
+    for hint, (isolated, active) in tracks.items():
+        locate = face_locator(width, height, hint, need_lips=True)
+        try:
+            edits[hint] = runner.predict(video, info, isolated, active, locate, folder, strict=True)
+        except (JobError, ValueError) as exc:
+            turns = "、".join(str(n) for n, (_, _, h) in enumerate(segments, 1) if h == hint)
+            raise JobError(f"第 {turns} 段对白同步失败。{exc}") from None
+
+    def edit(index, frame):
+        if owners[index] is None:
+            return None
+        number, hint = owners[index]
+        changed = edits[hint](index, frame)
+        if changed is None:
+            raise JobError(f"第 {number} 段对白未定位到说话人，请重新标记嘴部。")
+        return changed
+
+    return edit, [owner is not None for owner in owners]
+
+
+def local_module(name):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def render(video, audio, output, hint=None, timing=("musetalk", 0, None, 0), segments=None):
+    prepare_worker()
     import torch
+    info = measure(video)
+    width, height, count, fps = info
+    voice = read_voice(audio, count / fps)
+    model_name, start, end, offset = timing
+    if segments is None:
+        drive, speaking = speech_window(voice, start, end, offset, count, fps)
+        locate = face_locator(width, height, hint, need_lips=model_name == "latentsync")
+    if not torch.cuda.is_available():
+        raise JobError("本机口型同步需要可用的 NVIDIA GPU。")
+    if model_name == "latentsync":
+        adapter = local_module("latent_worker")
+        setup = local_module("setup-latentsync")
+        try:
+            setup.verified()
+            with torch.inference_mode(), tempfile.TemporaryDirectory(dir=output.parent) as temp:
+                runner = adapter.LatentSync(setup, MODELS)
+                if segments is None:
+                    predictions = runner.predict(video, info, drive, speaking, locate, Path(temp))
+                else:
+                    predictions, speaking = segment_predictions(
+                        runner, video, info, voice, segments, offset, Path(temp))
+                result = Path(temp) / "render.mp4"
+                encode(video, result, info, voice, predictions, speaking)
+                result.rename(output)
+        except ValueError as exc:
+            raise JobError(str(exc)) from None
+        return
+    import cv2
     from scipy.signal import resample_poly
     from transformers import WhisperModel
     from musetalk.models.unet import UNet
     from musetalk.models.vae import VAE as MuseVAE
     from musetalk.utils.audio_processor import AudioProcessor
     from musetalk.utils.blending import get_image
-
-    info = measure(video)
-    width, height, count, fps = info
-    voice = read_voice(audio, count / fps)
-    locate = face_locator(width, height)
-    if not torch.cuda.is_available():
-        raise JobError("MuseTalk 需要可用的 NVIDIA GPU。")
     device = torch.device("cuda:0")
     with torch.inference_mode():
         processor = AudioProcessor("models/whisper")
         whisper = WhisperModel.from_pretrained("models/whisper", local_files_only=True)
         whisper.to(device=device, dtype=torch.float16).eval()
-        signal = resample_poly(voice, 2, 3)
+        signal = resample_poly(drive, 2, 3)
         features = processor.feature_extractor(signal, return_tensors="pt", sampling_rate=16000).input_features
-        # MuseTalk accepts integral frame rates. Map the resulting feature
-        # sequence back to the actual frame count, including 23.976/29.97 fps.
+        # Passing 16 directly adds 8 tokens of left padding instead of 4.
         try:
             chunks = processor.get_whisper_chunk(
-                [features], device, torch.float16, whisper, len(signal), fps=round(fps),
+                [features], device, torch.float16, whisper, len(signal), fps=25,
             )
         except SystemExit:
             # The upstream helper exits directly when it cannot align a frame.
@@ -464,25 +731,30 @@ def render(video, audio, output):
         position = model.pe.half().to(device)
         vae = MuseVAE("models/sd-vae", use_float16=True)
         vae.vae.eval()
-        parser = face_parser(device)
+        parser = None if hint else face_parser(device)
         timestep = torch.tensor([0], device=device)
 
         def edit(index, frame):
-            box = locate(frame)
-            if box is None:
+            match = locate(frame)
+            if match is None or not speaking[index]:
                 return None
+            box, region = match
             x, y, x2, y2 = box
             crop = cv2.resize(frame[y:y2, x:x2], (256, 256), interpolation=cv2.INTER_LANCZOS4)
+            # Keep the VAE sampling noise stable between neighbouring frames.
+            torch.cuda.manual_seed(1234)
             latent = vae.get_latents_for_unet(crop)
-            offset = index * len(chunks) // count
+            offset = whisper_index(index, fps, len(chunks))
             condition = position(chunks[offset:offset + 1])
             result = model.model(latent, timestep, encoder_hidden_states=condition).sample
             mouth = cv2.resize(vae.decode_latents(result)[0], (x2 - x, y2 - y))
+            if region is not None:
+                return blend_lips(frame, mouth, box, region)
             return get_image(frame, mouth, box, mode="jaw", fp=parser)
 
         with tempfile.TemporaryDirectory(dir=output.parent) as stage:
             result = Path(stage) / "render.mp4"
-            encode(video, result, info, voice, edit)
+            encode(video, result, info, voice, edit, speaking)
             result.rename(output)
 
 
@@ -507,23 +779,33 @@ def main():
         check_runtime()
         return 0
     if args.action == "status":
-        report(*status())
+        ready, detail = status()
+        try:
+            latent, note = local_module("setup-latentsync").status()
+        except (ImportError, OSError, ValueError):
+            latent, note = False, "需要安装 LatentSync。"
+        print(json.dumps(dict(ready=ready, ok=ready, detail=detail, segmented=True,
+                              latentsync=dict(ready=latent, detail=note)), ensure_ascii=False), flush=True)
         return 0
     data = sys.stdin.buffer.read(16385)
     if len(data) > 16384:
         raise JobError("口型请求过大。")
     paths = job_paths(data)
+    request = json.loads(data)
+    timing = timing_settings(request)
+    segments = segment_settings(request)
     ready, detail = status()
     if not ready:
         raise JobError(detail)
     if Path(sys.prefix) != VENV or not sys.flags.isolated:
         return subprocess.run([PYTHON, "-I", "-B", Path(__file__).resolve(), "run"],
                               cwd=HOME, input=data, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode
-    for name, (_, size, digest) in WEIGHTS.items():
-        if not matches(MODELS / name, size, digest):
-            raise JobError("MuseTalk 模型校验失败，请重新安装。")
-    render(*paths)
-    report(True, "MuseTalk 口型同步完成。")
+    if timing[0] == "musetalk":
+        for name, (_, size, digest) in WEIGHTS.items():
+            if not matches(MODELS / name, size, digest):
+                raise JobError("MuseTalk 模型校验失败，请重新安装。")
+    render(*paths, timing=timing, segments=segments)
+    report(True, "口型同步完成。")
     return 0
 
 
@@ -538,5 +820,5 @@ if __name__ == "__main__":
         if sys.argv[1:2] in (["setup"], ["check-runtime"]):
             raise
         memory = isinstance(exc, MemoryError) or re.search("out of memory|allocation failed|paging file", str(exc), re.I)
-        report(False, "显存或内存不足，请释放资源后重试。" if memory else "请检查 MuseTalk 安装和媒体格式。")
+        report(False, "显存或内存不足，请释放资源或切换口型模型。" if memory else "请检查口型模型安装和媒体格式。")
         sys.exit(1)

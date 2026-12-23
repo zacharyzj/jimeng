@@ -1,4 +1,5 @@
 import { mediaAgent } from './media.ts'
+import { simpleSceneRules } from './simpleScenes.ts'
 import { defaultVideoPrompt } from './skills.ts'
 import type { ProductionChange, ProductionTarget, Project, Shot } from './types.ts'
 
@@ -77,6 +78,7 @@ export function productionBrief(p: Project, t: ProductionTarget): string {
         durationLimit(p) +
         ' 的整数秒，空镜人物为 []，无对白用空字符串。',
     '第 ' + t.episode + ' 集，' + (selected ? '只允许修改镜头 ' + selected + '。' : '可讨论本集全部镜头。'),
+    ...simpleSceneRules(p, video ? 'video' : 'shotReview'),
     rules,
     example +
       (video
@@ -209,7 +211,15 @@ export function applyProductionEdits(p: Project, edits: ProductionChange[]): Pro
     next.episodes = p.episodes.map((e, i) => {
       const updated = e.shots.map((s) => {
         const patch = shots.get(i + 1 + ':' + s.id)
-        return patch ? { ...s, ...patch, videoOutdated: !!(s.video || s.synced) } : s
+        return patch
+          ? {
+              ...s,
+              ...patch,
+              ...(s.audit ? { audit: undefined } : {}),
+              ...(s.storyFirst || s.keyFrame ? { framesOutdated: true } : {}),
+              videoOutdated: !!(s.video || s.synced),
+            }
+          : s
       })
       return updated.some((s, j) => s !== e.shots[j]) ? { ...e, shots: updated } : e
     })

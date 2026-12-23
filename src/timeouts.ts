@@ -7,6 +7,7 @@ export const comfyVideoTimeout = videoTimeout
 export const speechTimeout = 60
 export const musicTimeout = 60
 export const syncTimeout = 90
+export const postprocessTimeout = 90
 
 export function isTimeout(error: unknown): boolean {
   if (!(error instanceof Error)) return false

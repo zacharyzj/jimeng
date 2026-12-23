@@ -90,6 +90,7 @@ export function InspirationDialog({
             <b>{brief.style.name}</b>
             <small>
               {brief.audience} · {brief.count} 集 · {brief.ratio}
+              {brief.simpleScenes && ' · 简化场景'}
             </small>
           </div>
         </div>
@@ -134,7 +135,9 @@ export function InspirationDialog({
                     ? '当前列表不支持已保存的编剧设置，请返回「生成设置」修改。'
                     : !ready
                       ? '请先接入 ' + labels[provider] + '，或切换到其他编剧。'
-                      : '仅发送风格名称与描述、观众、集数和画面比例。调用 ' +
+                      : '仅发送风格名称与描述、观众、集数和画面比例' +
+                        (brief.simpleScenes ? '，并要求简化场景' : '') +
+                        '。调用 ' +
                         labels[provider] +
                         ' 可能产生费用。'}
               {occupied && ' 已有创作构想，生成后可先预览。'}
@@ -148,7 +151,7 @@ export function InspirationDialog({
         )}
         <div className="row wrap">
           {!busy && !preview && (
-            <button className="soft" onClick={configure}>
+            <button className="soft" onClick={() => configure()}>
               模型接入设置
             </button>
           )}

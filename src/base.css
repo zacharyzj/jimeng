@@ -440,6 +440,25 @@ dialog::backdrop {
   font-size: 12px;
   padding: 8px;
 }
+.tabbar .project-folder {
+  flex-shrink: 0;
+  height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+  color: #c4c6cd;
+}
+.tabbar .project-folder:hover svg {
+  color: var(--accent);
+}
+@media (max-width: 900px) {
+  .tabbar .project-folder {
+    width: 32px;
+    padding: 0;
+  }
+  .project-folder span {
+    display: none;
+  }
+}
 .dot {
   width: 6px;
   height: 6px;

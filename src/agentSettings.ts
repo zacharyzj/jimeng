@@ -1,5 +1,8 @@
 import type { Connections } from './api.ts'
 import { fallbackCatalog } from './modelCatalog.ts'
+import { defaultVideoAgent, wanAcceleration } from './media.ts'
+import { imageSettings, type CustomImageSettings } from './customImage.ts'
+import { videoSettings, type CustomVideoSettings } from './customVideo.ts'
 import { roles } from './project.ts'
 import { defaultTextTimeout, textTimeoutChoices } from './timeouts.ts'
 import {
@@ -14,9 +17,11 @@ import {
   type Role,
 } from './types.ts'
 
-export type AgentSettings = Pick<Project, 'agents' | 'agentOptions'> & { mediaAgents: MediaAgents }
+export type AgentSettings = Pick<Project, 'agents' | 'agentOptions' | 'simpleScenes'> & {
+  mediaAgents: MediaAgents
+}
 export const roleIds = Object.keys(roles) as Role[]
-const defaultKey = 'muxu.agent-defaults.v1'
+const defaultKey = 'muxu.agent-defaults.v2'
 const modelKey = 'muxu.service-models.v2'
 const customId = /^[a-zA-Z0-9][\w.:-]{0,127}$/
 const effortLabels = new Map(
@@ -39,27 +44,33 @@ export function effortLabel(effort: string) {
 }
 
 // Remember explicit choices even if an account or CLI is temporarily unavailable.
-// A malformed entry falls back to offline preview, never to a paid service.
-function readMediaAgent(kind: MediaKind, agent?: MediaAgent): MediaAgent {
-  const offline = { provider: 'demo' } as const
+// Invalid entries use only local defaults. Preview video is opt-in from v2 onwards.
+function readMediaAgent(kind: MediaKind, agent?: MediaAgent, legacy = false): MediaAgent {
+  const fallback = kind === 'video' ? defaultVideoAgent() : ({ provider: 'demo' } as const)
+  if (kind === 'video' && agent?.provider === 'demo' && !legacy) return { provider: 'demo' }
+  if (kind === 'image' && agent?.provider === 'custom') return { provider: 'custom' }
+  if (kind === 'video' && agent?.provider === 'customVideo') return { provider: 'customVideo' }
   const services = kind === 'video' ? ['gemini', 'comfyui'] : ['gemini', 'antigravity', 'codex', 'comfyui']
-  if (!agent || !services.includes(agent.provider)) return offline
+  if (!agent || !services.includes(agent.provider)) return fallback
   const { provider, model, resolution } = agent
-  if (model !== undefined && (typeof model !== 'string' || !customId.test(model))) return offline
+  if (model !== undefined && (typeof model !== 'string' || !customId.test(model))) return fallback
   if (resolution !== undefined && (typeof resolution !== 'string' || !/^[\w.-]{1,20}$/.test(resolution)))
-    return offline
-  return { provider, model, resolution }
+    return fallback
+  return { provider, model, resolution, ...wanAcceleration(agent, kind) }
 }
 
 // Read only role settings. Ignore unrelated data and never copy connection secrets into a project.
 export function loadAgentDefaults(): AgentSettings {
   const agents: Project['agents'] = { writer: 'demo', analyst: 'demo', director: 'demo' }
   const agentOptions: NonNullable<Project['agentOptions']> = {}
-  const mediaAgents: MediaAgents = { image: { provider: 'demo' }, video: { provider: 'demo' } }
+  const mediaAgents: MediaAgents = { image: { provider: 'demo' }, video: defaultVideoAgent() }
+  let simpleScenes = false
   try {
-    const stored = JSON.parse(localStorage.getItem(defaultKey) || 'null')
+    const current = localStorage.getItem(defaultKey)
+    const stored = JSON.parse(current ?? localStorage.getItem('muxu.agent-defaults.v1') ?? 'null')
+    simpleScenes = stored?.simpleScenes === true
     mediaAgents.image = readMediaAgent('image', stored?.mediaAgents?.image)
-    mediaAgents.video = readMediaAgent('video', stored?.mediaAgents?.video)
+    mediaAgents.video = readMediaAgent('video', stored?.mediaAgents?.video, !current)
     for (const role of roleIds) {
       const provider = stored?.agents?.[role]
       if (!providerIds.includes(provider)) continue
@@ -71,19 +82,74 @@ export function loadAgentDefaults(): AgentSettings {
       if (typeof effort === 'string' && effort && effort.length <= 32) agentOptions[role].effort = effort
     }
   } catch {
-    // First run, damaged preferences or no local storage: open the studio in offline mode.
+    // Damaged or unavailable preferences leave all defaults local.
   }
-  return { agents, agentOptions, mediaAgents }
+  return { agents, agentOptions, mediaAgents, simpleScenes }
 }
 
-export function saveAgentDefaults({ agents, agentOptions, mediaAgents }: AgentSettings) {
-  localStorage.setItem(defaultKey, JSON.stringify({ agents, agentOptions, mediaAgents }))
+export function saveAgentDefaults({ agents, agentOptions, mediaAgents, simpleScenes }: AgentSettings) {
+  localStorage.setItem(
+    defaultKey,
+    JSON.stringify({
+      agents,
+      agentOptions,
+      mediaAgents: {
+        image: readMediaAgent('image', mediaAgents.image),
+        video: readMediaAgent('video', mediaAgents.video),
+      },
+      simpleScenes: simpleScenes === true,
+    }),
+  )
+}
+
+// Translate the v0.5.11 storage format once on read. New configurations never
+// infer request parameters from the model name.
+function savedImageSettings(value: unknown) {
+  const old = value as Record<string, unknown>
+  if (old.protocol !== 'oneagent') return imageSettings(value)
+  const { model, url, size, references, noKey } = old
+  const base = { protocol: 'gateway', model, url, size, references, noKey }
+  const id = typeof model === 'string' ? model.trim().toLowerCase().split('/').at(-1)! : ''
+  if (id.startsWith('doubao-seedream')) {
+    return imageSettings({
+      ...base,
+      size: 'auto',
+      resolutionField: 'size',
+      resolution: '2K',
+      referenceField: 'image',
+      omitCount: true,
+      disableWatermark: true,
+    })
+  }
+  if (size === 'ratio' && (id.startsWith('gpt-image-') || id.startsWith('gemini-'))) {
+    const usesQuality = id.startsWith('gemini-')
+    return imageSettings({
+      ...base,
+      resolutionField: usesQuality ? 'quality' : 'resolution',
+      resolution: usesQuality && /-lite(?:-|$)/.test(id) ? '1K' : (old.resolution ?? '1K'),
+    })
+  }
+  return imageSettings(base)
 }
 
 // Whitelist the non-secret fields in both directions. Never persist API keys
 // or allow arbitrary local storage entries to be replayed to the service.
 function publicDefaults(data: Record<string, unknown>) {
-  const result: Record<string, string | boolean | number> = {}
+  const result: Record<string, string | boolean | number | CustomImageSettings | CustomVideoSettings> = {}
+  if (data.customImage) {
+    try {
+      result.customImage = savedImageSettings(data.customImage)
+    } catch {
+      // Ignore a damaged custom URL without discarding unrelated service choices.
+    }
+  }
+  if (data.customVideo) {
+    try {
+      result.customVideo = videoSettings(data.customVideo)
+    } catch {
+      // A bad video configuration must not discard image or text settings.
+    }
+  }
   if (typeof data.preferGeminiCli === 'boolean') result.preferGeminiCli = data.preferGeminiCli
   const minutes = data.textTimeoutMinutes
   if (typeof minutes === 'number' && minutes !== defaultTextTimeout && textTimeoutChoices.includes(minutes))
@@ -95,8 +161,14 @@ function publicDefaults(data: Record<string, unknown>) {
   return result
 }
 
-export function saveModelDefaults({ models, preferGeminiCli, textTimeoutMinutes }: Connections) {
-  const defaults = publicDefaults({ ...models, preferGeminiCli, textTimeoutMinutes })
+export function saveModelDefaults({ models, preferGeminiCli, textTimeoutMinutes, media }: Connections) {
+  const defaults = publicDefaults({
+    ...models,
+    preferGeminiCli,
+    textTimeoutMinutes,
+    customImage: media?.customImage?.settings,
+    customVideo: media?.customVideo?.settings,
+  })
   localStorage.setItem(modelKey, JSON.stringify(defaults))
 }
 

@@ -9,8 +9,9 @@ export type AgentOptions = { model?: string; effort?: string }
 export type ModelOption = { id: string; label: string; efforts: string[] }
 export type ModelCatalog = Record<Exclude<Provider, 'demo'>, ModelOption[]>
 export type MediaKind = 'image' | 'video'
-export type MediaProvider = 'demo' | 'gemini' | 'antigravity' | 'codex' | 'comfyui'
+export type MediaProvider = 'demo' | 'gemini' | 'antigravity' | 'codex' | 'comfyui' | 'custom' | 'customVideo'
 export type ComfyImageModel = 'z-image-turbo' | 'flux-2-klein-4b'
+export type ComfyVideoModel = 'wan2.2-ti2v-5b' | 'wan2.2-i2v-a14b-q4-k-m'
 export type ComfyModelStatus = { ready: boolean; detail: string; port?: number }
 export type ComfyStatus = {
   ready: boolean
@@ -18,9 +19,12 @@ export type ComfyStatus = {
   port?: number
   model?: string
   canStart?: boolean
+  canStart14?: boolean
+  lightx2v?: ComfyModelStatus
   images?: Partial<Record<ComfyImageModel, ComfyModelStatus>>
+  videos?: Partial<Record<ComfyVideoModel, ComfyModelStatus>>
 }
-export type MediaAgent = { provider: MediaProvider; model?: string; resolution?: string }
+export type MediaAgent = { provider: MediaProvider; model?: string; resolution?: string; lightx2v?: boolean }
 export type MediaAgents = Record<MediaKind, MediaAgent>
 export type Reference = { name: string; type: 'text' | 'image' | 'video'; data: string }
 export type Style = { name: string; prompt: string; image: string }
@@ -43,11 +47,42 @@ export type Shot = {
   dialogue: string
   seconds: number
   video?: Blob
+  videoSource?: 'demo' | 'comfyui' | 'gemini' | 'customVideo'
+  // A14B only. Absence follows the project. The rendered clip may still use
+  // a different mode until the next successful retake.
+  lightx2v?: boolean
+  videoLightx2v?: boolean
+  videoReceipt?: string
   videoPrompt?: string
+  direction?: import('./videoDirector.ts').VideoDirection
+  draftDirection?: import('./videoDirector.ts').VideoDirection
+  quality?: import('./videoReview.ts').VideoQuality
+  audit?: import('./directorReview.ts').Audit
   videoOutdated?: boolean
   firstFrame?: string
+  keyFrame?: string
+  storyFirst?: boolean
+  framesOutdated?: boolean
+  autoFrameKey?: string
   dubbing?: import('./sound.ts').Dubbing
+  ambience?: import('./shotAmbience.ts').AmbienceTrack
+  mouth?: import('./sound.ts').Mouth
   synced?: Blob
+  lipSync?: {
+    model: 'latentsync' | 'musetalk'
+    start?: number
+    end?: number
+    offsetMs?: number
+    afterPost?: boolean
+    segments?: import('./sound.ts').LipSegment[]
+    casting?: {
+      provider: Provider
+      skipped: string[]
+      decisions: import('./faceMatch.ts').FaceMatchResult['matches']
+    }
+    audit?: import('./directorReview.ts').Audit
+  }
+  processed?: import('./sound.ts').ProcessedShot
 }
 export type Episode = {
   title: string
@@ -56,6 +91,7 @@ export type Episode = {
   shots: Shot[]
   shotSource?: string
   music?: import('./sound.ts').Soundtrack
+  subtitles?: import('./sound.ts').Subtitles
 }
 export type Script = { title: string; episodes: Episode[] }
 export type Version = Script & { time: number; label: string }
@@ -115,8 +151,11 @@ export type Project = Script & {
   memoryEnabled: boolean
   versions: Version[]
   assets: Asset[]
+  characterVoices?: Record<string, import('./characterVoice.ts').CharacterVoice>
   stale?: boolean
   mediaAgents?: MediaAgents
+  simpleScenes?: boolean
+  storyFrames?: boolean
   // Projects saved before separate image and video services used one setting.
   media?: 'demo' | 'gemini'
   portrait: string

@@ -31,7 +31,8 @@ export function registeredRoot(home?: string) {
   }
 }
 
+export const studioHome = process.env.MUXU_STUDIO_HOME
 export const componentRoot = isSea()
-  ? registeredRoot(process.env.MUXU_STUDIO_HOME)
+  ? registeredRoot(studioHome)
   : fileURLToPath(new URL('../', import.meta.url))
 delete process.env.MUXU_STUDIO_HOME

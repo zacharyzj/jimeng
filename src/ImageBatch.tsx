@@ -33,6 +33,7 @@ type Props = {
   ready: boolean
   instruction: string
   setup: () => void
+  configureImageApi?: () => void
   close: () => void
   start: (options: BatchOptions, units: ImageUnit[], preview: boolean) => void
 }
@@ -46,6 +47,7 @@ export function ImageBatch({
   ready,
   instruction,
   setup,
+  configureImageApi,
   close,
   start,
 }: Props) {
@@ -244,12 +246,21 @@ export function ImageBatch({
         <div className="ib-bottom">
           <div>
             <b>{calls ? model : '本机处理'}</b>
-            {calls > 0 && <small>{unavailable ? '图片服务暂不可用，请检查助手分工。' : notice}</small>}
+            {calls > 0 && (
+              <small>
+                {unavailable && !configureImageApi ? '图片服务暂不可用，请检查助手分工。' : notice}
+                {!unavailable && configureImageApi && (
+                  <button type="button" className="media-connect" onClick={configureImageApi}>
+                    配置图片 API
+                  </button>
+                )}
+              </small>
+            )}
           </div>
           <div className="ib-actions">
             {unavailable ? (
-              <button className="btn" onClick={setup}>
-                配置图片生成
+              <button className="btn" onClick={configureImageApi ?? setup}>
+                {configureImageApi ? '配置图片 API' : '配置图片生成'}
               </button>
             ) : (
               <>

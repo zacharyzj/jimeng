@@ -17,6 +17,17 @@ function project(provider: 'comfyui' | 'gemini' = 'comfyui') {
     seconds: 4,
     video: new Blob(['旧片']),
     synced: new Blob(['旧口型']),
+    mouth: { x: 0.4, y: 0.6, width: 0.06 },
+    processed: {
+      video: new Blob(['旧后期']),
+      seconds: 4,
+      width: 960,
+      height: 1708,
+      fps: 32,
+      deflicker: true,
+      upscale: true,
+      interpolate: true,
+    },
     dubbing: { voice: 'Vivian', text: '别走！', narration: false, audio: new Blob(['原声']) },
     videoOutdated: true,
   }
@@ -64,17 +75,24 @@ for (const provider of ['comfyui', 'gemini'] as const) {
   test(provider + ' 返工只使用新画面、运镜和匹配造型，成功后仅替换指定视频并清理旧口型', async (t) => {
     const p = project(provider)
     const [other, shot] = p.episodes[0].shots
+    p.assets[1].imageOutdated = false
+    const frame = 'data:image/png;base64,' + btoa('frame')
     const fetchData = globalThis.fetch
     t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
       if (url.startsWith('data:')) return fetchData(url)
-      assert.equal(url, '/api/video')
       const data = JSON.parse(String(options.body))
       assert.equal(data.provider, provider)
-      assert.equal(data.seconds, 4)
-      assert.equal(data.refs[0].data, p.assets[1].image)
       for (const text of [shot.videoPrompt!, '林晚', '雨巷', '别走！', '加雨', p.style.prompt, p.memory])
         assert.ok(data.prompt.includes(text), text)
       assert.doesNotMatch(data.prompt, /红衣|仰拍远景/)
+      if (url === '/api/image') {
+        assert.equal(provider, 'comfyui')
+        assert.equal(data.refs[0].data, p.assets[1].image)
+        return Response.json({ value: frame })
+      }
+      assert.equal(url, '/api/video')
+      assert.equal(data.seconds, 4)
+      assert.equal(data.refs[0].data, provider === 'comfyui' ? frame : p.assets[1].image)
       return Response.json({ value: 'data:video/mp4;base64,' + btoa('new') })
     })
     assert.deepEqual(steps(p, 'video', 0), [])
@@ -83,8 +101,11 @@ for (const provider of ['comfyui', 'gemini'] as const) {
     const [unchanged, replacement] = result.episodes[0].shots
     assert.equal(unchanged, other)
     assert.equal(await replacement.video!.text(), 'new')
+    assert.equal(replacement.videoSource, provider)
     assert.equal(replacement.videoOutdated, undefined)
     assert.equal(replacement.synced, undefined)
+    assert.equal(replacement.mouth, undefined)
+    assert.equal(replacement.processed, undefined)
     assert.equal(replacement.dubbing, shot.dubbing)
     assert.equal(replacement.videoPrompt, shot.videoPrompt)
     assert.equal(await shot.video!.text(), '旧片')
@@ -110,6 +131,7 @@ test('资产重绘成功后只清除当前图片的过期标记', async (t) => {
 
 test('服务失败、结果为空或提交后中止，不修改现有图片、视频、口型和过期标记', async (t) => {
   const p = project()
+  p.episodes[0].shots[1].firstFrame = 'data:image/png;base64,' + btoa('manual')
   const before = structuredClone(p)
   const controller = new AbortController()
   const [image] = steps(p, 'image', 0, 'a1')
