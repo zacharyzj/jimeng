@@ -12,24 +12,48 @@ import { labels } from './project.ts'
 import { canReview } from './videoReview.ts'
 import { inspectVideo } from './videoQuality.ts'
 import { attributeLines, auditSync } from './directorReview.ts'
-import { AuditLines } from './ShotAudit.tsx'
+import { AuditLines, TimingLines } from './ShotAudit.tsx'
+import { calibrateShot } from './lipTiming.ts'
+import {
+  actDialogue,
+  deliveryFor,
+  deliveries,
+  spokenText,
+  speechDirection,
+  type DeliveryChoice,
+} from './performance.ts'
+import {
+  measureVoice,
+  performanceChanged,
+  prepareVoiceForVideo,
+  scriptChanged,
+  stampVoice,
+  uploadedVoice,
+  voiceIssue as recordingIssue,
+} from './shotTimeline.ts'
 import { dubTurns, parseDialogue } from './voiceTurns.ts'
 import { AmbiencePanel } from './AmbiencePanel.tsx'
 import { SubtitlesPanel } from './SubtitlesPanel.tsx'
 import { addAmbience } from './shotAmbience.ts'
 import { voiceCatalog } from './voiceCatalog.ts'
-import { subtitleFor } from './subtitles.ts'
+import { clipDuration, subtitleFor } from './subtitles.ts'
 import {
   changePost,
   cleanEnhancement,
+  faceStrength,
+  faceSummary,
   lipDraft,
   lipModels,
   lipSettings,
   lipSummary,
   offscreen,
   postInput,
+  postSettings,
   postSummary,
   removeLipSync,
+  skippedFaceRepair,
+  syncEnhancement,
+  timingInput,
   type Effects,
   type PostVideo,
   type ProcessedShot,
@@ -57,7 +81,9 @@ const limits = {
 }
 const tasks = { speech: '生成配音', sync: '同步口型', music: '生成音乐', postprocess: '处理本镜' }
 const controls = { speech: Mic, sync: AudioLines, music: Music, postprocess: SlidersHorizontal }
+const keepOption = ['restoreFaces', 'KEEP 人脸修复', '多人跟踪 · 局部修复'] as const
 const options = [
+  keepOption,
   ['deflicker', '减闪', '平滑明暗跳变'],
   ['interpolate', '2× 补帧', 'RIFE · 保持时长'],
   ['upscale', '2× 超分辨率', 'Real-ESRGAN · 宽高翻倍'],
@@ -70,25 +96,35 @@ function asVideoData(clip: Blob) {
 export function SoundPanel({ project, initialPanel, episode, shot, commit, close }: Props) {
   const [panel, open] = useState(initialPanel)
   const [status, setStatus] = useState<SoundStatus>()
-  const [effects, choose] = useState<Effects>({
-    deflicker: !!shot.processed?.deflicker,
-    interpolate: !!shot.processed?.interpolate,
-    upscale: !!shot.processed?.upscale,
-  })
+  const [effects, choose] = useState<Effects>(() => postSettings(shot.processed))
   const [before, compare] = useState(false)
   const selected = options.filter(([key]) => effects[key])
   const canProcess =
     !!shot.video && selected.length > 0 && selected.every(([key]) => status?.postprocess?.[key])
-  const [text, setText] = useState(shot.dubbing?.text ?? subtitleFor(shot).text)
+  const changedScript = scriptChanged(shot)
+  const changedTone = performanceChanged(shot)
+  const oldRecording = recordingIssue(project, shot)
+  const imported = shot.dubbing && uploadedVoice(shot.dubbing)
+  const edited = changedScript || imported ? { ...shot, dubbing: undefined } : shot
+  const [text, setText] = useState(edited.dubbing?.text ?? subtitleFor(edited).text)
+  const [delivery, selectDelivery] = useState<DeliveryChoice>(
+    changedTone ? 'auto' : (shot.dubbing?.delivery ?? 'auto'),
+  )
+  const [wantDirection, setDirection] = useState(!!shot.dubbing?.instructed)
+  const [wantAlignment, setAlignment] = useState(true)
+  const instructed = wantDirection && !!status?.instructed?.ready
+  const [autoTiming, setAutoTiming] = useState(shot.autoTiming !== false)
+  const calibrated = useMediaUrl(shot.timing?.video)
+  const uncalibrated = useMediaUrl(shot.timing?.video ? timingInput(shot) : undefined)
   const cast = castVoices(project)
-  const [voice, setVoice] = useState(() => initialVoice(shot, cast))
+  const [voice, setVoice] = useState(() => initialVoice(edited, cast))
   const profile = cast.get(voice)?.profile
   const reference = profile?.kind === 'reference' ? profile : undefined
   const previewUrl = useMediaUrl(reference?.audio)
   const preset = profile?.kind === 'preset' ? profile.voice : voice
   const selectedPreset = voiceCatalog.find((item) => item.id === preset)
   const [multi, setMulti] = useState(() => {
-    if (shot.dubbing || shot.synced) return !!shot.dubbing?.dialogue
+    if (edited.dubbing || (!changedScript && shot.synced)) return !!edited.dubbing?.dialogue
     const lines = parseDialogue(shot.dialogue, shot.characters)
     return lines.length > 1 || (shot.characters.length > 1 && lines.some((l) => !l.offscreen))
   })
@@ -99,12 +135,14 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
   const [useEnhanced, setUseEnhanced] = useState(true)
   const clean = cleanEnhancement(shot)
   const autoEnhance = latent && useEnhanced
-  const enhanced = autoEnhance && clean?.interpolate && clean.upscale ? clean : undefined
+  const reusable = syncEnhancement(clean, effects)
+  const enhanced = autoEnhance ? reusable : undefined
   const needsPost = autoEnhance && !enhanced
   const postReady =
     status?.postprocess?.interpolate &&
     status.postprocess.upscale &&
-    (!effects.deflicker || status.postprocess.deflicker)
+    (!effects.deflicker || status.postprocess.deflicker) &&
+    (!effects.restoreFaces || status.postprocess.restoreFaces)
   const clipSeconds = enhanced?.seconds || shot.quality?.duration || shot.seconds
   const timing = lipSettings(multi ? { ...lip, model: 'latentsync', start: '', end: '' } : lip, clipSeconds)
   function service(kind: SoundTool) {
@@ -114,7 +152,7 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
   }
   const [previewing, preview] = useState(false)
   const version = voiceVersion(voice, profile)
-  const [narration, narrate] = useState(shot.dubbing?.narration ?? offscreen(shot.dialogue))
+  const [narration, narrate] = useState(edited.dubbing?.narration ?? offscreen(shot.dialogue))
   const [manual, setManual] = useState(!!shot.mouth)
   const [mouth, setMouth] = useState(shot.mouth)
   const [progress, showProgress] = useState('')
@@ -122,16 +160,29 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
   const [prompt, describe] = useState(
     episode.music?.prompt || '舒缓的电影配乐，钢琴与弦乐，克制、温暖，纯音乐，无人声',
   )
-  const duration = episode.shots.reduce((s, item) => s + item.seconds, 0)
+  const duration = Math.ceil(episode.shots.reduce((s, item) => s + clipDuration(item), 0))
   const [seconds, durationChange] = useState(Math.max(10, Math.min(120, duration)))
   const [volume, changeVolume] = useState(episode.music?.volume ?? 0.2)
   const [error, fail] = useState('')
   const [notice, note] = useState('')
-  const [job, setJob] = useState<{ kind: SoundTool | 'ambience'; since: number }>()
+  const [job, setJob] = useState<{ kind: SoundTool | 'ambience' | 'timing' | 'acting'; since: number }>()
   const busy = job?.kind
   const [refresh, scan] = useState(0)
   const dialogue = useDialogue(shot, cast)
-  const voiceError = multi ? voiceIssue(dialogue, cast, status) : ''
+  const voiceError = multi ? voiceIssue(dialogue, cast, status, instructed) : ''
+  const singleInstruction =
+    instructed && !reference && !preset.startsWith('kokoro:')
+      ? speechDirection(
+          shot,
+          {
+            name: parseDialogue(shot.dialogue, shot.characters)[0]?.name ?? '',
+            text: spokenText(text).text,
+            offscreen: narration,
+            note: spokenText(text).note || spokenText(shot.dialogue).note,
+          },
+          delivery,
+        )
+      : undefined
   const oldTools = multi && status?.latentsync?.ready && !status.latentsync.segmented
   const abort = useRef<AbortController>(null)
   const speech = useMediaUrl(shot.dubbing?.audio)
@@ -143,14 +194,15 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
   const syncBefore = shot.lipSync?.afterPost ? result : source
   const postBefore = shot.lipSync?.afterPost ? source : sync || source
   const stale =
-    !!shot.dubbing &&
-    (multi
-      ? dialogue.stale
-      : !!shot.dubbing.dialogue ||
-        shot.dubbing.text !== text.trim() ||
-        shot.dubbing.voice !== voice ||
-        (shot.dubbing.voiceVersion ?? shot.dubbing.voice) !== version ||
-        shot.dubbing.narration !== narration)
+    !!oldRecording ||
+    (!!shot.dubbing &&
+      (multi
+        ? dialogue.stale
+        : !!shot.dubbing.dialogue ||
+          shot.dubbing.text !== spokenText(text).text ||
+          shot.dubbing.voice !== voice ||
+          (shot.dubbing.voiceVersion ?? shot.dubbing.voice) !== version ||
+          shot.dubbing.narration !== narration))
   const [length, measure] = useState(0)
   useEffect(() => {
     const c = new AbortController()
@@ -169,14 +221,60 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
   function changeVoice(dubbing?: Shot['dubbing']) {
     save({ dubbing, ...removeLipSync(shot) })
   }
-  async function make(kind: SoundTool | 'ambience', batch = false) {
+  async function make(kind: SoundTool | 'ambience' | 'timing' | 'acting', batch = false) {
     if (abort.current) return
     const c = new AbortController()
     abort.current = c
     fail('')
     note('')
     setJob({ kind, since: Date.now() })
+    const savedShot = shot
     try {
+      const shot =
+        kind === 'timing' || kind === 'sync'
+          ? await prepareVoiceForVideo(project, savedShot, c.signal)
+          : savedShot
+      if (shot !== savedShot) save(shot)
+      async function check(next: Shot) {
+        const timing = await calibrateShot(project, episode, index, next, c.signal, {
+          manual: !multi && manual ? mouth : undefined,
+          progress: showProgress,
+          vision: shot.timingVision,
+        })
+        c.signal.throwIfAborted()
+        if (!timing) return
+        if ((kind === 'timing' || kind === 'acting') && shot.timing?.video && !timing.video) {
+          note(timing.detail + ' 已保留上一次校准片。')
+          return
+        }
+        save({ ...next, timing })
+        note(timing.detail)
+      }
+      async function voiceTake(dub: NonNullable<Shot['dubbing']>, direction = '') {
+        if (kind === 'acting' && (oldRecording || imported))
+          throw Error(oldRecording || '手工录音不自动修改。')
+        const take = await actDialogue(shot, dub, delivery, direction, kind === 'speech')
+        const align = wantAlignment && !!status?.align?.ready
+        if (align) showProgress('正在对齐台词与发声时间…')
+        const dubbing = await measureVoice(shot, stampVoice(shot, take), c.signal, align)
+        c.signal.throwIfAborted()
+        const next =
+          kind === 'acting'
+            ? { ...shot, dubbing, timing: shot.timing && { ...shot.timing, embeddedSpeech: false } }
+            : { ...shot, dubbing, ...removeLipSync(shot) }
+        // Preserve the finished take even if the optional director check is cancelled.
+        save(next)
+        if (autoTiming && next.video && status?.timing) await check(next)
+      }
+      if (kind === 'timing') {
+        if (oldRecording) throw Error(oldRecording)
+        await check(shot)
+        return
+      }
+      if (kind === 'acting') {
+        if (shot.dubbing) await voiceTake(shot.dubbing, spokenText(text).note)
+        return
+      }
       if (kind === 'ambience') {
         const { shots, count } = await addAmbience(
           episode,
@@ -199,11 +297,24 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
         return blob
       }
       async function processVideo(input: Blob, settings: Effects): Promise<ProcessedShot> {
-        const data = { kind: 'postprocess', ...settings, video: await asVideoData(input) }
-        const { video, width, height, fps, seconds } = await api<PostVideo<string>>('sound', data, c.signal)
+        const params = postSettings(settings)
+        const data = { kind: 'postprocess', ...params, video: await asVideoData(input) }
+        const { video, width, height, fps, seconds, faceReport } = await api<PostVideo<string>>(
+          'sound',
+          data,
+          c.signal,
+        )
         if (![width, height, fps, seconds].every((n) => Number.isFinite(n) && n > 0))
           throw Error('未收到有效的后期视频参数。')
-        return { ...settings, video: await decode(video), width, height, fps, seconds }
+        return {
+          ...params,
+          video: await decode(video),
+          width,
+          height,
+          fps,
+          seconds,
+          ...(params.restoreFaces && faceReport ? { faceReport } : {}),
+        }
       }
       if (kind === 'speech' && multi) {
         if (dialogue.sourceError || voiceError) throw Error(dialogue.sourceError || voiceError)
@@ -217,28 +328,48 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
             .join('\n')
         }
         showProgress('逐句配音 · 1 / ' + lines.length)
-        const { audio, turns } = await dubTurns(project, lines, clipSeconds, c.signal, (done, total) =>
-          showProgress('逐句配音 · ' + Math.min(done + 1, total) + ' / ' + total),
+        const { audio, turns } = await dubTurns(
+          project,
+          lines,
+          clipSeconds,
+          c.signal,
+          (done, total) => showProgress('逐句配音 · ' + Math.min(done + 1, total) + ' / ' + total),
+          instructed ? (line) => speechDirection(shot, line, delivery) : undefined,
         )
         c.signal.throwIfAborted()
         dialogue.setSource(script)
-        changeVoice({
+        await voiceTake({
           audio,
           text: turns.map((l) => l.text).join('\n'),
           voice: 'dialogue',
+          instructed: turns.some((t) => t.instructed),
           narration: turns.every((l) => l.offscreen),
           dialogue: { source: script, turns },
         })
       } else if (kind === 'postprocess') {
         const input = postInput(shot)
         if (!input || !canProcess) throw Error('请确认本镜头的视频和所需组件。')
-        save(changePost(shot, await processVideo(input, effects)))
+        const post = await processVideo(input, effects)
+        const skipped = skippedFaceRepair(post.faceReport)
+        if (post.faceReport && skipped && selected.length === 1) {
+          note(faceSummary(post.faceReport) + ' 未替换当前视频。')
+          return
+        }
+        const updated = { ...shot, ...changePost(shot, post) }
+        save(updated)
+        if (autoTiming && shot.dubbing && status?.timing && !oldRecording && !changedTone)
+          await check(updated)
         compare(false)
+        if (skipped) {
+          note('仅应用了其他画面增强。' + (shot.lipSync?.afterPost ? '请重新同步口型。' : ''))
+          return
+        }
       } else {
         let data: Record<string, unknown>
         let base = enhanced
         let match: ReturnType<typeof resolveSpeakers> | undefined
-        if (kind === 'speech') data = await speechRequest(voice, profile, text.trim(), readDataURL)
+        if (kind === 'speech')
+          data = await speechRequest(voice, profile, spokenText(text).text, readDataURL, singleInstruction)
         else if (kind === 'music') data = { kind, prompt, seconds }
         else {
           if (timing.error) throw Error(timing.error)
@@ -249,16 +380,20 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
           if (multi) {
             showProgress('导演正在确认说话人…')
             const selection = await identifySpeakers(project, shot, dialogue.onscreen, c.signal)
-            match = resolveSpeakers(selection, dialogue.turns)
+            const measured = dialogue.turns.map((turn, i) => {
+              const cue = shot.dubbing?.timeline?.[i]
+              return cue && cue.end - cue.start >= 0.12 ? { ...turn, start: cue.start, end: cue.end } : turn
+            })
+            match = resolveSpeakers(selection, measured)
             if (!match.segments.length) {
               note('导演未找到能可靠匹配的说话人，已跳过口型并保留现有视频和配音。')
               return
             }
           }
           if (needsPost) {
-            showProgress('第 1 步 · 2× 补帧与超分')
+            showProgress('第 1 步 · ' + (effects.restoreFaces ? 'KEEP 人脸修复、' : '') + '2× 补帧与超分')
             base = await processVideo(shot.video, {
-              deflicker: effects.deflicker,
+              ...effects,
               upscale: true,
               interpolate: true,
             })
@@ -280,20 +415,24 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
         }
         const blob = await decode(await api<string>('sound', data, c.signal))
         if (kind === 'speech')
-          changeVoice({
-            text: text.trim(),
-            voice,
-            manualVoice: !profile,
-            voiceVersion: version,
-            narration,
-            audio: blob,
-          })
+          await voiceTake(
+            {
+              text: spokenText(text).text,
+              voice,
+              manualVoice: !profile,
+              instructed: !!singleInstruction,
+              voiceVersion: version,
+              narration,
+              audio: blob,
+            },
+            spokenText(text).note,
+          )
         else if (kind === 'music') commit({ music: { audio: blob, volume, prompt } })
         else {
-          if (base)
-            choose({ deflicker: base.deflicker, interpolate: base.interpolate, upscale: base.upscale })
+          if (base) choose(postSettings(base))
           const completed: Shot = {
             ...shot,
+            timing: undefined,
             synced: blob,
             lipSync: {
               ...timing.value,
@@ -309,6 +448,11 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
             processed: base,
           }
           save(completed)
+          if (autoTiming && status?.timing) {
+            await check(completed)
+            note(service('sync') + ' 已完成，复核结果见对白口型。')
+            return
+          }
           showProgress('导演复核口型与音轨…')
           try {
             const sheet = canReview(project)
@@ -337,9 +481,65 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
       setJob(undefined)
     }
   }
+  function effectOption([key, label, detail]: (typeof options)[number]) {
+    return (
+      <label key={key}>
+        <input
+          type="checkbox"
+          aria-label={label}
+          checked={!!effects[key]}
+          disabled={!effects[key] && !status?.postprocess?.[key]}
+          onChange={(e) => choose({ ...effects, [key]: e.target.checked })}
+        />
+        {label}
+        <small>
+          {detail}
+          {status && !status.postprocess?.[key] && ' · 不可用'}
+        </small>
+      </label>
+    )
+  }
+  const keepOptions = (
+    <>
+      <small>KEEP 仅限非商业用途（S-Lab License 1.0），商用请另获授权。</small>
+      {effects.restoreFaces && (
+        <div className="snd-row snd-keep">
+          <label>
+            修复强度
+            <input
+              aria-label="人脸修复强度"
+              type="range"
+              min="0.1"
+              max="1"
+              step="0.01"
+              value={faceStrength(effects)}
+              disabled={!status?.postprocess?.restoreFaces}
+              onChange={(e) => choose({ ...effects, faceStrength: +e.target.value })}
+            />
+            {Math.round(faceStrength(effects) * 100)}%
+          </label>
+          <small>
+            在补帧和超分前只修复可稳定跟踪的脸。过小、遮挡或侧转的脸可能跳过。强度过高可能改变五官。
+          </small>
+        </div>
+      )}
+      {status &&
+        !status.postprocess?.restoreFaces &&
+        (panel === 'sound' || !status.postprocess?.detail?.includes('npm run local:keep')) && (
+          <small className={effects.restoreFaces ? 'warn' : ''}>
+            KEEP 未就绪。运行 <code>npm run local:keep</code> 后刷新组件，或不勾选人脸修复。
+          </small>
+        )}
+    </>
+  )
+  const report = shot.processed?.faceReport
+  const faceResult = report && (
+    <small className={skippedFaceRepair(report) ? 'warn' : ''}>{faceSummary(report)}</small>
+  )
   function action(kind: SoundTool, disabled: boolean) {
     const Icon = controls[kind]
     let component = status?.[kind]
+    if (kind === 'speech' && singleInstruction) component = status?.instructed
     if (kind === 'speech' && reference) component = status?.clone
     if (kind === 'speech' && selectedPreset?.source === 'Kokoro') component = status?.kokoro
     if (kind === 'speech' && multi)
@@ -392,7 +592,7 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
       <div className="snd">
         <div className="snd-info">
           <span>
-            本机渲染 · 镜头 {index + 1} · {shot.seconds} 秒
+            本机渲染 · 镜头 {index + 1} · {+clipSeconds.toFixed(2)} 秒
           </span>
           <button className="pr-btn" disabled={!!busy} onClick={() => scan((x) => x + 1)}>
             刷新组件
@@ -417,24 +617,8 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
             {shot.lipSync?.afterPost && (
               <small className="warn">重新处理或撤销增强会清除基于当前增强画面的口型。</small>
             )}
-            <div className="snd-effects">
-              {options.map(([key, label, detail]) => (
-                <label key={key}>
-                  <input
-                    type="checkbox"
-                    aria-label={label}
-                    checked={effects[key]}
-                    disabled={!effects[key] && !status?.postprocess?.[key]}
-                    onChange={(e) => choose({ ...effects, [key]: e.target.checked })}
-                  />
-                  {label}
-                  <small>
-                    {detail}
-                    {status && !status.postprocess?.[key] && ' · 不可用'}
-                  </small>
-                </label>
-              ))}
-            </div>
+            <div className="snd-effects">{options.map(effectOption)}</div>
+            {keepOptions}
             {action('postprocess', !canProcess)}
             {shot.processed && result && (
               <>
@@ -442,6 +626,7 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
                   <strong>已应用</strong>
                   <small>{postSummary(shot.processed)}</small>
                 </div>
+                {faceResult}
                 <video
                   key={String(before)}
                   className="snd-preview"
@@ -491,6 +676,89 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
             </div>
             <fieldset disabled={!!busy}>
               <legend>{multi ? '分段配音' : '镜头配音'}</legend>
+              {(shot.voiceDirection || shot.intonation) && (
+                <small>
+                  分镜表演 · {[shot.voiceDirection, shot.intonation].filter(Boolean).join(' · ')}
+                  {delivery !== 'auto' && '（使用手选语气）'}
+                </small>
+              )}
+              <div className="snd-row">
+                <label>配音语气</label>
+                <select
+                  aria-label="配音语气"
+                  value={delivery}
+                  onChange={(e) => selectDelivery(e.target.value as DeliveryChoice)}
+                >
+                  <option value="auto">
+                    跟随导演与剧情
+                    {!multi &&
+                      ' · ' +
+                        deliveries[
+                          deliveryFor(
+                            shot,
+                            text,
+                            narration,
+                            'auto',
+                            spokenText(text).note ||
+                              shot.dubbing?.deliveryNote ||
+                              spokenText(shot.dialogue).note,
+                          )
+                        ]}
+                  </option>
+                  {Object.entries(deliveries).map(([key, name]) => (
+                    <option key={key} value={key}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+                {shot.dubbing && !imported && (
+                  <button className="pr-btn" disabled={stale} onClick={() => void make('acting')}>
+                    应用到现有配音
+                  </button>
+                )}
+              </div>
+              <small>
+                可在台词前写（惊慌）或（低声）。提示不朗读。按原声调整音高、轻重与收尾，时长不变，选择原声可恢复。
+              </small>
+              <div className="snd-row">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={instructed}
+                    disabled={!status?.instructed?.ready}
+                    onChange={(e) => setDirection(e.target.checked)}
+                  />
+                  千问 1.7B 语气指令
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={wantAlignment && !!status?.align?.ready}
+                    disabled={!status?.align?.ready}
+                    onChange={(e) => setAlignment(e.target.checked)}
+                  />
+                  逐词对齐
+                </label>
+              </div>
+              <small>
+                {status?.instructed?.ready ? '语气指令仅用于千问预设音色。' : '未启用 1.7B，使用原配音流程。'}
+                {status?.align?.ready
+                  ? '对齐失败时使用实测发声区间。'
+                  : '本机未启用对齐模型，按实际发声区间计时。'}
+              </small>
+              {oldRecording ? (
+                <small className="warn">{oldRecording}</small>
+              ) : (
+                changedTone && <small>表演要求已变化，下次使用配音时会从原声重新处理。</small>
+              )}
+              {shot.dubbing?.timeline?.map((line, i) => (
+                <small key={i}>
+                  {line.name || (line.offscreen ? '旁白' : '对白')} · {line.start.toFixed(2)}–
+                  {line.end.toFixed(2)} 秒 ·{' '}
+                  {line.words?.length ? '逐词对齐' : line.phrases?.length ? '实测发声' : '原始时码'}
+                  {line.offscreen && ' · 画外音'}
+                </small>
+              ))}
               {multi ? (
                 <DialogueEditor dialogue={dialogue} cast={cast} />
               ) : (
@@ -593,7 +861,9 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
                       录音长于镜头，预览和导出将在镜头结束时截断。请精简配音文本后重新生成。
                     </small>
                   )}
-                  {stale && <small>文字或音色已修改，请重新生成配音以应用变化。</small>}
+                  {stale && !oldRecording && !imported && (
+                    <small>文字或音色已修改，请重新生成配音以应用变化。</small>
+                  )}
                   <small>
                     有配音的镜头会静音原声。重新生成或移除配音会清除旧口型及基于该口型的画面增强。
                   </small>
@@ -602,6 +872,53 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
             </fieldset>
             <fieldset disabled={!!busy}>
               <legend>对白口型</legend>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={autoTiming}
+                  onChange={(e) => {
+                    setAutoTiming(e.target.checked)
+                    save({ autoTiming: e.target.checked })
+                  }}
+                />{' '}
+                导演自动检查并校准口型
+              </label>
+              <small>
+                画面和角色配音齐全后逐帧对照开合节奏。人声仅在本机分析。
+                {project.agents.director !== 'demo' &&
+                  '导演会收到对白、时码' +
+                    (canReview(project) && shot.timingVision !== false ? '和抽帧' : '') +
+                    '，可能消耗额度。'}{' '}
+                复测无改善则保留原片。
+              </small>
+              {status?.timing?.ready === false && <small className="warn">{status.timing.detail}</small>}
+              <div className="snd-row">
+                <button
+                  className="pr-btn"
+                  disabled={
+                    !shot.video || !shot.dubbing || shot.dubbing.narration || shot.videoSource === 'demo'
+                  }
+                  onClick={() => void make('timing')}
+                >
+                  检查并校准本镜
+                </button>
+                {calibrated && (
+                  <button className="pr-btn" onClick={() => save({ timing: undefined })}>
+                    撤销自动校准
+                  </button>
+                )}
+              </div>
+              {shot.timing && <TimingLines report={shot.timing} />}
+              {calibrated && uncalibrated && speech && (
+                <LipPreview
+                  source={uncalibrated}
+                  result={calibrated}
+                  calibrated
+                  speech={shot.timing?.embeddedSpeech ? undefined : speech}
+                  enhanced={false}
+                />
+              )}
+              {busy && progress && <small role="status">{progress}</small>}
               {multi ? (
                 <>
                   <strong>LatentSync 1.6 · 导演自动分段</strong>
@@ -684,21 +1001,33 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
                         checked={useEnhanced}
                         onChange={(e) => setUseEnhanced(e.target.checked)}
                       />
-                      {clean?.upscale && clean.interpolate ? '在增强片上同步' : '先超分、补帧，再同步口型'}
+                      {reusable ? '在增强片上同步' : '先超分、补帧，再同步口型'}
                     </label>
                     <small>
                       {enhanced
                         ? postSummary(enhanced) + ' · 复用干净底片'
                         : needsPost
-                          ? '从原片自动完成 2× 补帧、2× 超分，再同步。'
+                          ? '从原片自动完成' +
+                            (effects.restoreFaces ? ' KEEP 人脸修复、' : '') +
+                            ' 2× 补帧、2× 超分，再同步。'
                           : '本次直接使用原片。'}
                     </small>
                   </div>
-                  {needsPost && status && !postReady && (
-                    <small className="warn">
-                      请运行 npm run local:postprocess 安装增强组件并刷新，或取消勾选使用原片。
-                    </small>
+                  {autoEnhance && (
+                    <>
+                      <div className="snd-effects">{effectOption(keepOption)}</div>
+                      {keepOptions}
+                      {enhanced && faceResult}
+                    </>
                   )}
+                  {needsPost &&
+                    status &&
+                    !postReady &&
+                    !(effects.restoreFaces && !status.postprocess?.restoreFaces) && (
+                      <small className="warn">
+                        请运行 npm run local:postprocess 安装增强组件并刷新，或取消勾选使用原片。
+                      </small>
+                    )}
                 </>
               )}
               {oldTools && (

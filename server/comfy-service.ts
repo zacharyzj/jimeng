@@ -4,6 +4,7 @@ import { existsSync, closeSync, lstatSync, mkdirSync, openSync, readdirSync, rea
 import { join } from 'node:path'
 import { componentRoot } from './component-root.ts'
 import { wan14Files, wanFiles } from './comfy-workflow.ts'
+import { soundFiles } from './wan-sound.ts'
 import { imageFiles } from './comfy-image-workflow.ts'
 
 // The desktop launcher uses only a registered installation. Separately
@@ -62,6 +63,24 @@ export function installed(only14 = false) {
   return hasComfyModels(join(comfy, 'models'), verifiedLoader(comfy), only14)
 }
 
+function hasSoundModel(models: string) {
+  return [
+    join(models, 'diffusion_models', soundFiles.unet),
+    join(models, 'text_encoders', soundFiles.clip),
+    join(models, 'vae', soundFiles.vae),
+    join(models, 'audio_encoders', soundFiles.audio),
+    join(models, 'loras', soundFiles.fast),
+  ].every(existsSync)
+}
+export function soundProfileAvailable() {
+  return (
+    !managed &&
+    !!home &&
+    existsSync(python) &&
+    existsSync(join(comfy, 'main.py')) &&
+    hasSoundModel(join(comfy, 'models'))
+  )
+}
 export function hasComfyModels(models: string, gguf: boolean, only14 = false) {
   const complete = (files: { clip: string; vae: string }, ...unets: string[]) =>
     [
@@ -71,11 +90,12 @@ export function hasComfyModels(models: string, gguf: boolean, only14 = false) {
     ].every(existsSync)
   return (
     (!only14 && [wanFiles, ...Object.values(imageFiles)].some((files) => complete(files, files.unet))) ||
+    (!only14 && hasSoundModel(models)) ||
     (gguf && complete(wan14Files, wan14Files.high, wan14Files.low))
   )
 }
 
-export function comfyArgs(dir: string, port = 8188) {
+export function comfyArgs(dir: string, port = 8188, sound = false) {
   if (port !== 8188 && port !== 8000) throw Error('ComfyUI 端口仅支持 8188 或 8000。')
   const args = [
     '-s',
@@ -96,7 +116,8 @@ export function comfyArgs(dir: string, port = 8188) {
     '--disable-dynamic-vram',
     '--disable-async-offload',
     '--reserve-vram',
-    '1.5',
+    sound ? '4.5' : '1.5',
+    ...(sound ? ['--disable-cuda-malloc'] : []),
     '--cache-none',
     '--disable-pinned-memory',
   ]
@@ -125,11 +146,7 @@ export function comfyArgs(dir: string, port = 8188) {
   return args
 }
 
-export function launchComfy(background: boolean, port = 8188) {
-  if (!installed()) throw Error('请先安装本机图片或视频模型，桌面版需运行 npm run local:link 并重启。')
-  if (managed && managedPort !== port) throw Error('请等当前任务完成后重启幕序，让本机 ComfyUI 加载新节点。')
-  if (managed) return managed
-  const log = background ? openSync(join(home, '..', 'comfy.log'), 'a') : undefined
+export function comfyEnvironment() {
   // Avoid passing model credentials, external proxy settings and tool hooks.
   const env: NodeJS.ProcessEnv = { PYTHONUTF8: '1', HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1' }
   for (const name of [
@@ -151,10 +168,18 @@ export function launchComfy(background: boolean, port = 8188) {
   ]) {
     if (process.env[name]) env[name] = process.env[name]
   }
+  return env
+}
+
+export function launchComfy(background: boolean, port = 8188, sound = false) {
+  if (!installed()) throw Error('请先安装本机图片或视频模型，桌面版需运行 npm run local:link 并重启。')
+  if (managed && managedPort !== port) throw Error('请等当前任务完成后重启幕序，让本机 ComfyUI 加载新节点。')
+  if (managed) return managed
+  const log = background ? openSync(join(home, '..', 'comfy.log'), 'a') : undefined
   try {
-    const child = spawn(python, comfyArgs(comfy, port), {
+    const child = spawn(python, comfyArgs(comfy, port, sound), {
       cwd: home,
-      env,
+      env: comfyEnvironment(),
       windowsHide: true,
       stdio: log === undefined ? 'inherit' : ['ignore', log, log],
     })

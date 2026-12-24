@@ -6,6 +6,7 @@ import {
   Clapperboard,
   FileText,
   FolderOpen,
+  FileVideo,
   House,
   LoaderCircle,
   PanelLeft,
@@ -22,7 +23,8 @@ import { Settings } from './Settings.tsx'
 import { Canvas } from './Canvas.tsx'
 import { Library } from './Library.tsx'
 import { api, message } from './api.ts'
-import { loadModelDefaults } from './agentSettings.ts'
+import { loadAgentDefaults, loadModelDefaults } from './agentSettings.ts'
+import { readCut } from './cutImport.ts'
 import type { ApiSection, Connections } from './api.ts'
 import { Conflict, loadLocal, removeProject, removeStyle, saveProject, saveStyle } from './store.ts'
 import type { Project, Style } from './types.ts'
@@ -58,11 +60,21 @@ function App() {
   const [query, setQuery] = useState('')
   const [hint, setHint] = useState('')
   const timer = useRef<number>(0)
+  const waiters = useRef(new Map<string, Array<(ok: boolean) => void>>())
+  function checkpoint(id: string) {
+    if (!saving.current.has(id)) return Promise.resolve(true)
+    return new Promise<boolean>((resolve) =>
+      waiters.current.set(id, [...(waiters.current.get(id) ?? []), resolve]),
+    )
+  }
   const saving = useRef(new Map<string, Project>())
   const inCanvas = opened.includes(page)
+  const importInput = useRef<HTMLInputElement>(null)
+  const [reading, setReading] = useState(false)
   const section = menu.find(([id]) => id === page)
   const SectionIcon = section?.[2] || House
   const sorted = [...projects].sort((a, b) => b.updated - a.updated)
+  const linked = inCanvas ? sorted.find((item) => item.sourceProjectId === page) : undefined
   function notify(text: string) {
     setHint(text)
     clearTimeout(timer.current)
@@ -141,10 +153,14 @@ function App() {
         if (queue.get(p.id) === current) queue.delete(p.id)
       }
       setSaves((last) => ({ ...last, [p.id]: '已保存' }))
+      waiters.current.get(p.id)?.forEach((resolve) => resolve(true))
     } catch (error) {
       queue.delete(p.id)
+      waiters.current.get(p.id)?.forEach((resolve) => resolve(false))
       setSaves((last) => ({ ...last, [p.id]: '未保存' }))
       notify(error instanceof Conflict ? error.message : '本地保存失败，请导出重要内容并检查可用空间。')
+    } finally {
+      waiters.current.delete(p.id)
     }
   }
   function commit(p: Project) {
@@ -163,9 +179,30 @@ function App() {
     if (page === id) setPage('studio')
   }
   function create(p: Project, generate: boolean) {
+    const imported = p.cutId && projects.find((item) => item.cutId === p.cutId)
+    if (imported) {
+      open(imported.id)
+      notify('已打开导入过的成片工程，保留本地修改。')
+      return
+    }
     commit(p)
+    if (p.cutId) {
+      const missing = p.assets.filter((item) => !item.image).length
+      if (missing) notify('已导入独立成片工程。文件中有 ' + missing + ' 项资产只有描述，可在资产页补图。')
+    }
     if (generate) setInitial(p.id)
     open(p.id)
+  }
+  async function importCut(file?: File) {
+    if (!file || reading) return
+    setReading(true)
+    try {
+      create(await readCut(file, loadAgentDefaults()), false)
+    } catch (error) {
+      notify(message(error))
+    } finally {
+      setReading(false)
+    }
   }
   async function duplicate(p: Project) {
     const copy = { ...p, id: crypto.randomUUID(), title: p.title + '（副本）', updated: Date.now() }
@@ -302,6 +339,44 @@ function App() {
             <Plus />
           </button>
           <div className="spacer" />
+          {inCanvas && (
+            <>
+              {linked && (
+                <button
+                  type="button"
+                  className="btn cut-entry"
+                  aria-label="打开成片版"
+                  title={'打开成片版 · ' + linked.title}
+                  onClick={() => open(linked.id)}
+                >
+                  <Clapperboard size={16} />
+                  <span>打开成片版</span>
+                </button>
+              )}
+              <input
+                ref={importInput}
+                hidden
+                type="file"
+                accept=".muxucut"
+                onChange={(e) => {
+                  const file = e.currentTarget.files?.[0]
+                  e.currentTarget.value = ''
+                  void importCut(file)
+                }}
+              />
+              <button
+                type="button"
+                className="btn cut-entry"
+                aria-label="导入成片工程"
+                title="导入 .muxucut，单独打开剪辑，保留当前项目"
+                disabled={reading}
+                onClick={() => importInput.current?.click()}
+              >
+                <FileVideo size={16} />
+                <span>{reading ? '导入中…' : '导入成片工程'}</span>
+              </button>
+            </>
+          )}
           <button className="model-status" onClick={() => configure()} title="查看模型接入情况">
             <span className={connections ? 'dot' : 'dot wait'} />
             {connections ? '本地工作区' : '连接中'}
@@ -396,6 +471,7 @@ function App() {
                         p={p}
                         visible={page === id}
                         commit={commit}
+                        checkpoint={() => checkpoint(id)}
                         duplicate={() => void duplicate(p)}
                         initial={initial === id}
                         started={() => setInitial('')}

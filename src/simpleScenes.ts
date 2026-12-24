@@ -1,10 +1,10 @@
-import { mediaAgent } from './media.ts'
+import { usesLocalVideo } from './media.ts'
 import type { Project, Task } from './types.ts'
 
 type SceneSettings = Pick<Project, 'simpleScenes' | 'mediaAgents' | 'media'>
 
 export function simpleScenesEnabled(p: SceneSettings): boolean {
-  return p.simpleScenes === true && mediaAgent(p, 'video').provider === 'comfyui'
+  return p.simpleScenes === true && usesLocalVideo(p)
 }
 
 const principles =

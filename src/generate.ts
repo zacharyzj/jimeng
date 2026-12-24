@@ -1,19 +1,51 @@
+import { activeAmbience, addAmbience } from './shotAmbience.ts'
+import {
+  acceptTake,
+  assess,
+  blobKey,
+  changeTake,
+  newSeed,
+  receipt,
+  reworkReason,
+  lipRepair,
+  shotKey,
+  snapshot,
+  type RenderRun,
+} from './localTake.ts'
+import { prepareVoiceForVideo, shotTimeline } from './shotTimeline.ts'
+import { h3ContinueFrame } from './h3Continuity.ts'
+import { physicalCue } from './physicalContinuity.ts'
+import { performedMotion, voiceStages } from './voiceDirection.ts'
+import { boundarySheet } from './videoQuality.ts'
 import { api, message } from './api.ts'
 import { renderCloudVideo } from './cloudVideo.ts'
 import type { CloudJob, CustomVideoSettings } from './customVideo.ts'
 import { planFrame } from './autoFrame.ts'
+import { checkBeforeVideo, frameRecomposition, frameProof, inspectCandidate } from './firstFrameReview.ts'
+import { frameInputs } from './faceCard.ts'
 import { videoContext } from './shotDesign.ts'
 import { directVideo, directionKey, type VideoDirection } from './videoDirector.ts'
 import { inspectVideo } from './videoQuality.ts'
 import { auditStoryboard } from './directorReview.ts'
-import { reviewVideo, type VideoQuality } from './videoReview.ts'
+import { calibrateShot, wanSpeechCue } from './lipTiming.ts'
+import { canReview, reviewVideo, type VideoQuality } from './videoReview.ts'
 import { planVideos, videoJob } from './videoPlan.ts'
 import { demoResult } from './demo.ts'
 import { readDataURL } from './importFiles.ts'
 import { previewImage, previewVideo } from './preview.ts'
 import { buildPrompt, imagePrompt, parseResult, videoPrompt } from './skills.ts'
 import { hasBody, record } from './project.ts'
-import { mediaAgent, wanAcceleration } from './media.ts'
+import { previousMotion, continuityFrames, screenSpeech, wanInputs } from './wanSound.ts'
+import {
+  h3Model,
+  wanSoundModel,
+  mediaAgent,
+  shotVideoAgent,
+  usesLocalVideo,
+  comfyVideoModels,
+  wanAcceleration,
+  supportsLightX2V,
+} from './media.ts'
 import { canReuseImage, sameLook, planImages, type ImageUnit } from './imagePlan.ts'
 import { outfitSheet, splitOutfitSheet } from './outfitSheet.ts'
 import {
@@ -35,17 +67,31 @@ export type Step = {
   label: string
   unit?: ImageUnit
   vision?: boolean
+  autoTiming?: boolean
   previewFrame?: boolean
+  frameCheck?: boolean
+  frameMetrics?: boolean
+  durable?: boolean
+  recover?: boolean
+  localSeed?: number
+  localModel?: string
+  h3Audio?: boolean
+  h3Continuity?: boolean
+  autoRework?: boolean
   cloudJob?: CloudJob
 }
 type GenerationHooks = {
   customImageReferences?: boolean
   customVideo?: CustomVideoSettings
   onCloudTask?: (job: CloudJob) => void
-  onStage?: (stage: 'director' | 'frame' | 'video' | 'quality' | 'review') => void
+  onFrameCheck?: (report: import('./firstFrameReview.ts').FirstFrameReport) => void
+  onStage?: (
+    stage: 'frameCheck' | 'reframe' | 'director' | 'frame' | 'video' | 'quality' | 'review' | 'timing',
+  ) => void
   onDirection?: (direction: VideoDirection) => void
   onFrame?: (frame: string, key: string) => void
   confirmFrame?: (frame: string, direction: VideoDirection) => Promise<'use' | 'redo'>
+  onLocalRun?: (s: Shot) => Promise<void>
   onRendered?: (shot: Shot) => void
   onStoryboard?: (episodes: Project['episodes'], done: number, total: number) => void
 }
@@ -63,7 +109,14 @@ export function imageSteps(p: Project, index: number, units: ImageUnit[]): Step[
 function roleFor(action: Task) {
   return action === 'analyze' ? 'analyst' : action === 'shots' ? 'director' : 'writer'
 }
-export function providerFor(p: Project, action: Action): Provider | MediaProvider {
+export function providerFor(p: Project, action: Action, step?: Step): Provider | MediaProvider {
+  if (action === 'video' && step) {
+    if (step.recover) return 'comfyui'
+    return shotVideoAgent(
+      p,
+      p.episodes[step.index]?.shots.find((s) => s.id === step.id),
+    ).provider
+  }
   if (action === 'image' || action === 'video') return mediaAgent(p, action).provider
   return p.agents[roleFor(action)]
 }
@@ -142,11 +195,18 @@ async function videoBlob(data: string) {
 
 export async function composeFrame(p: Project, prompt: string, picked: Asset[], signal: AbortSignal) {
   signal.throwIfAborted()
-  const refs = await mediaRefs(picked.map(visualRef))
+  const { images, notes } = await frameInputs(picked.map(visualRef), picked, p.portrait, signal)
+  const refs = await mediaRefs(images)
   signal.throwIfAborted()
   const frame = await api(
     'image',
-    { provider: 'comfyui', model: 'flux-2-klein-4b', ratio: p.ratio, prompt, refs },
+    {
+      provider: 'comfyui',
+      model: 'flux-2-klein-4b',
+      ratio: p.ratio,
+      prompt: [prompt, ...notes].join('\n'),
+      refs,
+    },
     signal,
   )
   signal.throwIfAborted()
@@ -162,7 +222,7 @@ async function produce(
   hooks?: GenerationHooks,
 ): Promise<Partial<Project>> {
   const { action, index, id } = step
-  const provider = providerFor(p, action)
+  const provider = providerFor(p, action, step)
   if (action === 'image') {
     const agent = mediaAgent(p, 'image')
     const textOnly =
@@ -255,9 +315,29 @@ async function produce(
   if (action === 'video') {
     const episode = p.episodes[index]
     const pos = episode?.shots.findIndex((s) => s.id === id)
-    const shot = episode?.shots[pos]
-    if (!shot) throw Error('找不到本次生成的镜头，请重新选择。')
-    const agent = mediaAgent(p, 'video')
+    const original = episode?.shots[pos]
+    if (!original) throw Error('找不到本次生成的镜头，请重新选择。')
+    if (original.pendingRun && !step.recover) throw Error('本镜已有本机任务，请先找回原任务。')
+    const recovered = step.recover ? original.pendingRun : undefined
+    if (step.recover && !recovered) throw Error('没有待找回的本机任务。')
+    const agent = shotVideoAgent(p, original)
+    if (!recovered && provider === 'comfyui') {
+      // A confirmed tier takes priority over the legacy optional action router.
+      if (step.localModel && !p.mediaAgents?.premiumVideo && !original.tierOverride) {
+        agent.model = step.localModel
+        if (!supportsLightX2V(agent)) delete agent.lightx2v
+      }
+      const model = comfyVideoModels.find((m) => m.id === (agent.model || comfyVideoModels[0].id))
+      if (!model || !model.resolutions.includes(agent.resolution || '480p'))
+        throw Error('本镜模型或分辨率不受支持，请检查分级设置。')
+    }
+    if (step.cloudJob && provider !== 'customVideo')
+      throw Error('本镜仍有关联的自定义视频任务，请先核对服务设置。')
+    const prepared =
+      provider === 'comfyui' && !recovered ? await prepareVoiceForVideo(p, original, signal) : original
+    const shot = recovered
+      ? prepared
+      : { ...prepared, cues: prepared.cues?.filter((c) => c.source === 'plan') }
     const sampling = wanAcceleration(agent, 'video', shot)
     const cloud = provider === 'customVideo' ? hooks?.customVideo : undefined
     if (provider === 'customVideo' && !cloud) throw Error('请先配置自定义视频 API。')
@@ -266,13 +346,39 @@ async function produce(
     const framed = provider === 'comfyui' || cloud?.mode === 'image'
     let source: Shot = { ...shot, direction: undefined, draftDirection: undefined }
     let video: Blob
+    let videoWanCue: string | undefined
+    let videoWanEnd: boolean | undefined
+    let controls: Awaited<ReturnType<typeof wanInputs>> | undefined
+    let prompt = ''
+    let continued = false
+    let run = recovered
+    let submit: ((reason?: string) => Promise<Blob>) | undefined
+    let base = original
+    if (!recovered && provider === 'comfyui' && agent.model === wanSoundModel.id) {
+      controls = await wanInputs(shot, episode.shots[pos - 1], p.ratio, signal)
+    }
+    let h3Speech: string | undefined
+    if (!recovered && provider === 'comfyui' && agent.model === h3Model.id && step.h3Audio) {
+      h3Speech = await screenSpeech(shot)
+      signal.throwIfAborted()
+      if (!h3Speech) throw Error('当前镜头的画内配音已变更，请核对配音或关闭 H3 配音引导。')
+    }
     const render = async (request: { job: CloudJob } | { prompt: string; frame?: string }) => {
       if (!cloud) throw Error('视频服务已变动，请重新选择。')
       const { data, job } = await renderCloudVideo(p, shot, cloud, signal, request, hooks?.onCloudTask)
       source = { ...source, videoReceipt: job.token, seconds: job.seconds }
       return videoBlob(data)
     }
-    if (step.cloudJob) {
+    if (recovered) {
+      hooks?.onStage?.('video')
+      const status = await receipt(recovered.id, 'fetch', signal)
+      if (status.state !== 'done' || !status.video)
+        throw Error(status.detail || '原任务尚未完成，未重新投递。')
+      run = { ...recovered, recipe: status.recipe }
+      video = await videoBlob(status.video)
+      source.direction = run.direction
+      step = { ...step, vision: run.vision && run.director === p.agents.director, autoTiming: run.autoTiming }
+    } else if (step.cloudJob) {
       hooks?.onStage?.('video')
       source.direction = shot.draftDirection ?? shot.direction
       video = await render({ job: step.cloudJob })
@@ -296,35 +402,107 @@ async function produce(
           hooks?.onDirection?.(source.direction)
         }
       }
-      let prompt: string
       let refs: Reference[]
       if (framed) {
         let frame = shot.firstFrame
-        if (!frame || (!cloud && shot.autoFrameKey !== undefined)) {
-          const plan = planFrame(p, visible, instruction, designs, source.direction)
-          let redraw = !frame || plan.key !== shot.autoFrameKey
-          for (;;) {
-            if (!frame || redraw) {
-              hooks?.onStage?.('frame')
-              frame = await composeFrame(p, plan.prompt, plan.picked, signal)
-            }
+        const userLocked = !!shot.firstFrame && shot.autoFrameKey === undefined && !shot.storyFirst
+        const canRedraw = !cloud && !userLocked
+        const plan = planFrame(p, visible, instruction, designs, source.direction)
+        if (!cloud && agent.model === h3Model.id && step.h3Continuity) {
+          const tail = await h3ContinueFrame(shot, episode.shots[pos - 1], signal)
+          if (tail) {
+            frame = await readDataURL(tail)
             signal.throwIfAborted()
-            if (!step.previewFrame) break
-            if (!hooks?.confirmFrame) throw Error('缺少首帧确认窗口，已停止提交视频。')
-            const choice = await hooks.confirmFrame(frame, source.direction!)
-            signal.throwIfAborted()
-            if (choice === 'use') break
-            redraw = true
-          }
-          if (redraw) {
-            source = { ...source, firstFrame: frame, autoFrameKey: plan.key }
-            // Only an accepted frame can replace the last one on disk.
-            hooks?.onFrame?.(frame, plan.key)
-            signal.throwIfAborted()
+            continued = true
           }
         }
+        let redraw =
+          !frame ||
+          (!continued && !cloud && shot.autoFrameKey !== undefined && plan.key !== shot.autoFrameKey)
+        let changedFrame = false
+        let reviewPrompt = plan.prompt
+        const draw = async (prompt: string, retry: boolean, picked = plan.picked) => {
+          reviewPrompt = prompt
+          hooks?.onStage?.(retry ? 'reframe' : 'frame')
+          const prepared = await composeFrame(p, prompt, picked, signal)
+          signal.throwIfAborted()
+          changedFrame = true
+          continued = false
+          return prepared
+        }
+        for (;;) {
+          if (!frame || redraw) frame = await draw(plan.prompt, false)
+          signal.throwIfAborted()
+          if (step.frameCheck) {
+            const vision = !!step.vision && canReview(p)
+            const checked = await checkBeforeVideo({
+              initial: frame,
+              signal,
+              async review(candidate, attempts) {
+                hooks?.onStage?.('frameCheck')
+                const evidence = await frameProof(candidate, step.frameMetrics !== false, vision, signal)
+                return inspectCandidate(
+                  p,
+                  visible,
+                  agent.resolution || (cloud ? '' : '480p'),
+                  reviewPrompt,
+                  candidate,
+                  evidence,
+                  vision,
+                  attempts,
+                  signal,
+                )
+              },
+              onReport: hooks?.onFrameCheck,
+              redraw: canRedraw
+                ? (report) => {
+                    const next = frameRecomposition(plan, report, visible)
+                    return draw(next.prompt, true, next.picked)
+                  }
+                : undefined,
+            })
+            frame = checked.image
+            source.frameReview = checked.report
+          }
+          if (!step.previewFrame || !canRedraw || (shot.storyFirst && !changedFrame && !continued)) break
+          if (!hooks?.confirmFrame) throw Error('缺少首帧确认窗口，已停止提交视频。')
+          const choice = await hooks.confirmFrame(frame, source.direction!)
+          signal.throwIfAborted()
+          if (choice === 'use') break
+          redraw = true
+        }
+        if (changedFrame) {
+          source = {
+            ...source,
+            firstFrame: frame,
+            autoFrameKey: plan.key,
+            storyFirst: undefined,
+            framesOutdated: !!shot.keyFrame,
+            frameReview: step.frameCheck ? source.frameReview : undefined,
+          }
+          // Only an accepted frame can replace the last one on disk.
+          hooks?.onFrame?.(frame, plan.key)
+          signal.throwIfAborted()
+        }
         refs = [{ type: 'image', name: '镜头首帧', data: frame }]
+        if (provider === 'comfyui' && supportsLightX2V(agent) && shot.wanEndFrame) {
+          refs.push({ type: 'image', name: '指定尾帧', data: shot.wanEndFrame })
+          videoWanEnd = true
+        }
         prompt = source.direction!.motion
+        if (provider === 'comfyui' && step.frameCheck && !shot.videoPrompt?.trim()) {
+          prompt = [prompt, physicalCue(visible, undefined, source.frameReview?.summary)]
+            .filter(Boolean)
+            .join(' ')
+        }
+        if (provider === 'comfyui' && agent.model === h3Model.id && (continued || voiceStages(shot))) {
+          const plan = performedMotion(shot, prompt, continued)
+          prompt = plan.prompt
+          videoWanCue = plan.cue || undefined
+        } else if (provider === 'comfyui' && (!controls || controls.speech) && shot.dubbing) {
+          videoWanCue = (await wanSpeechCue(shot, !!controls)) || undefined
+          if (videoWanCue) prompt = controls ? videoWanCue + ' ' + prompt : prompt + ' ' + videoWanCue
+        }
       } else {
         refs = cloud
           ? []
@@ -341,60 +519,302 @@ async function produce(
       signal.throwIfAborted()
       refs = await mediaRefs(refs)
       signal.throwIfAborted()
-      video = cloud
-        ? await render({ prompt, frame: refs[0]?.data })
-        : await api(
+      if (provider === 'comfyui' && step.durable && hooks?.onLocalRun) {
+        const seed = step.localSeed ?? newSeed()
+        const prev = episode.shots[pos - 1]
+        submit = async (reason) => {
+          const previousId = run?.id
+          const id = crypto.randomUUID()
+          const v = controls
+            ? {
+                speech: !!controls.speech,
+                pose: !!controls.pose,
+                motion: !!controls.motion,
+                speechStrength: controls.speechStrength,
+                poseStrength: controls.poseStrength,
+              }
+            : undefined
+          run = {
+            id,
+            seed,
+            model: agent.model || 'wan2.2-ti2v-5b',
+            resolution: agent.resolution || '480p',
+            prompt,
+            ratio: p.ratio,
+            seconds: shot.seconds,
+            created: Date.now(),
+            attempt: reason ? 1 : 0,
+            reason,
+            parent: previousId,
+            sourceTake: continued
+              ? prev?.renderRun?.id
+              : v?.motion
+                ? prev?.video === previousMotion(shot, prev)
+                  ? prev?.renderRun?.id
+                  : prev?.lastApproved?.renderRun?.id
+                : undefined,
+            inputKey: await shotKey(p, source),
+            performance: shotTimeline(source),
+            dialogue: source.dialogue,
+            voice: source.dubbing?.voice,
+            voiceVersion: source.dubbing?.voiceVersion,
+            motionFrames: v?.motion ? continuityFrames(shot, prev) : undefined,
+            voiceTurns: source.dubbing?.dialogue?.turns.map(({ name, voice, voiceVersion }) => ({
+              name,
+              voice,
+              voiceVersion,
+            })),
+            dryHash: await blobKey(source.dubbing?.dry ?? source.dubbing?.audio),
+            voiceDirection: source.voiceDirection,
+            intonation: source.intonation,
+            expectation: source.expectation,
+            vision: !!step.vision,
+            director: p.agents.director,
+            autoTiming: (step.autoTiming ?? shot.autoTiming) !== false,
+            direction: source.direction,
+            lightx2v: sampling.lightx2v,
+            end: videoWanEnd,
+            cue: videoWanCue,
+            controls: v,
+            h3Continued: continued || undefined,
+            h3Audio: agent.model === h3Model.id ? !!h3Speech : undefined,
+          }
+          await hooks.onLocalRun!({
+            ...base,
+            firstFrame: source.firstFrame,
+            autoFrameKey: source.autoFrameKey,
+            storyFirst: source.storyFirst,
+            framesOutdated: source.framesOutdated,
+            frameReview: source.frameReview,
+            dubbing: source.dubbing,
+            pendingRun: run,
+          })
+          signal.throwIfAborted()
+          const result = await api(
             'video',
-            { ...agent, ...sampling, prompt, ratio: p.ratio, seconds: shot.seconds, refs },
+            {
+              ...agent,
+              ...sampling,
+              s2v: controls,
+              h3Speech,
+              wanEnd: videoWanEnd,
+              prompt,
+              ratio: p.ratio,
+              seconds: shot.seconds,
+              refs,
+              localRun: { id, seed },
+            },
             signal,
           ).then(videoBlob)
+          const status = await receipt(id, 'status', signal)
+          run = { ...run, recipe: status.recipe }
+          return result
+        }
+        video = await submit()
+      } else
+        video = cloud
+          ? await render({ prompt, frame: refs[0]?.data })
+          : await api(
+              'video',
+              {
+                ...agent,
+                ...sampling,
+                ...(controls ? { s2v: controls } : {}),
+                ...(h3Speech ? { h3Speech } : {}),
+                ...(videoWanEnd ? { wanEnd: true } : {}),
+                prompt,
+                ratio: p.ratio,
+                seconds: shot.seconds,
+                refs,
+              },
+              signal,
+            ).then(videoBlob)
     }
-    const shots = episode.shots.slice()
-    let rendered: Shot = {
-      ...source,
-      video,
-      videoSource: provider,
-      videoLightx2v: sampling.lightx2v,
-      synced: undefined,
-      lipSync: undefined,
-      mouth: undefined,
-      processed: undefined,
-      videoOutdated: undefined,
-      quality: undefined,
-    }
-    signal.throwIfAborted()
-    if (provider !== 'demo' && typeof document !== 'undefined') {
-      // A slow or failed optional review must never cost a finished render.
-      hooks?.onRendered?.(rendered)
-      hooks?.onStage?.('quality')
-      const { report, sheet } = await inspectVideo(video, rendered, signal)
+    const changed = !!(
+      recovered &&
+      (recovered.inputKey !== (await shotKey(p, original)) ||
+        (recovered.sourceTake && recovered.sourceTake !== episode.shots[pos - 1]?.renderRun?.id))
+    )
+    for (;;) {
+      let rendered: Shot = {
+        ...source,
+        video,
+        videoSource: provider,
+        videoLightx2v: sampling.lightx2v,
+        videoS2V: controls
+          ? {
+              speech: !!controls.speech,
+              pose: !!controls.pose,
+              motion: !!controls.motion,
+              speechStrength: controls.speechStrength,
+              poseStrength: controls.poseStrength,
+            }
+          : undefined,
+        videoWanCue,
+        videoWanEnd,
+        synced: undefined,
+        timing: undefined,
+        autoTiming: step.autoTiming ?? shot.autoTiming,
+        timingVision: step.vision ?? shot.timingVision,
+        lipSync: undefined,
+        mouth: undefined,
+        processed: undefined,
+        videoOutdated: undefined,
+        quality: undefined,
+        renderRun: run,
+        pendingRun: run,
+        sourceTake: run?.sourceTake,
+        takeState: run ? 'pending' : undefined,
+        cues: shot.cues?.filter((c) => c.source === 'plan'),
+        ...(run
+          ? {
+              videoSource: 'comfyui',
+              videoS2V: run.controls,
+              videoLightx2v: run.lightx2v,
+              videoWanCue: run.cue,
+              videoWanEnd: run.end,
+            }
+          : {}),
+      }
+      if (changed) {
+        const replacement = {
+          ...original,
+          pendingRun: undefined,
+          alternative: snapshot({ ...rendered, takeState: 'uncertain', videoOutdated: true }),
+        }
+        return {
+          episodes: p.episodes.map((e, i) =>
+            i === index ? { ...e, shots: changeTake(e.shots, pos, replacement) } : e,
+          ),
+        }
+      }
+      const cache = (s: Shot) =>
+        hooks?.onRendered?.(
+          run
+            ? {
+                ...base,
+                firstFrame: source.firstFrame,
+                autoFrameKey: source.autoFrameKey,
+                storyFirst: source.storyFirst,
+                framesOutdated: source.framesOutdated,
+                frameReview: source.frameReview,
+                dubbing: source.dubbing,
+                pendingRun: run,
+                alternative: snapshot(s),
+              }
+            : s,
+        )
       signal.throwIfAborted()
-      let quality: VideoQuality = report
-      if (step.vision && sheet) {
-        hooks?.onRendered?.({ ...rendered, quality })
-        hooks?.onStage?.('review')
-        try {
-          const review = await reviewVideo(p, rendered, sheet, signal)
-          quality = { ...quality, review }
-        } catch (error) {
+      if (provider !== 'demo' && typeof document !== 'undefined') {
+        // A slow or failed optional review must never cost a finished render.
+        cache(rendered)
+        hooks?.onStage?.('quality')
+        const { report, sheet } = await inspectVideo(video, rendered, signal)
+        signal.throwIfAborted()
+        let quality: VideoQuality = report
+        if (step.vision && sheet) {
+          cache({ ...rendered, quality })
+          hooks?.onStage?.('review')
+          try {
+            const prev = episode.shots[pos - 1]
+            const evidence = await boundarySheet(prev, rendered, signal)
+            const review = await reviewVideo(p, { ...rendered, quality }, sheet, signal, evidence, prev)
+            if (review.observed?.length)
+              rendered = { ...rendered, cues: [...(rendered.cues ?? []), ...review.observed] }
+            const missingEvidence =
+              !!(
+                prev?.video &&
+                (prev.videoOutdated ||
+                  (prev.takeState && prev.takeState !== 'approved') ||
+                  prev.videoSource === 'demo' ||
+                  !evidence)
+              ) ||
+              (!evidence && !!(rendered.cues?.length || (rendered.dubbing && !rendered.dubbing.narration)))
+            quality = {
+              ...quality,
+              review:
+                missingEvidence && review.verdict === 'pass' ? { ...review, verdict: 'uncertain' } : review,
+            }
+          } catch (error) {
+            signal.throwIfAborted()
+            quality = {
+              ...quality,
+              warnings: [...quality.warnings, '导演看图复核失败，已保留视频。' + message(error)],
+            }
+          }
+        }
+        rendered = { ...rendered, quality }
+        if (rendered.autoTiming !== false) {
+          cache(rendered)
+          if (rendered.dubbing) hooks?.onStage?.('timing')
+          const timing = await calibrateShot(p, episode, pos, rendered, signal, {
+            vision: rendered.timingVision,
+            sheet,
+            samples: report.samples,
+          })
           signal.throwIfAborted()
-          quality = {
-            ...quality,
-            warnings: [...quality.warnings, '导演看图复核失败，已保留视频。' + message(error)],
+          rendered = { ...rendered, timing }
+        }
+      }
+      if (rendered.ambience) {
+        const ep = { ...episode, shots: changeTake(episode.shots, pos, rendered) }
+        if (!activeAmbience(ep, pos)) {
+          try {
+            rendered.ambience = (await addAmbience(ep, pos, signal, () => {})).shots[pos].ambience
+          } catch {
+            signal.throwIfAborted()
           }
         }
       }
-      rendered = { ...rendered, quality }
+      if (run) {
+        rendered.takeState = assess(rendered, !!step.vision)
+        const reason = step.autoRework && submit && !recovered ? reworkReason(rendered) : undefined
+        base = acceptTake(base, rendered)
+        if (reason && submit) {
+          const fix = lipRepair(rendered)
+          if (fix) {
+            const plan = performedMotion(shot, source.direction!.motion, continued, fix.kind)
+            prompt = plan.prompt
+            videoWanCue = plan.cue
+          } else if (controls && rendered.quality?.review?.issueKind === 'motion')
+            controls = { ...controls, motion: undefined }
+          else {
+            const kind = rendered.quality?.review?.issueKind
+            if (controls && kind === 'pose') controls = { ...controls, pose: undefined, poseStrength: 0 }
+            const cue = physicalCue(
+              shot,
+              kind === 'identity' || kind === 'pose' ? kind : 'action',
+              source.frameReview?.summary,
+            )
+            const extra = cue
+              .split(/(?<=\.) /)
+              .filter((part) => !prompt.includes(part))
+              .join(' ')
+            prompt = [
+              prompt,
+              extra,
+              kind === 'action' &&
+                'Show one unbroken action through contact to a clear final pose. Keep the subject and contact point in view, with natural acceleration and recoil.',
+            ]
+              .filter(Boolean)
+              .join(' ')
+          }
+          hooks?.onStage?.('video')
+          video = await submit(reason)
+          continue
+        }
+        rendered = base
+      }
+      const shots = changeTake(episode.shots, pos, rendered)
+      return { episodes: p.episodes.map((e, i) => (i === index ? { ...e, shots } : e)) }
     }
-    shots[pos] = rendered
-    return { episodes: p.episodes.map((e, i) => (i === index ? { ...e, shots } : e)) }
   }
   if (provider === 'comfyui') throw Error('ComfyUI 仅支持生成图片和视频。')
   if (provider === 'custom') throw Error('自定义图片 API 仅支持生成图片。')
   if (provider === 'customVideo') throw Error('自定义视频 API 仅支持生成视频。')
   // Limit the prompt, parser and offline planner together. Keep the project's
   // preferred shot length intact when switching back to another video service.
-  if (action === 'shots' && mediaAgent(p, 'video').provider === 'comfyui') {
+  if (action === 'shots' && usesLocalVideo(p)) {
     p = { ...p, shotLength: Math.min(p.shotLength, 5) }
   }
   if (provider === 'demo') {

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { makeProject, presets } from '../src/project.ts'
-import { steps } from '../src/generate.ts'
+import { steps, providerFor, perform } from '../src/generate.ts'
+import { h3Model, restoredMediaAgents, shotVideoAgent, wanSoundModel } from '../src/media.ts'
 import { planVideos, videoStats, type VideoItem } from '../src/videoPlan.ts'
 import type { Shot } from '../src/types.ts'
 
@@ -36,6 +37,38 @@ function project() {
   })
 }
 const ids = (items: VideoItem[]) => items.map(({ shot }) => shot.id)
+
+test('常规预演与精品本机混排时，按单镜检查时长、替换权限和目标服务', () => {
+  const p = project()
+  const local = { provider: 'comfyui' as const, model: h3Model.id, resolution: '576p' }
+  p.mediaAgents = { image: { provider: 'demo' }, video: { provider: 'demo' }, premiumVideo: local }
+  p.mediaAgents = restoredMediaAgents(p, 2)
+  const first = p.episodes[0].shots[0]
+  first.directorTier = 'premium'
+  p.episodes[2].shots[3].directorTier = 'premium'
+  const plan = planVideos(p, { range: 'all', index: 0 })
+  assert.deepEqual(ids(plan.chosen), ['one', 'three', 'seven'])
+  assert.deepEqual(ids(plan.blocked), ['eight'])
+  const jobs = steps(p, 'video', 0, undefined, true)
+  assert.deepEqual(
+    jobs.map((j) => providerFor(p, 'video', j)),
+    ['comfyui', 'demo', 'demo'],
+  )
+  assert.deepEqual(shotVideoAgent(p, first), local)
+  first.tierOverride = 'standard'
+  assert.equal(shotVideoAgent(p, first).provider, 'demo')
+  assert.deepEqual(ids(planVideos(p, { range: 'all', index: 0 }).chosen), ['three', 'seven'])
+  assert.deepEqual(shotVideoAgent(p, p.episodes[2].shots[3]), local)
+})
+
+test('精品的不支持组合在本机生成前报错，旧动作路由不能绕过分级设置', async () => {
+  const p = project()
+  const s = p.episodes[0].shots[2]
+  s.tierOverride = 'premium'
+  p.mediaAgents!.premiumVideo = { provider: 'comfyui', model: wanSoundModel.id, resolution: '720p' }
+  const job = { ...steps(p, 'video', 0, s.id)[0], localModel: h3Model.id }
+  await assert.rejects(perform(p, job, '', new AbortController().signal), /模型或分辨率不受支持/)
+})
 
 test('本机任务可按镜头选择，按集补齐或全剧只替换预演，按分镜顺序提交', () => {
   const p = project()

@@ -10,6 +10,7 @@ import type {
   MediaProvider,
   Project,
   Shot,
+  ShotTier,
 } from './types.ts'
 
 type MediaModel = { id: string; label: string; resolutions: string[]; status?: ComfyModelStatus }
@@ -34,7 +35,25 @@ export const wan14Model = {
   label: 'Wan 2.2 I2V A14B Q4_K_M',
   resolutions: ['480p', '720p'],
 } satisfies VideoModel
-export const comfyVideoModels = [wanModel, wan14Model]
+export const wanSoundModel = {
+  id: 'wan2.2-s2v-14b-fp8',
+  label: 'Wan 2.2 S2V 14B · 音频与骨骼',
+  resolutions: ['480p'],
+} satisfies VideoModel
+export const h3Model = {
+  id: 'minimax-h3-i2v-int8',
+  label: 'MiniMax H3 INT8 Turbo',
+  resolutions: ['480p', '576p', '720p'],
+} satisfies VideoModel
+export const h3Inputs =
+  '本机图生视频 · 8 步 · 24 fps。480p 适合试镜，常规镜头建议 576p，精品镜头可试 720p。分辨率越高，耗时通常越长。H3 使用首帧和文字提示，可选画内配音引导。输出视频不嵌入声音，不传骨骼和尾帧。'
+export function h3AudioStatus(status?: ComfyModelStatus) {
+  if (!status?.ready) return '启动 H3 后检测配音引导。'
+  return status.h3Audio
+    ? '配音引导已就绪，可在确认生成视频时切换。'
+    : '当前服务未检测到 H3 配音引导，仍可使用首帧和文字生成。'
+}
+export const comfyVideoModels = [wanModel, wan14Model, wanSoundModel, h3Model]
 
 export function wanLabel(id?: string) {
   if (!id) return wanModel.label
@@ -50,11 +69,12 @@ export function comfyVideoStatus(comfy?: ComfyStatus, id?: string): ComfyModelSt
 
 export function comfyVideoIssue(comfy?: ComfyStatus, id?: string, lightx2v = false) {
   const status = comfyVideoStatus(comfy, id)
-  if (status?.ready && lightx2v && !comfy?.lightx2v?.ready)
+  if (status?.ready && id === wan14Model.id && lightx2v && !comfy?.lightx2v?.ready)
     return comfy?.lightx2v?.detail || '当前服务未检测到 LightX2V，请刷新状态或选择标准模式。'
   if (status?.ready) return '此分辨率当前不可用，请重新选择。'
   if (id === wan14Model.id && comfy?.canStart14)
     return '已安装 A14B，当前服务还未加载。可单独启动 14B 服务，原有服务会继续运行。'
+  if (id === h3Model.id && comfy?.canStartH3) return '已安装 MiniMax H3，请启动本机 H3 服务。'
   return status?.detail || wanLabel(id) + ' 未就绪，请检查本机服务和模型文件，再刷新状态。'
 }
 
@@ -83,6 +103,12 @@ export function restoredMediaAgents(
   p: Pick<Project, 'media' | 'mediaAgents'>,
   version?: number,
 ): MediaAgents {
+  const premium = p.mediaAgents?.premiumVideo
+  const restored = restoreBaseAgents(p, version)
+  return premium ? { ...restored, premiumVideo: cleanMediaAgent(premium, 'video') } : restored
+}
+
+function restoreBaseAgents(p: Pick<Project, 'media' | 'mediaAgents'>, version?: number): MediaAgents {
   const savedImage = p.mediaAgents?.image
   const image =
     savedImage?.provider === 'customVideo'
@@ -92,7 +118,8 @@ export function restoredMediaAgents(
         : mediaAgent(p, 'image')
   const video = p.mediaAgents?.video ?? (p.media === 'gemini' ? { provider: 'gemini' } : undefined)
   if (video?.provider === 'customVideo') return { image, video: { provider: 'customVideo' } }
-  if (video && supportsLightX2V(video)) return { image, video: mediaAgent(p, 'video') }
+  if (video && (supportsLightX2V(video) || (video.provider === 'comfyui' && video.model === h3Model.id)))
+    return { image, video: mediaAgent(p, 'video') }
   if (
     video?.provider === 'gemini' ||
     video?.provider === 'comfyui' ||
@@ -130,6 +157,26 @@ export function mediaAgent(p: Pick<Project, 'media' | 'mediaAgents'>, kind: Medi
     if (p.media === 'gemini') return { provider: 'gemini' }
     return kind === 'video' ? defaultVideoAgent() : { provider: 'demo' }
   }
+  return cleanMediaAgent(agent, kind)
+}
+
+export function shotTier(shot: Pick<Shot, 'directorTier' | 'tierOverride'>): ShotTier {
+  return (shot.tierOverride ?? shot.directorTier) === 'premium' ? 'premium' : 'standard'
+}
+
+type VideoProject = Pick<Project, 'media' | 'mediaAgents'>
+export function shotVideoAgent(p: VideoProject, shot?: Shot): MediaAgent {
+  if (!shot) return mediaAgent(p, 'video')
+  const premium = p.mediaAgents?.premiumVideo
+  const base =
+    premium && shotTier(shot) === 'premium' ? cleanMediaAgent(premium, 'video') : mediaAgent(p, 'video')
+  return { ...base, ...wanAcceleration(base, 'video', shot) }
+}
+export function usesLocalVideo(p: VideoProject) {
+  return mediaAgent(p, 'video').provider === 'comfyui' || p.mediaAgents?.premiumVideo?.provider === 'comfyui'
+}
+
+function cleanMediaAgent(agent: MediaAgent, kind: MediaKind): MediaAgent {
   // Only forward the settings for the requested task, even for imported projects.
   const { provider, model, resolution } = agent
   // Custom endpoint, credentials, reference policy and model belong to the service.
@@ -251,6 +298,7 @@ export function mediaSummary(agent: MediaAgent, kind: MediaKind, connections?: C
       option.label,
       wanLabel(agent.model),
       agent.resolution || '480p',
+      agent.model === h3Model.id ? '8 步 · 24 fps' : '',
       supportsLightX2V(agent) ? samplingLabel(agent.lightx2v !== false) : '',
     ]
       .filter(Boolean)

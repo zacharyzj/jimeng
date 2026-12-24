@@ -1,4 +1,7 @@
+import { actionBeats } from './actionBeats.ts'
 import type { Episode } from './types.ts'
+import { actionTimeline } from './shotTimeline.ts'
+import { clipDuration } from './subtitles.ts'
 
 const rate = 48000
 const tau = Math.PI * 2
@@ -7,6 +10,13 @@ const names = {
   outside: '户外底声',
   wind: '风声',
   ski: '雪板擦雪',
+  jingle: '铜铃轻响',
+  hoof: '蹄声',
+  creak: '受力吱呀',
+  snap: '绳索断裂',
+  impact: '落地撞击',
+  snore: '呼噜声',
+  bark: '犬吠',
   sea: '海浪',
   rain: '雨声',
   market: '远处市集人声',
@@ -129,16 +139,15 @@ const action = {
 
 export function planAmbience(ep: EpisodeInput, index: number): AmbiencePlan {
   const shot = ep.shots[index]
-  if (!shot || !Number.isFinite(shot.seconds) || shot.seconds <= 0 || shot.seconds > 60)
-    throw Error('请选择有效的短镜头。')
+  const seconds = shot ? clipDuration(shot) : 0
+  if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 60) throw Error('请选择有效的短镜头。')
   let first = index,
     start = 0
   while (first > 0 && shot.scene && ep.shots[first - 1].scene === shot.scene)
-    start += ep.shots[--first].seconds
+    start += clipDuration(ep.shots[--first])
   const { heading, note } = soundNotes(ep, first)
   const seed = hash(shot.scene + '|' + first + '|' + heading)
   const shotSeed = mix(seed + index)
-  const seconds = shot.seconds
   const local = shot.description + '。' + shot.camera
   const room =
     !/室外|外景|(?:^|\s)外(?:\s|$)|门外/.test(heading + ' ' + shot.scene + ' ' + shot.camera) &&
@@ -149,7 +158,12 @@ export function planAmbience(ep: EpisodeInput, index: number): AmbiencePlan {
   const events: Event[] = []
   const silence = /万籁俱寂|一片死寂|完全无声|没有任何声音|无环境音|静音/.test(note + '。' + local)
   if (!silence) {
-    if (cue(local, /滑雪|雪板(?:划|滑|切|擦|压|贴)|滑下雪坡|沿雪坡滑/)) {
+    if (
+      cue(
+        local,
+        /滑雪|雪板(?:划|滑|切|擦|压|贴)|滑下雪坡|沿雪坡滑|雪橇.{0,8}(?:滑|冲|刮)|滚成.{0,4}雪球|冲上粉雪坡/,
+      )
+    ) {
       beds.push('ski')
     }
     for (const [kind, re] of Object.entries(environment)) {
@@ -182,7 +196,86 @@ export function planAmbience(ep: EpisodeInput, index: number): AmbiencePlan {
       add('cloth', 0.04)
     if (has('cup')) add('cup', delay * 1.2)
     if (has('paper')) add('paper', delay * 1.5)
-    if (has('step')) {
+    // Short action sounds must follow the local beat. A scene note listing
+    // the whole sequence must not break the rope before the shot shows it.
+    const actions = actionTimeline(shot)
+    const gallop = actions.find((a) => a.kind === 'gallop')
+    const snaps = actions.filter((a) => a.kind === 'snap')
+    const strain = actions.filter((a) => a.kind === 'creak')
+    const impacts = actions.filter((a) => a.kind === 'impact')
+    if (!repeat || snaps.length || strain.length || impacts.length) {
+      const beats = actionBeats(shot).map((b) => b.kind)
+      // A time in the shot description refers to the edited shot, in seconds.
+      // A separate timing on each event avoids reusing the first timestamp.
+      const at = (pattern: RegExp, fallback: number) => {
+        const m = local.match(pattern)
+        return m && +m[1] < seconds - 0.04 ? +m[1] : fallback
+      }
+      if (
+        cue(local, /铜铃|铃铛|铃声叮|雪橇|驯鹿/) &&
+        (cue(local, /铜铃|铃铛|铃声叮/) ?? cue(note, /铜铃|铃铛/)) &&
+        !/失去牵引|倒滑|翻出/.test(local)
+      ) {
+        for (let t = 0.12; t < seconds - 0.2; t += 0.67 + rnd(shotSeed + Math.floor(t * 20)) * 0.48)
+          add('jingle', t, -rnd(shotSeed + Math.floor(t * 10)) * 5)
+      }
+      if (strain.length) for (const c of strain) add('creak', c.start)
+      else if (cue(local, /吱呀|嘎吱|咯吱|麻绳.{0,8}绷|绳.{0,10}毛刺|卡住|砖沿.{0,9}扭动/))
+        add('creak', Math.min(seconds * 0.19, (snaps[0]?.start ?? seconds) * 0.5))
+      if (
+        snaps.length ||
+        beats.includes('snap') ||
+        cue(local, /(?:绳|缆|弦).{0,6}(?:崩断|断开|绷断|断裂|断掉|应声断)/)
+      ) {
+        const stretching = /逐渐|收细|变细|拉长/.test(local)
+        if (stretching && !events.some((e) => e.kind === 'creak'))
+          add('creak', Math.min(seconds * 0.12, (snaps[0]?.start ?? seconds) * 0.5), -4)
+        if (snaps.length) for (const c of snaps) add('snap', c.start)
+        else
+          add(
+            'snap',
+            at(/(\d+(?:\.\d+)?)\s*秒(?:时)?(?:崩断|绷断|断裂|断开)/, seconds * (stretching ? 0.74 : 0.32)),
+          )
+      }
+      if (impacts.length)
+        for (const [i, c] of impacts.entries())
+          add('impact', c.start, i ? -6 : /震|颤|巨响|轰/.test(local) ? 4 : 0)
+      else if (
+        beats.includes('impact') ||
+        cue(local, /重重.{0,6}(?:摔|落|撞)|撞开|扑通|轰隆|猛地一沉|冲破/)
+      ) {
+        const t = at(/(\d+(?:\.\d+)?)\s*秒(?:时)?(?:触地|落地|撞击)/, seconds * 0.28)
+        const heavy = beats.includes('impact') && /震|颤|巨响|轰/.test(local)
+        add('impact', t, heavy ? 4 : 0)
+        if (heavy) add('impact', t + 0.15, -6, -pan)
+      }
+      if (!impacts.length && beats.includes('roll') && /滚.{0,5}(?:圈|次)|连续翻滚/.test(local)) {
+        const count = /[三3]圈/.test(local) ? 3 : 2
+        for (let k = 0; k < count; k++) add('impact', seconds * (0.19 + (0.58 * k) / (count - 1)), -7 - k)
+      }
+      if (cue(local, /呼噜|鼾声|呼呼大睡/))
+        for (let t = 0.15; t < seconds - 0.38; t += 1.85) add('snore', t, /画外|传来/.test(local) ? -5 : 0)
+      if (cue(local, /汪汪|犬吠|怒吠|狂吠/)) {
+        add('bark', 0.13)
+        add('bark', 0.52, -2)
+      }
+    }
+    if (
+      gallop ||
+      cue(local, /蹄声|马蹄|四蹄.{0,6}(?:奔|踏|跑|刨)|(?:驯鹿|马匹|骏马).{0,8}(?:飞奔|疾驰|奔跑|狂奔)/)
+    ) {
+      // A clustered four-beat gallop, with an audible flight phase.
+      const stride = /疾驰|飞奔|狂奔|急促|冲出/.test(local) ? 0.385 : 0.59
+      const stop = gallop?.end ?? seconds
+      for (let t = gallop?.start ?? 0.03; t < stop; t += stride)
+        for (const [beat, level] of [
+          [0, -1],
+          [0.19, -4],
+          [0.35, -3],
+          [0.54, 0],
+        ])
+          if (t + stride * beat < stop) add('hoof', t + stride * beat, level, pan + (beat > 0.3 ? 0.1 : -0.1))
+    } else if (has('step')) {
       const pace = /跑|快步|急促/.test(local) ? 0.34 : 0.58
       const limit = /一步/.test(local) ? 1 : /两步/.test(local) ? 2 : Math.ceil(seconds / pace)
       for (let i = 0; i < limit; i++)
@@ -283,7 +376,66 @@ function foley(out: Stereo, e: Event) {
       (t, i) => low(t) + 0.68 * high(t) + 0.54 * scrape(i) * Math.exp(-t / 0.016),
     )
   }
-  if (kind === 'wood') {
+  if (kind === 'jingle') {
+    // Simultaneous, irregular metal contacts sound like sleigh bells.
+    for (let j = 0; j < 5; j++) {
+      const freq = 1950 + rnd(seed + j * 3) * 1680
+      const tones = [ring(freq, 0.047), ring(freq * 1.036, 0.042), ring(freq * 1.9, 0.026)]
+      const shake = noise(mix(seed + j), 2900, 9800)
+      place(
+        out,
+        time + rnd(seed + j * 3 + 1) * 0.16,
+        0.29,
+        -51 + gain - j * 0.6,
+        pan,
+        (t, i) => tones[0](t) + 0.85 * tones[1](t) + 0.46 * tones[2](t) + 1.7 * shake(i) * Math.exp(-34 * t),
+      )
+    }
+  } else if (kind === 'hoof') {
+    contact(102 + r * 34, -33, 0, 0.122)
+    const spray = noise(seed, 450, 4100)
+    place(out, time, 0.19, -39 + gain, pan, (t, i) => spray(i) * Math.sin((Math.PI * t) / 0.19) ** 2)
+  } else if (kind === 'creak') {
+    const rub = noise(seed, 420, 2450)
+    place(out, time, 0.92, -36 + gain, pan, (t, i) => {
+      const phase = tau * (138 * t + 70 * t * t) + 2 * Math.sin(26 * t) + 0.22 * Math.sin(170 * t)
+      return (
+        (Math.sin(phase) + 0.47 * Math.sin(phase * 2) + 0.33 * rub(i)) *
+        Math.sin((Math.PI * t) / 0.92) ** 2 *
+        (0.7 + 0.3 * Math.sin(97 * t))
+      )
+    })
+  } else if (kind === 'snap' || kind === 'impact') {
+    const snap = kind === 'snap'
+    const burst = noise(seed, snap ? 680 : 50, snap ? 7900 : 870)
+    contact(snap ? 258 : 75, snap ? -29 : -35, 0, 0.15)
+    place(
+      out,
+      time,
+      0.48,
+      (snap ? -32 : -35) + gain,
+      pan,
+      (t, i) =>
+        burst(i) * Math.exp(-(snap ? 39 : 11) * t) +
+        Math.sin((tau * (snap ? 530 : 100) * Math.log(1 + 5 * t)) / 5) * Math.exp(-17 * t),
+    )
+  } else if (kind === 'snore' || kind === 'bark') {
+    const bark = kind === 'bark'
+    const air = noise(seed, 200, 1450)
+    const length = bark ? 0.31 : 1.22
+    place(out, time, length, (bark ? -30 : -36) + gain, pan, (t, i) => {
+      const u = t / length
+      const phase =
+        tau * (bark ? (220 + r * 40) * t + 6 * u * u - 15 * u ** 3 : (78 + r * 10) * t + 8 * u * u) +
+        0.19 * Math.sin(170 * t)
+      const rough = Math.tanh(2 * Math.sin(phase) + Math.sin(phase * 2.02) + 0.6 * Math.sin(phase * 3))
+      return (
+        (rough + air(i) * (bark ? 0.27 : 0.52)) *
+        Math.sin(Math.PI * u) ** 1.7 *
+        (bark ? 1 : 0.65 + 0.35 * Math.sin(132 * t))
+      )
+    })
+  } else if (kind === 'wood') {
     contact(212, -39, 0, 0.145)
     contact(319, -47, 0.076 + r * 0.042, 0.105)
   } else if (kind === 'step') {

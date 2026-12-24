@@ -1,8 +1,9 @@
-import { spawn } from 'node:child_process'
-import { realpathSync } from 'node:fs'
+import childProcess from 'node:child_process'
+import fs from 'node:fs'
 import { join } from 'node:path'
 import { componentRoot } from './component-root.ts'
 import type { FaceMatchResult } from '../src/faceMatch.ts'
+import type { FrameMetrics as FrameInspection } from '../src/firstFrameReview.ts'
 import type { Mouth } from '../src/sound.ts'
 
 type Position = '左' | '右' | '中'
@@ -139,18 +140,87 @@ function jpeg(value: unknown) {
 function localPath(...paths: string[]) {
   const file = join(componentRoot, ...paths)
   try {
-    if (componentRoot && realpathSync(file) === file) return file
+    if (componentRoot && fs.realpathSync(file) === file) return file
   } catch {}
-  throw Error('未找到本地人脸检测组件。请更新组件脚本并运行 npm run local:sync。')
 }
 
-function detect(frame: string, references: string[], signal: AbortSignal) {
-  signal.throwIfAborted()
-  const python = localPath('.local', 'musetalk', 'venv', 'Scripts', 'python.exe')
+function detectorCommand() {
   const worker = localPath('scripts', 'face_match.py')
-  localPath('.local', 'musetalk', 'models', 'face_detection_yunet_2023mar.onnx')
+  const model = 'face_detection_yunet_2023mar.onnx'
+  const muse = localPath('.local', 'musetalk', 'venv', 'Scripts', 'python.exe')
+  if (worker && muse && localPath('.local', 'musetalk', 'models', model))
+    return { python: muse, args: ['-I', '-B', worker] }
+  // The portable install can supply the same CPU detector without running
+  // KEEP or installing MuseTalk. Never retry a failed detection on another runtime.
+  const portable = localPath('.local', 'ComfyUI_windows_portable', 'python_embeded', 'python.exe')
+  if (
+    worker &&
+    portable &&
+    localPath('scripts', 'keep_setup.py') &&
+    localPath('.local', 'keep', 'site', 'cv2.pyd') &&
+    localPath('.local', 'keep', 'models', model)
+  )
+    return { python: portable, args: ['-s', '-B', worker, '--keep-detector'] }
+  throw Error('未找到本地人脸检测组件。请更新组件脚本并运行 npm run local:sync 或 npm run local:keep。')
+}
+
+export function frameInspectorReady(): boolean {
+  try {
+    detectorCommand()
+    return true
+  } catch {
+    return false
+  }
+}
+
+function inspection(result: FrameInspection): FrameInspection {
+  const { width, height, faces, similar } = result
+  const valid = (n: number, max: number) => Number.isFinite(n) && n >= 0 && n <= max
+  if (
+    ![width, height].every((n) => Number.isInteger(n) && n >= 32 && n <= 1280) ||
+    !Array.isArray(faces) ||
+    faces.length > 12 ||
+    !Array.isArray(similar) ||
+    similar.length > (faces.length * (faces.length - 1)) / 2
+  )
+    throw Error('首帧检测结果格式错误。')
+  return {
+    width,
+    height,
+    faces: faces.map(({ x, y, w, h, confidence, yaw, pitch, roll, light, contrast }) => {
+      if (
+        ![x, y, w, h, confidence].every((n) => valid(n, 1)) ||
+        w === 0 ||
+        h === 0 ||
+        ![yaw, pitch, roll].every((n) => valid(n, 180)) ||
+        !valid(light, 255) ||
+        !valid(contrast, 255)
+      )
+        throw Error('首帧人脸数据无效。')
+      return { x, y, w, h, confidence, yaw, pitch, roll, light, contrast }
+    }),
+    similar: similar.map(({ a, b, score }) => {
+      if (
+        !Number.isInteger(a) ||
+        !Number.isInteger(b) ||
+        a < 0 ||
+        b <= a ||
+        b >= faces.length ||
+        !valid(score, 1)
+      )
+        throw Error('首帧相似度数据无效。')
+      return { a, b, score }
+    }),
+  }
+}
+
+function detect(frame: string, references: string[], signal: AbortSignal): Promise<Detection>
+function detect(frame: string, references: null, signal: AbortSignal): Promise<FrameInspection>
+function detect(frame: string, references: string[] | null, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const { python, args } = detectorCommand()
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)])
-  return new Promise<Detection>((resolve, reject) => {
+  return new Promise<Detection | FrameInspection>((resolve, reject) => {
     const env: NodeJS.ProcessEnv = { CUDA_VISIBLE_DEVICES: '', OPENCV_OPENCL_RUNTIME: 'disabled' }
     for (const key of [
       'SystemRoot',
@@ -163,7 +233,7 @@ function detect(frame: string, references: string[], signal: AbortSignal) {
       'PROCESSOR_ARCHITECTURE',
     ])
       if (process.env[key]) env[key] = process.env[key]
-    const child = spawn(python, ['-I', '-B', worker], {
+    const child = childProcess.spawn(python, args, {
       cwd: componentRoot,
       windowsHide: true,
       env,
@@ -173,7 +243,7 @@ function detect(frame: string, references: string[], signal: AbortSignal) {
       if (!child.pid || child.exitCode !== null) return
       if (process.platform !== 'win32') return child.kill()
       // Windows venv launches a second Python process. Stop this tree only.
-      const task = spawn(
+      const task = childProcess.spawn(
         join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'),
         ['/PID', String(child.pid), '/T', '/F'],
         { windowsHide: true, stdio: 'ignore' },
@@ -192,7 +262,8 @@ function detect(frame: string, references: string[], signal: AbortSignal) {
       if (deadline.aborted) return reject(Error('本机人脸检测超时，请手动定位。'))
       if (code === 0) {
         try {
-          const parsed = JSON.parse(result) as Detection
+          const parsed = JSON.parse(result)
+          if (references === null) return resolve(inspection(parsed))
           if (
             Array.isArray(parsed.faces) &&
             Array.isArray(parsed.distances) &&
@@ -201,19 +272,22 @@ function detect(frame: string, references: string[], signal: AbortSignal) {
             return resolve(parsed)
         } catch {}
       }
-      reject(Error('首帧检测失败，请检查本地口型组件或手动定位。'))
+      reject(Error('首帧检测失败，请检查本地人脸检测组件或手动定位。'))
     })
     // Do not write frames to disk or send actor names to the Python process.
-    child.stdin.end(JSON.stringify({ frame, references }))
+    child.stdin.end(
+      JSON.stringify(references === null ? { frame, inspectFrame: true } : { frame, references }),
+    )
   })
 }
 
 export async function matchFaces(
   data: Record<string, unknown>,
   signal: AbortSignal,
-): Promise<FaceMatchResult> {
+): Promise<FaceMatchResult | FrameInspection> {
   signal.throwIfAborted()
   const frame = jpeg(data.frame)
+  if (data.inspectFrame === true) return detect(frame, null, signal)
   const names = labels(data.names)
   const cast = labels(data.cast)
   const description = data.description

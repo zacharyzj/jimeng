@@ -218,8 +218,15 @@ def status():
     return True, "ACE-Step 1.5 Turbo 已就绪 · 本机纯音乐"
 
 
+def read_input():
+    data = sys.stdin.buffer.read(65537)
+    if len(data) > 65536:
+        raise ValueError("配乐参数过长。")
+    return data
+
+
 def request():
-    payload = json.loads(sys.stdin.buffer.read(65536).decode("utf-8-sig"))
+    payload = json.loads(read_input().decode("utf-8-sig"))
     if not isinstance(payload, dict):
         raise ValueError("需要 JSON 对象。")
     prompt, seconds, output = (payload.get(name) for name in ("prompt", "seconds", "output"))
@@ -339,8 +346,10 @@ def main():
     elif Path(sys.prefix).resolve() != PY.parents[1].resolve():
         if not PY.is_file():
             raise RuntimeError(status()[1])
-        # Inherit stdin for the isolated child, including when launched by Node.
-        sys.exit(subprocess.run([PY, "-I", Path(__file__), "run"], cwd=HOME,
+        # Forward a bounded request through a fresh pipe. On Windows a nested
+        # interpreter can otherwise wait forever on Node's inherited stdin.
+        sys.exit(subprocess.run([PY, "-I", "-B", Path(__file__).resolve(), "run"], cwd=HOME,
+                                input=read_input(), stdout=sys.stdout, stderr=sys.stderr,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode)
     else:
         run()

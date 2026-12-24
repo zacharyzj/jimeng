@@ -105,6 +105,13 @@ export function referenceWav(
   if (buffer.sampleRate !== sampleRate || !buffer.numberOfChannels)
     throw Error('音频格式不支持，请尝试 WAV 文件。')
   if (size < 3 * sampleRate || size > 20 * sampleRate) throw Error('请选取 3 至 20 秒的单人录音。')
+  return monoPcmWav(buffer)
+}
+
+export function monoPcmWav(
+  buffer: Pick<AudioBuffer, 'length' | 'sampleRate' | 'numberOfChannels' | 'getChannelData'>,
+) {
+  const { length: size, sampleRate } = buffer
   const channels = Array.from({ length: buffer.numberOfChannels }, (_, i) => buffer.getChannelData(i))
   // Re-encode a fresh PCM file so tags and the original file name stay out of the project.
   const data = new ArrayBuffer(44 + size * 2)

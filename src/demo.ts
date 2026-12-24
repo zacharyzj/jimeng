@@ -1,4 +1,6 @@
+import { deliveries, deliveryFor } from './performance.ts'
 import { simpleScenesEnabled } from './simpleScenes.ts'
+import { classifyStoryboard } from './storyboardTier.ts'
 import type { Asset, Episode, Project, Shot, Task } from './types.ts'
 
 // Offline writing is a worked example. Analysis and shot breakdown below operate
@@ -294,7 +296,31 @@ function simpleShots(scene: Scene, limit: number): Shot[] {
       }
     }
   }
-  return shots
+  return shots.map((shot, i): Shot => {
+    const next = shots[i + 1]
+    const delivery = deliveryFor(shot, shot.dialogue, false)
+    const end =
+      next?.scene === shot.scene
+        ? '镜尾保持视线、动作方向和环境声，接下一镜。'
+        : '动作有落点，切场前自然收声。'
+    return {
+      ...shot,
+      expectation: (shot.dialogue ? '说话者开口，听者保持反应。' : '完整呈现动作起因和落点。') + end,
+      ...(shot.dialogue
+        ? {
+            voiceDirection: delivery === 'neutral' ? '自然对话，按标点停顿。' : deliveries[delivery],
+            intonation:
+              delivery === 'startled'
+                ? '先扬后落'
+                : delivery === 'questioning'
+                  ? '上扬'
+                  : delivery === 'tender'
+                    ? '下落'
+                    : '自然',
+          }
+        : {}),
+    }
+  })
 }
 
 function direct(episode: Episode, limit: number, simple: boolean) {
@@ -329,7 +355,7 @@ function direct(episode: Episode, limit: number, simple: boolean) {
     }
   }
   if (!shots.length) throw new Error('当前集没有可拆分的动作或对白，请先补全正文。')
-  return shots
+  return classifyStoryboard(shots, episode.shots)
 }
 
 export function demoResult(p: Project, task: Task, index: number, instruction: string): Partial<Project> {

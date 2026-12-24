@@ -1,6 +1,7 @@
 import type { Asset, Episode, Project, Shot, Style } from './types.ts'
 import { readDataURL } from './importFiles.ts'
 import { restoredMediaAgents } from './media.ts'
+import { stampVoice, scriptChanged } from './shotTimeline.ts'
 import { markLegacyPreviews } from './videoSource.ts'
 
 const db = new Promise<IDBDatabase>((resolve, reject) => {
@@ -26,7 +27,7 @@ async function transaction<T>(
   })
 }
 
-type FrameKey = 'firstFrame' | 'keyFrame'
+type FrameKey = 'firstFrame' | 'keyFrame' | 'wanEndFrame'
 type StoredShot = Omit<Shot, FrameKey> & Partial<Record<FrameKey, string | Blob>>
 type EpisodeWith<S> = Omit<Episode, 'shots'> & { shots: S[] }
 type Stored = Omit<Project, 'assets' | 'episodes'> & {
@@ -37,7 +38,7 @@ type Stored = Omit<Project, 'assets' | 'episodes'> & {
 }
 const images = new WeakMap<Asset, Blob>()
 const frames = new WeakMap<Shot, Partial<Record<FrameKey, { url: string; blob: Blob }>>>()
-const frameKeys = ['firstFrame', 'keyFrame'] as const
+const frameKeys = ['firstFrame', 'keyFrame', 'wanEndFrame'] as const
 const seen = new Map<string, string>()
 
 // Process a few large first frames at a time. Script history contains text-only snapshots.
@@ -53,23 +54,31 @@ async function mapShots<S, T>(episodes: EpisodeWith<S>[], convert: (s: S) => Pro
 }
 
 async function restoreShot(stored: StoredShot): Promise<Shot> {
-  const { firstFrame, keyFrame, ...rest } = stored
+  const { firstFrame, keyFrame, wanEndFrame, ...rest } = stored
   const shot: Shot = rest
+  if (
+    shot.dubbing &&
+    !shot.dubbing.source &&
+    !scriptChanged(shot) &&
+    !shot.voiceDirection &&
+    !shot.intonation
+  )
+    shot.dubbing = stampVoice(shot, shot.dubbing)
   const cache: Partial<Record<FrameKey, { url: string; blob: Blob }>> = {}
   for (const name of frameKeys) {
-    const value = name === 'firstFrame' ? firstFrame : keyFrame
+    const value = stored[name]
     if (value instanceof Blob) {
       const url = await readDataURL(value)
       shot[name] = url
       cache[name] = { url, blob: value }
     } else if (value) shot[name] = value
   }
-  if (firstFrame || keyFrame) frames.set(shot, cache)
+  if (firstFrame || keyFrame || wanEndFrame) frames.set(shot, cache)
   return shot
 }
 
 async function storeShot(shot: Shot): Promise<StoredShot> {
-  if (!shot.firstFrame && !shot.keyFrame) return shot
+  if (!shot.firstFrame && !shot.keyFrame && !shot.wanEndFrame) return shot
   const stored: StoredShot = { ...shot }
   const cache = frames.get(shot) ?? {}
   for (const name of frameKeys) {

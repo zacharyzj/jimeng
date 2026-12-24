@@ -1,5 +1,6 @@
 import { api } from './api.ts'
-import { frameDescription, framePrompt, frameReferences } from './autoFrame.ts'
+import { frameDescription, framePrompt, frameReferenceHint, frameReferences } from './autoFrame.ts'
+import { frameInputs } from './faceCard.ts'
 import { mediaRefs } from './generate.ts'
 import { readDataURL } from './importFiles.ts'
 import { acceptsMediaModel, comfyImageModels, mediaAgent } from './media.ts'
@@ -50,7 +51,7 @@ export async function drawStoryFrame(
     (agent.provider !== 'comfyui' || agent.model === 'flux-2-klein-4b')
   const { shot: visible, designs } = videoContext(p, shot, index, instruction)
   const description = [
-    frameDescription(p, visible, instruction),
+    frameDescription(p, visible, instruction, kind),
     ...designs.map(design),
     '以本镜动作与机位为准，沿用所选画风。只画本镜可见的角色、场景与道具，保持视线、动作接触点和空间关系准确。',
   ].join('\n')
@@ -67,8 +68,7 @@ export async function drawStoryFrame(
       if (!imageData(asset.image) || refs.some((r) => r.data === asset.image)) continue
       refs.push({ type: 'image', name: asset.name, data: asset.image })
       picked.push(asset)
-      if (kind === 'key')
-        hints.push('图' + refs.length + '仅参考' + roles[asset.kind] + '「' + asset.name + '」的外观。')
+      if (kind === 'key') hints.push(frameReferenceHint(asset, refs.length))
     }
     if (refs.length < 2) {
       const style = await styleImage(p.style.image, signal)
@@ -78,6 +78,7 @@ export async function drawStoryFrame(
       }
     }
   }
+  const { images, notes } = await frameInputs(refs, picked, p.portrait, signal)
   const prompt = [
     kind === 'first'
       ? framePrompt(description, picked)
@@ -87,9 +88,10 @@ export async function drawStoryFrame(
           '严格保持出镜人数，群像避免重复脸。单幅电影画面，不要拼贴、三视图、文字、字幕或水印。',
         ].join('\n'),
     ...hints,
+    ...notes,
   ].join('\n')
   signal.throwIfAborted()
-  const references = await mediaRefs(refs)
+  const references = await mediaRefs(images)
   signal.throwIfAborted()
   const frame = await api('image', { ...agent, prompt, ratio: p.ratio, refs: references }, signal)
   signal.throwIfAborted()

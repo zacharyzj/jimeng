@@ -196,46 +196,63 @@ export function LipCalibration({ draft, setDraft, seconds, timing }: TimingProps
   )
 }
 
-// The result carries the dubbed audio and is the only playback clock. The
-// optional original is silent, follows seeks and never starts a second track.
+// The result is the playback clock. Only use a separate track if the voice
+// changed after rendering, when the embedded take is no longer current.
 export function LipPreview({
   source,
   result,
   enhanced,
+  speech,
+  calibrated,
 }: {
   source: string
   result: string
   enhanced: boolean
+  speech?: string
+  calibrated?: boolean
 }) {
   const [compare, setCompare] = useState(false)
   const original = useRef<HTMLVideoElement>(null)
   const output = useRef<HTMLVideoElement>(null)
+  const dub = useRef<HTMLAudioElement>(null)
+  const label = calibrated ? '自动校准结果' : '口型同步结果'
+  const before = calibrated ? '校准前' : enhanced ? '增强底片' : '原片'
   function follow() {
-    const src = original.current
     const video = output.current
-    if (!src || !video || !src.readyState) return
-    if (Math.abs(src.currentTime - video.currentTime) > 0.06 || video.paused || video.seeking)
-      src.currentTime = video.currentTime
-    src.playbackRate = video.playbackRate
-    if (video.paused || video.seeking || video.readyState < 3) src.pause()
-    else if (src.paused) void src.play().catch(() => {})
+    if (!video) return
+    for (const src of [original.current, dub.current]) {
+      if (!src || !src.readyState) continue
+      if (src === dub.current) {
+        video.muted = true
+        src.volume = video.volume
+      }
+      if (video.currentTime >= src.duration) {
+        src.pause()
+        continue
+      }
+      if (Math.abs(src.currentTime - video.currentTime) > 0.035 || video.paused || video.seeking)
+        src.currentTime = video.currentTime
+      src.playbackRate = video.playbackRate
+      if (video.paused || video.seeking || video.readyState < 3) src.pause()
+      else if (src.paused) void src.play().catch(() => {})
+    }
   }
   return (
     <>
       <div className="snd-row">
         <label>
           <input type="checkbox" checked={compare} onChange={(e) => setCompare(e.target.checked)} />
-          同屏对比{enhanced ? '增强底片' : '原片'}
+          同屏对比{before}
         </label>
         <small>播放同步结果可听到本镜配音。</small>
       </div>
       <div className="snd-lip-compare">
         {compare && (
           <div>
-            <small>{enhanced ? '增强底片' : '原片'} · 静音</small>
+            <small>{before} · 静音</small>
             <video
               className="snd-preview"
-              aria-label="口型原片"
+              aria-label={calibrated ? '校准前画面' : '口型原片'}
               ref={original}
               src={source}
               playsInline
@@ -245,12 +262,14 @@ export function LipPreview({
           </div>
         )}
         <div>
-          <small>口型同步结果</small>
+          <small>{label}</small>
+          {speech && <audio ref={dub} src={speech} preload="auto" onLoadedData={follow} />}
           <video
             className="snd-preview"
-            aria-label="口型同步结果"
+            aria-label={label}
             ref={output}
             src={result}
+            muted={!!speech}
             playsInline
             controls
             onPlaying={follow}
@@ -260,6 +279,8 @@ export function LipPreview({
             onSeeked={follow}
             onWaiting={follow}
             onRateChange={follow}
+            onVolumeChange={follow}
+            onEnded={follow}
           />
         </div>
       </div>

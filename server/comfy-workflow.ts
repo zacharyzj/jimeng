@@ -23,7 +23,7 @@ export const lightx2vFiles = {
 export const wanOutput = '90'
 
 type Dimensions = readonly [number, number]
-const sizes: Record<string, Record<'480p' | '720p', Dimensions>> = {
+export const sizes: Record<string, Record<'480p' | '720p', Dimensions>> = {
   '21:9': { '480p': [1120, 480], '720p': [1680, 720] },
   '16:9': { '480p': [854, 480], '720p': [1280, 720] },
   '4:3': { '480p': [640, 480], '720p': [960, 720] },
@@ -38,6 +38,9 @@ type Brief = {
   prompt: string
   seed: number
   image?: string
+  endImage?: string
+  // Offline comparisons only. Never copied from an HTTP request.
+  lowNoiseStrength?: number
   prefix?: string
 }
 type Shot = Brief & {
@@ -45,14 +48,14 @@ type Shot = Brief & {
   seconds: number
   resolution?: string
 }
-type Graph = Record<
+export type Graph = Record<
   string,
   { class_type: string; inputs: Record<string, string | number | [string, number]> }
 >
 
 // Keep even ultrawide shots within one landscape frame's pixel budget.
 // WanImageToVideo needs multiples of 16, Wan22ImageToVideoLatent of 32.
-function samplingSize(width: number, height: number, large: boolean): Dimensions {
+export function samplingSize(width: number, height: number, large: boolean): Dimensions {
   const step = large ? 16 : 32
   const budget = large ? (Math.min(width, height) === 480 ? 832 * 480 : 1280 * 720) : 1280 * 704
   const scale = Math.min(1, Math.sqrt(budget / (width * height)))
@@ -69,7 +72,7 @@ function samplingSize(width: number, height: number, large: boolean): Dimensions
 // Base (non-distilled) schedule from the ComfyUI example. Only the weight
 // loaders change for GGUF. The second sampler continues the first trajectory.
 // https://comfyanonymous.github.io/ComfyUI_examples/wan22/image_to_video_wan22_14B.json
-function a14Sampling(seed: number, baseSteps: number, fast: boolean): Graph {
+function a14Sampling(seed: number, baseSteps: number, fast: boolean, lowNoiseStrength = 1): Graph {
   // Comfy-Org/templates/video_wan2_2_14B_i2v.json. Each adapter belongs
   // to exactly one expert. Distillation also changes CFG and the noise schedule.
   const steps = fast ? 4 : baseSteps
@@ -122,22 +125,28 @@ function a14Sampling(seed: number, baseSteps: number, fast: boolean): Graph {
     }
     graph['19'] = {
       class_type: 'LoraLoaderModelOnly',
-      inputs: { model: ['15', 0], lora_name: lightx2vFiles.low, strength_model: 1 },
+      inputs: { model: ['15', 0], lora_name: lightx2vFiles.low, strength_model: lowNoiseStrength },
     }
   }
   return graph
 }
 
 function build(
-  { model, prompt, seed, image, prefix = 'muxu/shot', lightx2v = false }: Brief,
+  { model, prompt, seed, image, endImage, lowNoiseStrength, prefix = 'muxu/shot', lightx2v = false }: Brief,
   [width, height]: Dimensions,
   frames: number,
   steps: number,
 ) {
   const large = model === wan14Model
   if (lightx2v && !large) throw Error('LightX2V 仅适用于 Wan 2.2 I2V A14B。')
+  if (
+    lowNoiseStrength !== undefined &&
+    (!lightx2v || !Number.isFinite(lowNoiseStrength) || lowNoiseStrength < 0.75 || lowNoiseStrength > 1)
+  )
+    throw Error('对照实验仅支持 LightX2V 低噪声权重 0.75–1。')
   if (model && !large && model !== wanModel.id) throw Error('不支持的 Wan 视频模型。')
   if (large && !image) throw Error('Wan 2.2 I2V A14B 需要一张首帧图片。')
+  if (endImage !== undefined && !large) throw Error('仅 Wan 2.2 I2V A14B 支持指定尾帧。')
   if (typeof prompt !== 'string' || !prompt.trim()) throw Error('请提供镜头提示词。')
   if (!Number.isSafeInteger(seed) || seed < 0) throw Error('视频随机种子无效。')
   // Only server-generated upload names and output prefixes. Comfy accepts
@@ -147,6 +156,12 @@ function build(
     (typeof image !== 'string' || !/^[\w-]{1,128}\.(?:jpe?g|png|webp)$/i.test(image))
   ) {
     throw Error('ComfyUI 首帧文件名无效。')
+  }
+  if (
+    endImage !== undefined &&
+    (typeof endImage !== 'string' || !/^[\w-]{1,128}\.(?:jpe?g|png|webp)$/i.test(endImage))
+  ) {
+    throw Error('ComfyUI 尾帧文件名无效。')
   }
   if (typeof prefix !== 'string' || !/^(?:[\w-]{1,64}\/)?[\w-]{1,128}$/.test(prefix)) {
     throw Error('ComfyUI 视频文件名前缀无效。')
@@ -218,7 +233,7 @@ function build(
   if (large) {
     graph['8'].inputs.positive = ['5', 0]
     graph['8'].inputs.negative = ['6', 0]
-    Object.assign(graph, a14Sampling(seed, steps, lightx2v))
+    Object.assign(graph, a14Sampling(seed, steps, lightx2v, lowNoiseStrength))
   } else {
     graph['1'] = {
       class_type: 'UNETLoader',
@@ -251,6 +266,12 @@ function build(
       inputs: { image: ['7', 0], batch_index: 0, length: 1 },
     }
     graph['8'].inputs.start_image = ['14', 0]
+  }
+  if (endImage) {
+    graph['20'] = { class_type: 'LoadImage', inputs: { image: endImage } }
+    graph['21'] = { class_type: 'ImageFromBatch', inputs: { image: ['20', 0], batch_index: 0, length: 1 } }
+    graph['8'].class_type = 'WanFirstLastFrameToVideo'
+    graph['8'].inputs.end_image = ['21', 0]
   }
   return graph
 }

@@ -70,7 +70,12 @@ test('手动嘴宽限制在整帧内且不偏移说话人的中心，画外音�
     [NaN, 0.4],
   ])
     assert.equal(locateMouth(x, y), undefined)
-  for (const line of ['旁白：海风吹来', '沈知微（画外音）：是我。', '沈知微（V.O.）：是我。'])
+  for (const line of [
+    '旁白：海风吹来',
+    '林晚（画外音）：是我。',
+    '林晚（V.O.）：是我。',
+    'Milo（画外，惊叫，英文配音）：Meow!',
+  ])
     assert.ok(offscreen(line))
   for (const line of ['林晚：我来录旁白吧。', 'Carlos: Hello.']) assert.ok(!offscreen(line))
 })

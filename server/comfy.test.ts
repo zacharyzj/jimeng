@@ -77,6 +77,7 @@ function mockComfy(t: TestContext) {
     const url = new URL(raw)
     const request = { url, init }
     calls.push(request)
+    if (url.port === '8191') return new Response(null, { status: 404 })
     if (url.pathname === '/prompt') token = JSON.parse(String(init.body)).prompt_id
     const file = { filename: token + '_00001_.mp4', subfolder: 'muxu', type: 'output' }
     const custom = server.override(request, file)
@@ -102,7 +103,9 @@ function mockComfy(t: TestContext) {
   })
   t.after(() => {
     for (const { url, init } of calls) {
-      assert.ok(['http://127.0.0.1:8188', 'http://127.0.0.1:8000'].includes(url.origin))
+      assert.ok(
+        ['http://127.0.0.1:8188', 'http://127.0.0.1:8000', 'http://127.0.0.1:8191'].includes(url.origin),
+      )
       assert.equal(init.redirect, 'error')
       assert.equal(init.credentials, 'omit')
       assert.deepEqual(

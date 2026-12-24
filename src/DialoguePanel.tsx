@@ -4,14 +4,15 @@ import type { SoundStatus } from './sound.ts'
 import type { Shot } from './types.ts'
 import { voiceCatalog } from './voiceCatalog.ts'
 import { lineVoice, parseDialogue } from './voiceTurns.ts'
+import { scriptChanged } from './shotTimeline.ts'
 
 type Cast = ReturnType<typeof castVoices>
 const fallback = ['Serena', 'Aiden', 'Vivian', 'Ryan', 'Dylan', 'Ono_Anna']
 
 export function useDialogue(shot: Shot, cast: Cast) {
-  const saved = shot.dubbing?.dialogue
+  const saved = scriptChanged(shot) ? undefined : shot.dubbing?.dialogue
   const [source, setSource] = useState(saved?.source ?? shot.dialogue)
-  const lines = parseDialogue(source, shot.characters)
+  const lines = parseDialogue(source, shot.characters, true)
   const [chosen, setChosen] = useState(() => new Map(saved?.turns.map((t) => [t.name, t.voice])))
   const onscreen = [...new Set(lines.filter((l) => !l.offscreen && l.name).map((l) => l.name))]
   const speakers = [...new Set(lines.map((l) => l.name))].map((name, i) => {
@@ -67,7 +68,7 @@ export function useDialogue(shot: Shot, cast: Cast) {
 }
 
 type Dialogue = ReturnType<typeof useDialogue>
-export function voiceIssue(dialogue: Dialogue, cast: Cast, status?: SoundStatus) {
+export function voiceIssue(dialogue: Dialogue, cast: Cast, status?: SoundStatus, instructed = false) {
   if (!status) return '正在检查本地配音组件…'
   for (const { voice, name } of dialogue.speakers) {
     const profile = cast.get(voice)?.profile
@@ -77,7 +78,9 @@ export function voiceIssue(dialogue: Dialogue, cast: Cast, status?: SoundStatus)
         ? status.clone
         : preset.startsWith('kokoro:')
           ? status.kokoro
-          : status.speech
+          : instructed
+            ? status.instructed
+            : status.speech
     if (voice.startsWith('cast:') && !profile) return name + '的角色音色已解绑，请重新选择。'
     if (!engine?.ready) return (name || '旁白') + ' · ' + (engine?.detail || '配音组件未安装。')
   }

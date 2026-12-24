@@ -1,5 +1,6 @@
 import type { Episode, Shot } from './types.ts'
 import type { Subtitles } from './sound.ts'
+import { wordKey, type TimedWord } from './shotTimeline.ts'
 
 const directions =
   /^(?:[△▲※]|[【\[]?(?:画面(?:与动作)?|动作(?:说明)?|转场|音效|声音|环境音效?|背景音(?:乐)?|运镜|镜头|音乐|音响|BGM|SFX)[：:\s】\]]|(?:action|music|sound effects?|camera|ambience)\s*:)/i
@@ -23,7 +24,7 @@ function speech(text: string) {
     .join('\n')
 }
 
-export function clipDuration(shot: Shot) {
+export function clipDuration(shot: Pick<Shot, 'processed' | 'quality' | 'seconds'>) {
   return shot.processed?.seconds || shot.quality?.duration || shot.seconds
 }
 
@@ -96,16 +97,117 @@ function lines(text: string) {
   })
 }
 
+// Keep punctuation in the subtitle, but compare only words with the local
+// aligner. Use measured boundaries when a page or a spoken pause ends.
+function timedCaptions(cue: SubtitleCue, words: TimedWord[]) {
+  if (!cue.text || !words.length) return splitCue(cue)
+  const chunks: SubtitleCue[] = []
+  let first = 0,
+    from = 0,
+    offset = 0
+  const original = Array.from(cue.text)
+  for (const [i, w] of words.entries()) {
+    const next = words[i + 1]
+    const key = wordKey(w.text)
+    if (!key) continue
+    let read = ''
+    while (offset < original.length && read.length < key.length) read += wordKey(original[offset++])
+    if (key !== read) return splitCue(cue)
+    while (offset < original.length && !wordKey(original[offset])) offset++
+    const text = original.slice(from, offset).join('').trim()
+    if (
+      next &&
+      next.start - w.end < 0.24 &&
+      lines(original.slice(from, offset).join('') + next.text).length <= 2
+    )
+      continue
+    if (text && words[first].start < cue.end)
+      chunks.push(...splitCue({ text, start: words[first].start, end: Math.min(cue.end, w.end) }))
+    first = i + 1
+    from = offset
+  }
+  return chunks.length && from === original.length ? chunks : splitCue(cue)
+}
+
 export function subtitleCues(shot: Shot, settings?: Subtitles): SubtitleCue[] {
   const edit = settings?.shots[shot.id]
-  const turns = shot.dubbing?.dialogue?.turns
+  if (edit?.cues?.length) {
+    const duration = clipDuration(shot)
+    return edit.cues
+      .filter((cue) => cue.start < duration)
+      .map((cue) => ({ ...cue, end: Math.min(duration, cue.end) }))
+  }
+  const turns = shot.dubbing?.timeline ?? shot.dubbing?.dialogue?.turns
+  // The translation belongs to the original line, never to the TTS request.
+  // An edited take or hand-written caption must not inherit stale subtitles.
+  const translations =
+    edit?.text === undefined
+      ? shot.dialogue.split(/\r?\n/).flatMap((row) => {
+          const match = /【(?:中文|英文)字幕[：:]\s*([^】]+)】/.exec(row)
+          const spoken = speech(row)
+          return match && spoken ? [{ spoken, translation: match[1].trim() }] : []
+        })
+      : []
+  function cues(cue: SubtitleCue, index: number) {
+    const pair = translations[index]
+    return pair?.translation && pair.spoken === cue.text
+      ? bilingualCues(cue, pair.translation)
+      : timedCaptions(cue, shot.dubbing?.timeline?.[index]?.words ?? [])
+  }
   if (turns?.length && edit?.text === undefined && edit?.start === undefined && edit?.end === undefined) {
     const duration = clipDuration(shot)
-    return turns.flatMap(({ text, start, end }) =>
-      start < duration ? splitCue({ text, start, end: Math.min(duration, end) }) : [],
+    return turns.flatMap(({ text, start, end }, index) =>
+      start < duration ? cues({ text, start, end: Math.min(duration, end) }, index) : [],
     )
   }
-  return splitCue(subtitleFor(shot, settings))
+  const cue = subtitleFor(shot, settings)
+  if (edit?.text !== undefined || edit?.start !== undefined || edit?.end !== undefined) {
+    const pair = translations[0]
+    return pair?.translation && pair.spoken === cue.text
+      ? bilingualCues(cue, pair.translation)
+      : splitCue(cue)
+  }
+  return cues(cue, 0)
+}
+
+// Keep both languages on screen together, favouring punctuation near a page break.
+export function bilingualCues({ text, start, end }: SubtitleCue, translation: string): SubtitleCue[] {
+  const a = lines(text)
+  const b = lines(translation)
+  const count = Math.max(a.length, b.length)
+  function balance(row: string, rows: string[]) {
+    const stretch = () =>
+      Array.from({ length: count }, (_, i) => rows[Math.floor((i * rows.length) / count)] || '')
+    if (count > 12) return stretch()
+    const out: string[] = []
+    for (let left = count; left > 1; left--) {
+      const tokens = row.match(/[a-zA-Z0-9'’\-]+|\s+|./gu) ?? []
+      const cuts: { offset: number; cost: number }[] = []
+      let offset = 0
+      for (const token of tokens) {
+        offset += token.length
+        if (offset > 32) break
+        const right = row.slice(offset).trim()
+        if (!right || /^[.,!?:，。！、？：…]/.test(right) || !token.trim()) continue
+        const part = row.slice(0, offset)
+        if (lines(part).length !== 1 || lines(right).length > left - 1) continue
+        const cost = Math.abs((offset * left) / row.length - 1) - (/[。！？!?,，….]/.test(token) ? 0.47 : 0)
+        cuts.push({ offset, cost })
+      }
+      if (!cuts.length) return stretch()
+      const cut = cuts.sort((x, y) => x.cost - y.cost)[0].offset
+      out.push(row.slice(0, cut).trim())
+      row = row.slice(cut).trim()
+    }
+    return [...out, row]
+  }
+  const first = balance(text, a)
+  const second = balance(translation, b)
+  return first.map((line, i) => ({
+    text: [line, second[i]].filter(Boolean).join('\n'),
+    start: start + ((end - start) * i) / count,
+    end: start + ((end - start) * (i + 1)) / count,
+  }))
 }
 
 function splitCue({ text, start, end }: SubtitleCue): SubtitleCue[] {

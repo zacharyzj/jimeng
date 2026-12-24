@@ -3,9 +3,10 @@ import fs, { realpathSync } from 'node:fs'
 import { mkdtemp, mkdir, readFile, rm, writeFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { componentRoot as root } from './component-root.ts'
+import { releaseManagedH3 } from './h3-service.ts'
 import { releaseManagedModels } from './comfy-service.ts'
 import { withDeadline } from './deadline.ts'
-import type { SoundTool } from '../src/sound.ts'
+import type { FaceReport, SoundTool } from '../src/sound.ts'
 import { musicTimeout, postprocessTimeout, speechTimeout, syncTimeout } from '../src/timeouts.ts'
 
 // Share one GPU queue across all open projects. Queued jobs never start after a cancellation.
@@ -23,7 +24,7 @@ export function renderLocal<T>(signal: AbortSignal, generate: () => Promise<T>):
 }
 
 const local = join(root, '.local')
-type Worker = SoundTool | 'kokoro'
+type Worker = SoundTool | 'kokoro' | 'timing'
 // Pin each backend's own speaker IDs. Changing a UI label must not change the executable.
 const qwenVoices = new Set([
   'Vivian',
@@ -41,10 +42,13 @@ const kokoroVoices = new Set([
   ...Array.from({ length: 8 }, (_, i) => 'kokoro:' + (45 + i)),
 ])
 const python = (kind: Worker) =>
-  kind === 'postprocess'
-    ? join(local, 'ComfyUI_windows_portable', 'python_embeded', 'python.exe')
-    : join(local, 'python311', 'Scripts', 'python.exe')
+  kind === 'timing'
+    ? join(local, 'musetalk', 'venv', 'Scripts', 'python.exe')
+    : kind === 'postprocess'
+      ? join(local, 'ComfyUI_windows_portable', 'python_embeded', 'python.exe')
+      : join(local, 'python311', 'Scripts', 'python.exe')
 const scripts = {
+  timing: 'lip_timing',
   speech: 'qwen-tts',
   kokoro: 'kokoro',
   sync: 'musetalk',
@@ -52,6 +56,7 @@ const scripts = {
   postprocess: 'postprocess',
 }
 const labels = {
+  timing: '自动口型校准',
   speech: 'Qwen3-TTS',
   kokoro: 'Kokoro CPU',
   sync: 'MuseTalk',
@@ -59,22 +64,32 @@ const labels = {
   postprocess: '本机视频后期',
 }
 const tasks = {
+  align: '本机逐词对齐',
+  timing: '本机逐帧校准',
   speech: '本机配音',
   sync: '本机口型同步',
   music: '本机背景音乐生成',
   postprocess: '本机视频后期',
 }
 const limits = {
+  align: speechTimeout,
+  timing: syncTimeout,
   speech: speechTimeout,
   sync: syncTimeout,
   music: musicTimeout,
   postprocess: postprocessTimeout,
 }
-const effects = ['deflicker', 'upscale', 'interpolate'] as const
-const effectNames = { deflicker: '减闪', upscale: '超分辨率', interpolate: '补帧' }
+const effects = ['restoreFaces', 'deflicker', 'upscale', 'interpolate'] as const
+const effectNames = { restoreFaces: 'KEEP 修脸', deflicker: '减闪', upscale: '超分辨率', interpolate: '补帧' }
+const missingKeep = 'KEEP 修脸未就绪，请在组件目录运行 npm run local:keep，或取消勾选。'
 type WorkerResult = Partial<Record<(typeof effects)[number], boolean>> & {
+  faceReport?: FaceReport
+  timing?: import('../src/sound.ts').TimingReport
   ready?: boolean
   clone?: { ready?: boolean }
+  instructed?: { ready?: boolean }
+  align?: { ready?: boolean }
+  words?: { text: string; start: number; end: number }[]
   latentsync?: { ready?: boolean; detail?: string }
   segmented?: boolean
   ok?: boolean
@@ -86,19 +101,23 @@ type WorkerResult = Partial<Record<(typeof effects)[number], boolean>> & {
 }
 const missingClone =
   '本机缺少 Qwen3-TTS 0.6B Base。请在组件目录运行 npm run local:speech -- setup --part clone，桌面版首次安装后运行 npm run local:link 并重启。'
+const missingInstructed =
+  '表演指令需要 Qwen3-TTS 1.7B CustomVoice，请运行 npm run local:speech -- setup --part instructed。'
+const missingAlign =
+  '逐词对齐需要 Qwen3-ForcedAligner 0.6B，请运行 npm run local:speech -- setup --part align。'
 const command = (kind: Worker) => join(root, 'scripts', scripts[kind] + '.py')
 const installed = (kind: Worker) => root && fs.existsSync(python(kind)) && fs.existsSync(command(kind))
 const missing = (kind: Worker) => ({
   ready: false,
   detail:
     '在组件目录运行 npm run local:' +
-    kind +
+    (kind === 'timing' ? 'sync' : kind) +
     ' 安装 ' +
     labels[kind] +
     '。桌面版首次安装后运行 npm run local:link 并重启。',
 })
 
-function invoke(kind: Worker, mode: 'status' | 'run', data: object, signal: AbortSignal) {
+function invoke(kind: Worker, mode: 'status' | 'run' | 'align', data: object, signal: AbortSignal) {
   return new Promise<WorkerResult>((resolve, reject) => {
     signal.throwIfAborted()
     const env: NodeJS.ProcessEnv = {
@@ -152,7 +171,7 @@ function invoke(kind: Worker, mode: 'status' | 'run', data: object, signal: Abor
     child.stdin.on('error', () => {})
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (s: string) => {
-      out = (out + s).slice(-8192)
+      out = (out + s).slice(mode === 'align' ? -512_000 : -32768)
     })
     child.once('error', () => reject(Error('无法启动本地组件，请检查安装。')))
     child.once('close', (code) => {
@@ -165,6 +184,8 @@ function invoke(kind: Worker, mode: 'status' | 'run', data: object, signal: Abor
       if (mode === 'status' && typeof result?.ready === 'boolean') return resolve(result)
       if (code === 0 && result?.ok === true) return resolve(result)
       const msg = typeof result?.detail === 'string' ? result.detail : ''
+      if (mode === 'align') return reject(Error(msg || '本机逐词对齐失败，请检查对齐组件。'))
+      if (kind === 'timing') return reject(Error(msg || '自动口型校准失败，请检查本机口型组件。'))
       if (kind === 'postprocess')
         return reject(Error(msg || '视频后期处理失败，请检查组件、显存和输入视频。'))
       if (kind === 'sync' && 'model' in data && data.model === 'latentsync')
@@ -188,8 +209,10 @@ export async function soundStatus() {
     segmented: false,
     detail: '未安装口型模型，请运行 npm run local:latentsync。',
   }
-  // Both voice modes share one interpreter and status probe, but either model can be absent.
+  // Probe optional speech models independently, including older component bundles.
   let clone = { ready: false, detail: missingClone }
+  let instructed = { ready: false, detail: missingInstructed }
+  let align = { ready: false, detail: missingAlign }
   const tools = Object.fromEntries(
     await Promise.all(
       (Object.keys(scripts) as Worker[]).map(async (kind) => {
@@ -204,6 +227,10 @@ export async function soundStatus() {
           }
         if (kind === 'speech' && result?.clone?.ready === true)
           clone = { ready: true, detail: '本机 Qwen3-TTS 0.6B Base 已就绪' }
+        if (kind === 'speech' && result?.instructed?.ready === true)
+          instructed = { ready: true, detail: '本机 Qwen3-TTS 1.7B CustomVoice 已就绪' }
+        if (kind === 'speech' && result?.align?.ready === true)
+          align = { ready: true, detail: '本机 Qwen3-ForcedAligner 0.6B 已就绪' }
         if (kind === 'postprocess') {
           const status = result?.ready ? result : undefined
           return [
@@ -211,6 +238,7 @@ export async function soundStatus() {
             {
               ready: effects.some((effect) => status?.[effect] === true),
               detail: result?.detail || missing(kind).detail,
+              restoreFaces: status?.restoreFaces === true,
               deflicker: status?.deflicker === true,
               upscale: status?.upscale === true,
               interpolate: status?.interpolate === true,
@@ -221,7 +249,7 @@ export async function soundStatus() {
       }),
     ),
   )
-  return { ...tools, clone, latentsync }
+  return { ...tools, clone, instructed, align, latentsync }
 }
 
 function decode(data: unknown, kind: 'audio' | 'video') {
@@ -282,7 +310,11 @@ function referenceWav(data: unknown) {
   throw Error(error)
 }
 
-function postprocessedClip(video: string, { width, height, seconds, fps }: WorkerResult) {
+function postprocessedClip(
+  video: string,
+  { width, height, seconds, fps, faceReport }: WorkerResult,
+  keep: boolean,
+) {
   if (
     !width ||
     !height ||
@@ -298,7 +330,18 @@ function postprocessedClip(video: string, { width, height, seconds, fps }: Worke
     !(seconds > 0 && seconds <= 60.1)
   )
     throw Error('本机后期未返回有效的分辨率、帧率或时长。')
-  return { video, width, height, seconds, fps }
+  const clip = { video, width, height, seconds, fps }
+  if (!keep) return clip
+  if (
+    !faceReport ||
+    ![faceReport.tracks, faceReport.frames, faceReport.faces, faceReport.skipped].every(
+      (n) => Number.isSafeInteger(n) && n >= 0,
+    )
+  )
+    throw Error('KEEP 未返回有效的人脸修复报告，请更新本机组件。')
+  // Never forward other worker metadata (local paths, logs or frame data).
+  const { tracks, frames, faces, skipped } = faceReport
+  return { ...clip, faceReport: { tracks, frames, faces, skipped } }
 }
 
 function checkedMouth(value: unknown) {
@@ -318,18 +361,90 @@ function checkedMouth(value: unknown) {
   return { x, y, width }
 }
 
+export function checkedRanges(input: unknown) {
+  if (!Array.isArray(input) || !input.length || input.length > 24)
+    throw Error('口型检查需要 1 至 24 段对白。')
+  let last = 0,
+    total = 0
+  return input.map((row) => {
+    const { start, end, mouth, stylized, anchors = [] } = row ?? {}
+    if (
+      typeof start !== 'number' ||
+      typeof end !== 'number' ||
+      !(last <= start && start < end && end <= 30) ||
+      !Array.isArray(anchors) ||
+      (total += anchors.length) > 48
+    )
+      throw Error('口型检查时间段无效。')
+    last = end
+    let prev = -1
+    return {
+      start,
+      end,
+      stylized: stylized === true,
+      mouth: mouth === undefined ? undefined : checkedMouth(mouth),
+      anchors: anchors.map((point) => {
+        const time = point?.time
+        if (typeof time !== 'number' || !(time >= start && time < end && time > prev))
+          throw Error('嘴部定位时间无效。')
+        prev = time
+        return { ...checkedMouth(point), time }
+      }),
+    }
+  })
+}
+
+function checkedWords(words: WorkerResult['words']) {
+  if (!Array.isArray(words) || !words.length || words.length > 4000) throw Error('未收到有效的逐词对齐结果。')
+  let previous = 0
+  return words.map((word) => {
+    const { text, start, end } = word ?? {}
+    if (
+      typeof text !== 'string' ||
+      !text.trim() ||
+      text.length > 4000 ||
+      typeof start !== 'number' ||
+      typeof end !== 'number' ||
+      !(previous <= start && start < end && end <= 120)
+    )
+      throw Error('逐词对齐结果的时间或文本无效。')
+    previous = end
+    return { text, start, end }
+  })
+}
+
 export async function soundRequest(data: Record<string, unknown>, signal: AbortSignal) {
   signal.throwIfAborted()
   const { kind, text, voice, seconds, prompt } = data
-  if (kind !== 'speech' && kind !== 'sync' && kind !== 'music' && kind !== 'postprocess')
+  if (
+    kind !== 'speech' &&
+    kind !== 'sync' &&
+    kind !== 'music' &&
+    kind !== 'postprocess' &&
+    kind !== 'timing' &&
+    kind !== 'align'
+  )
     throw Error('未知的本机制作任务。')
   const args: Record<string, unknown> = {}
-  let worker: Worker = kind
+  let worker: Worker = kind === 'align' ? 'speech' : kind
   let reference: Buffer | undefined
   if (kind === 'speech') {
     if (typeof text !== 'string' || !text.trim() || text.length > 600)
       throw Error('请输入 1 至 600 字的台词或旁白。')
     args.text = text.trim()
+    if (data.instruct !== undefined) {
+      const { instruct } = data
+      if (
+        typeof instruct !== 'string' ||
+        !instruct.trim() ||
+        instruct.length > 400 ||
+        instruct.includes('\0')
+      )
+        throw Error('表演指令需为 1 至 400 字。')
+      if (data.reference !== undefined || typeof voice !== 'string' || !qwenVoices.has(voice))
+        throw Error('表演指令仅支持千问预设音色，请保留原音色并取消指令。')
+      args.instruct = instruct.trim()
+    }
     if (data.reference !== undefined) {
       reference = referenceWav(data.reference)
       const { referenceText = '' } = data
@@ -342,6 +457,15 @@ export async function soundRequest(data: Record<string, unknown>, signal: AbortS
       else if (!qwenVoices.has(voice)) throw Error('请选择有效的预设音色。')
       args.voice = voice
     }
+  } else if (kind === 'align') {
+    if (typeof text !== 'string' || !text.trim() || text.length > 4000 || !/[\p{L}\p{N}]/u.test(text))
+      throw Error('逐词对齐需要 1 至 4000 字的原文。')
+    if (data.language !== undefined && data.language !== 'Chinese' && data.language !== 'English')
+      throw Error('逐词对齐仅支持中英文。')
+    args.text = text.trim()
+    args.language = data.language ?? (/\p{Script=Han}/u.test(text) ? 'Chinese' : 'English')
+  } else if (kind === 'timing') {
+    args.ranges = checkedRanges(data.ranges)
   } else if (kind === 'music') {
     if (
       typeof prompt !== 'string' ||
@@ -359,8 +483,15 @@ export async function soundRequest(data: Record<string, unknown>, signal: AbortS
     for (const effect of effects) {
       if (data[effect] !== undefined && typeof data[effect] !== 'boolean')
         throw Error('视频后期选项格式不正确。')
+      if (effect === 'restoreFaces' && !data.restoreFaces) continue
       args[effect] = data[effect] === true
     }
+    if (args.restoreFaces) {
+      const { faceStrength = 0.6 } = data
+      if (typeof faceStrength !== 'number' || !(faceStrength >= 0.1 && faceStrength <= 1))
+        throw Error('KEEP 修复强度应在 0.1 至 1 之间。')
+      args.faceStrength = faceStrength
+    } else if (data.faceStrength !== undefined) throw Error('请先启用 KEEP 修脸再选择修复强度。')
     if (!effects.some((effect) => args[effect])) throw Error('请至少选择一项视频后期处理。')
   } else {
     if (!data.audio || !data.video) throw Error('请先生成本镜头的视频和配音。')
@@ -400,16 +531,19 @@ export async function soundRequest(data: Record<string, unknown>, signal: AbortS
       args.offsetMs = offsetMs
     }
   }
-  if (!installed(worker)) throw Error(reference ? missingClone : missing(worker).detail)
+  const optional = kind === 'align' ? 'align' : args.instruct ? 'instructed' : reference ? 'clone' : undefined
+  const required = optional
+    ? { align: missingAlign, instructed: missingInstructed, clone: missingClone }[optional]
+    : missing(worker).detail
+  if (!installed(worker)) throw Error(args.restoreFaces ? missingKeep : required)
   const work = async (deadline: AbortSignal) => {
     const state = await invoke(worker, 'status', {}, deadline)
     if (kind === 'sync' && args.model === 'latentsync' && state.latentsync?.ready !== true)
       throw Error(state.latentsync?.detail || '未安装 LatentSync 1.6，请运行 npm run local:latentsync。')
     if (args.segments && state.segmented !== true)
       throw Error('当前本地工具不支持分段口型，请更新组件目录的脚本并刷新。')
-    if (reference) {
-      if (state.clone?.ready !== true) throw Error(missingClone)
-    } else if (!state.ready) throw Error(missing(worker).detail)
+    if (args.restoreFaces && state.restoreFaces !== true) throw Error(missingKeep)
+    if (optional ? state[optional]?.ready !== true : !state.ready) throw Error(required)
     if (kind === 'postprocess') {
       const unavailable = effects.filter((effect) => args[effect] && state[effect] !== true)
       if (unavailable.length)
@@ -420,19 +554,25 @@ export async function soundRequest(data: Record<string, unknown>, signal: AbortS
     }
     const dir = join(local, 'jobs')
     await mkdir(dir, { recursive: true })
-    const job = await mkdtemp(join(dir, kind + '-'))
+    const job = await mkdtemp(join(dir, (kind === 'timing' ? 'sync' : kind) + '-'))
     try {
+      if (kind === 'align') {
+        const audio = join(job, 'speech.wav')
+        await writeFile(audio, decode(data.audio, 'audio'), { flag: 'wx' })
+        const result = await invoke('speech', 'align', { ...args, audio }, deadline)
+        return { words: checkedWords(result.words) }
+      }
       if (reference) {
         const file = join(job, 'reference.wav')
         await writeFile(file, reference, { flag: 'wx' })
         args.reference = file
       }
-      const video = kind === 'sync' || kind === 'postprocess'
+      const video = kind === 'sync' || kind === 'postprocess' || kind === 'timing'
       if (video) {
         const clip = decode(data.video, 'video')
         const input = join(job, clip.toString('ascii', 4, 8) === 'ftyp' ? 'input.mp4' : 'input.webm')
         await writeFile(input, clip)
-        if (kind === 'sync') {
+        if (kind === 'sync' || kind === 'timing') {
           const wav = join(job, 'speech.wav')
           await writeFile(wav, decode(data.audio, 'audio'))
           Object.assign(args, { video: input, audio: wav })
@@ -440,9 +580,21 @@ export async function soundRequest(data: Record<string, unknown>, signal: AbortS
       }
       const output = join(job, video ? 'output.mp4' : 'output.wav')
       // CPU-only speech and deflickering do not need ComfyUI to unload its models.
-      if (worker !== 'kokoro' && (kind !== 'postprocess' || args.upscale || args.interpolate))
-        await releaseManagedModels()
+      if (
+        worker !== 'kokoro' &&
+        worker !== 'timing' &&
+        (kind !== 'postprocess' || args.restoreFaces || args.upscale || args.interpolate)
+      )
+        await Promise.all([releaseManagedH3(), releaseManagedModels()])
       const result = await invoke(worker, 'run', { ...args, output }, deadline)
+      if (kind === 'timing') {
+        if (
+          !result.timing ||
+          !['aligned', 'corrected', 'uncertain', 'rejected'].includes(result.timing.state)
+        )
+          throw Error('未收到有效的口型复测结果。')
+        if (result.timing.state !== 'corrected') return result.timing
+      }
       const info = await stat(output).catch(() => null)
       if (
         !info?.isFile() ||
@@ -459,7 +611,11 @@ export async function soundRequest(data: Record<string, unknown>, signal: AbortS
       )
         throw Error('本地生成的媒体文件格式错误。')
       const url = (video ? 'data:video/mp4;base64,' : 'data:audio/wav;base64,') + bytes.toString('base64')
-      return kind === 'postprocess' ? postprocessedClip(url, result) : url
+      return kind === 'timing'
+        ? { ...result.timing, video: url }
+        : kind === 'postprocess'
+          ? postprocessedClip(url, result, args.restoreFaces === true)
+          : url
     } finally {
       await rm(job, { recursive: true, force: true, maxRetries: 3 })
     }

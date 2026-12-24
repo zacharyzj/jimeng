@@ -17,6 +17,9 @@ import {
   Workflow,
   X,
 } from 'lucide-react'
+import { receipt, type Receipt } from './localTake.ts'
+import { previousMotion } from './wanSound.ts'
+import { h3Model, wanSoundModel } from './media.ts'
 import { labels, planned, portraits, record, written } from './project.ts'
 import { canUse, loginPending, message } from './api.ts'
 import type { Connections } from './api.ts'
@@ -38,6 +41,8 @@ import {
   customVideoLabel,
   defaultVideoAgent,
   mediaAgent,
+  shotVideoAgent,
+  usesLocalVideo,
   mediaReady,
   mediaSummary,
   supportsLightX2V,
@@ -75,6 +80,7 @@ type Props = {
   p: Project
   visible: boolean
   commit: (project: Project) => void
+  checkpoint: () => Promise<boolean>
   notify: (text: string) => void
   configure: (section?: 'imageApi' | 'videoApi') => void
   connections?: Connections
@@ -128,7 +134,7 @@ function submissionNotice(
         : '只将提示词发给本机 ComfyUI，不发送参考图。'
     return input + '图片保存在本机，不会自动改用付费服务。'
   }
-  if (provider === 'comfyui') return '本机 ComfyUI 根据分镜合成首帧，再交给 Wan 生成视频。'
+  if (provider === 'comfyui') return '本机 ComfyUI 使用分镜首帧和所选视频模型生成视频。'
   if (action === 'image' && provider === 'codex')
     return '将通过本机 Codex CLI 的 ChatGPT 登录发送图片提示词和参考图，可能消耗订阅额度。成图可能同时保存在 Codex 本机目录。'
   const pending = loginPending(provider, connections) ? '登录待验证，生成时将由本机 CLI 确认。' : ''
@@ -148,7 +154,7 @@ function submissionNotice(
   )
 }
 
-function summary(p: Project, action: Action, i: number, n: number) {
+function summary(p: Project, action: Action, i: number, n: number, demos = 0) {
   if (action === 'outline')
     return '已完成《' + p.title + '》的 ' + p.episodes.length + ' 集大纲。可以直接编辑大纲，再逐集写正文。'
   if (action === 'body')
@@ -160,7 +166,8 @@ function summary(p: Project, action: Action, i: number, n: number) {
     return '已整理 ' + p.assets.length + ' 项资产。请先选定角色形象形式，确认后再出图。'
   if (action === 'image') return '已制作 ' + n + ' 张图。检查造型、场景和服饰后，可以制作分镜。'
   if (action === 'shots') return '已生成 ' + n + ' 集分镜。可以在「编辑分镜」中逐镜调整，确认后再制作视频。'
-  return mediaAgent(p, 'video').provider === 'demo'
+  if (demos && demos !== n) return '已制作 ' + (n - demos) + ' 个正式视频和 ' + demos + ' 个离线预演。'
+  return demos > 0
     ? '已制作 ' + n + ' 个离线预演，仅用于检查分镜节奏。可切换到本机 Wan 批量替换。'
     : '已生成 ' + n + ' 个正式视频，可以在剪辑页调整顺序并导出。'
 }
@@ -169,6 +176,7 @@ export function Canvas({
   p,
   visible,
   commit,
+  checkpoint,
   notify,
   connections,
   refresh,
@@ -179,7 +187,7 @@ export function Canvas({
   saved,
   duplicate,
 }: Props) {
-  const [tab, setTab] = useState<Tab>('script')
+  const [tab, setTab] = useState<Tab>(p.cutId ? 'edit' : 'script')
   const [index, setEpisode] = useState(0)
   const [selected, select] = useState(0)
   function setIndex(i: number) {
@@ -209,9 +217,12 @@ export function Canvas({
   const [retaking, setRetaking] = useState(false)
   const [review, setReview] = useState<number>()
   const [pending, setPending] = useState<Request>()
-  const mediaAgents = { image: mediaAgent(p, 'image'), video: mediaAgent(p, 'video') }
-  const localVideo = mediaAgents.video.provider === 'comfyui'
-  const demoVideo = mediaAgents.video.provider === 'demo'
+  const mediaAgents = { ...p.mediaAgents, image: mediaAgent(p, 'image'), video: mediaAgent(p, 'video') }
+  const localVideo = usesLocalVideo(p)
+  const epShots = p.episodes[index]?.shots
+  const demoVideo = epShots?.length
+    ? epShots.every((s) => shotVideoAgent(p, s).provider === 'demo')
+    : mediaAgents.video.provider === 'demo'
   const pendingAction = pending?.jobs[0].action
   const pendingProvider = pendingAction ? providerFor(p, pendingAction) : 'demo'
   const pendingMedia = pendingAction === 'image' || pendingAction === 'video'
@@ -234,6 +245,35 @@ export function Canvas({
   const current = useRef(p)
   current.current = p
   const busy = !!progress
+  const activeRun = useRef<string | undefined>(undefined)
+  const unresolved = p.episodes.flatMap((ep, index) =>
+    ep.shots.flatMap((s, pos) => (s.pendingRun ? [{ index, pos, shot: s, run: s.pendingRun }] : [])),
+  )
+  const [selectedRun, setSelectedRun] = useState('')
+  const waitingRun = unresolved.find((s) => s.run.id === selectedRun) ?? unresolved[0]
+  const [receiptStatus, setReceiptStatus] = useState<Receipt>()
+  const runId = waitingRun?.run.id
+  useEffect(() => {
+    if (!runId || busy || !visible) return
+    let active = true
+    let timer = 0
+    async function check(id: string) {
+      const status = await receipt(id).catch((e): Receipt => ({ id, state: 'unknown', detail: message(e) }))
+      if (!active) return
+      setReceiptStatus(status)
+      if (status.state === 'pending' || status.state === 'unknown')
+        timer = window.setTimeout(() => void check(id), 8000)
+    }
+    void check(runId)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [runId, busy, visible])
+  function stopJob() {
+    if (activeRun.current) void receipt(activeRun.current, 'cancel').catch(() => {})
+    controller.current?.abort()
+  }
   const next = p.episodes.findIndex((e) => !e.body.trim())
   const missing = p.assets.filter((a) => !a.image).length
   const samples = sampleIds.flatMap((id) => p.assets.filter((a) => a.id === id && a.image))
@@ -429,11 +469,18 @@ export function Canvas({
   function openVideos(id?: string, retake = false, bulk = false) {
     if (controller.current) return
     const project = current.current
-    const agent = mediaAgent(project, 'video')
+    const agent = shotVideoAgent(
+      project,
+      project.episodes[index]?.shots.find((s) => s.id === id),
+    )
     const comfy = connections?.media?.comfyui
     const canStart =
       agent.provider === 'comfyui' &&
-      (comfy?.canStart || (agent.model === wan14Model.id && comfy?.canStart14))
+      (agent.model === h3Model.id
+        ? comfy?.canStartH3
+        : comfy?.canStart ||
+          (agent.model === wan14Model.id && comfy?.canStart14) ||
+          (agent.model === wanSoundModel.id && comfy?.canStartSound))
     if (!bulk) {
       const { blocked, chosen } = planVideos(project, {
         range: id ? 'shots' : 'episode',
@@ -450,6 +497,7 @@ export function Canvas({
       if (!chosen.length) return notify('没有待生成的镜头，离线预演不会覆盖正式视频。')
       // A14B readiness depends on the selected shots, not the project default.
       if (
+        !project.mediaAgents?.premiumVideo &&
         agent.provider !== 'customVideo' &&
         !supportsLightX2V(agent) &&
         !mediaReady(agent, 'video', connections) &&
@@ -489,6 +537,7 @@ export function Canvas({
           kind === 'first'
             ? {
                 firstFrame: image,
+                frameReview: undefined,
                 storyFirst: true,
                 autoFrameKey: undefined,
                 videoOutdated: !!shot.video,
@@ -547,7 +596,9 @@ export function Canvas({
     setPaused(false)
     if (!request.retake && !request.preview) setInstruction('')
     onBusy(true)
-    const provider = providerFor(current.current, action)
+    const providers = new Set(jobs.map((job) => providerFor(current.current, action, job)))
+    let provider = providerFor(current.current, action, jobs[0])
+    let demos = 0
     const batchLabel = request.batch && scopeTitle(request.batch.scope)
     const count = jobs.reduce((n, j) => n + (j.unit ? imageIds(j.unit).length : 1), 0)
     const calls = jobs.filter((job) => !job.unit?.reuse).length
@@ -556,7 +607,11 @@ export function Canvas({
       (batchLabel
         ? batchLabel + ' · 补齐 ' + count + ' 项配图，预计生成 ' + calls + ' 次'
         : jobs.length > 1
-          ? (action === 'video' ? (provider === 'demo' ? '批量制作离线预演' : '批量生成视频') : '批量制作') +
+          ? (action === 'video'
+              ? provider === 'demo' && providers.size === 1
+                ? '批量制作离线预演'
+                : '批量生成视频'
+              : '批量制作') +
             ' · ' +
             jobs.length +
             ' 项'
@@ -564,21 +619,51 @@ export function Canvas({
     )
     let done = 0
     let flagged = 0
+    let skipped = 0
     let drawn = 0
     let checking = false
     try {
       for (const job of jobs) {
+        provider = providerFor(current.current, action, job)
         abort.signal.throwIfAborted()
         if (action === 'image') setActiveAssets(job.unit ? imageIds(job.unit) : [job.id!])
         if (action === 'video' && provider !== 'demo') {
           setIndex(job.index)
           select(current.current.episodes[job.index].shots.findIndex((s) => s.id === job.id))
         }
-        const status = job.label + ' · ' + (done + 1) + ' / ' + jobs.length
+        const target =
+          action === 'video'
+            ? current.current.episodes[job.index].shots.find((s) => s.id === job.id)
+            : undefined
+        const chosenAgent = target ? shotVideoAgent(current.current, target) : mediaAgents.video
+        if (target && !job.recover && provider === 'comfyui' && jobs.length > 1) {
+          const list = current.current.episodes[job.index].shots
+          const prev = list[list.indexOf(target) - 1]
+          if (
+            target.pendingRun ||
+            ((job.localModel || chosenAgent.model) === wanSoundModel.id &&
+              target.s2v?.continuity === 'previous' &&
+              !previousMotion(target, prev))
+          ) {
+            skipped++
+            speak(
+              'assistant',
+              job.label + ' · ' + (target.pendingRun ? '等待找回上次任务' : '上镜未通过，已暂停此接续镜'),
+            )
+            continue
+          }
+        }
+        const completed: string[] = []
+        if (job.recover && target?.pendingRun) completed.push(target.pendingRun.id)
+        const status = job.label + ' · ' + (done + skipped + 1) + ' / ' + jobs.length
+        const activeModel = job.recover ? target?.pendingRun?.model : job.localModel
+        const renderingAgent = activeModel
+          ? { ...chosenAgent, model: activeModel, provider: 'comfyui' as const }
+          : chosenAgent
         const mode =
-          action === 'video' && supportsLightX2V(mediaAgents.video)
+          action === 'video' && supportsLightX2V(renderingAgent)
             ? wanAcceleration(
-                mediaAgents.video,
+                renderingAgent,
                 'video',
                 current.current.episodes[job.index].shots.find((s) => s.id === job.id),
               ).lightx2v
@@ -586,12 +671,14 @@ export function Canvas({
         const localService =
           action === 'video'
             ? '本机 ' +
-              wanLabel(mediaAgents.video.model) +
+              wanLabel(renderingAgent.model) +
+              ' · ' +
+              (job.recover ? target?.pendingRun?.resolution : renderingAgent.resolution || '480p') +
               (mode === undefined ? '' : ' · ' + samplingLabel(mode))
             : '本机 ComfyUI'
         setProgress(status)
-        if (job.unit?.reuse) setRender(undefined)
-        else if (provider !== 'demo') {
+        if (job.unit?.reuse || provider === 'demo') setRender(undefined)
+        else {
           const local = provider === 'comfyui'
           const minutes =
             action === 'image'
@@ -638,19 +725,23 @@ export function Canvas({
             const stageLabel = {
               director: '导演编写视频提示词',
               frame: '合成首帧',
+              frameCheck: '检查首帧 · 人脸大小、角度、光线和多人同脸',
+              reframe: '根据检查建议重构首帧',
               video: '生成视频',
               quality: '本机抽帧质检',
               review: '导演看图复核',
+              timing: '导演检查对白 · 本机自动校准与复测',
             }
             setProgress(status + ' · ' + stageLabel[stage])
-            if (stage === 'quality') return setRender(undefined)
+            if (stage === 'quality' || stage === 'timing' || stage === 'frameCheck')
+              return setRender(undefined)
             if (stage === 'director' || stage === 'review')
               return setRender({
                 since: Date.now(),
                 service: labels[current.current.agents.director],
                 minutes: textLimit,
               })
-            const frame = stage === 'frame'
+            const frame = stage === 'frame' || stage === 'reframe'
             const local = provider === 'comfyui'
             setRender({
               since: Date.now(),
@@ -685,17 +776,40 @@ export function Canvas({
           },
           onFrame(firstFrame, autoFrameKey) {
             const old = current.current.episodes[job.index].shots.find((s) => s.id === job.id)
-            cacheShot({ firstFrame, autoFrameKey, videoOutdated: !!old?.video })
+            cacheShot({
+              firstFrame,
+              autoFrameKey,
+              storyFirst: undefined,
+              framesOutdated: !!old?.keyFrame,
+              frameReview: job.frameCheck ? old?.frameReview : undefined,
+              videoOutdated: !!old?.video,
+            })
+          },
+          onFrameCheck(report) {
+            cacheShot({ frameReview: report })
+            setProgress(status + ' · 首帧检查 · ' + report.summary)
+          },
+          async onLocalRun(s) {
+            cacheShot(s)
+            if (!(await checkpoint())) throw Error('无法保存本机任务编号，未提交本次渲染。')
+            activeRun.current = s.pendingRun?.id
+            if (activeRun.current) completed.push(activeRun.current)
           },
           onRendered(rendered) {
+            activeRun.current = undefined
             cacheShot(rendered)
             checking = true
           },
         })
         abort.signal.throwIfAborted()
         update(result)
+        if (completed.length) {
+          if (!(await checkpoint())) throw Error('项目写入失败，已保留本机任务缓存。')
+          for (const id of completed) void receipt(id, 'ack').catch(() => {})
+        }
         checking = false
         if (action === 'video') {
+          if (provider === 'demo') demos++
           const quality = result.episodes[job.index].shots.find((s) => s.id === job.id)?.quality
           if (quality?.warnings.length || quality?.review?.issues.length) flagged++
         }
@@ -723,12 +837,13 @@ export function Canvas({
             : request.batch?.scope.kind === 'episode'
               ? '可以先检查本集效果，其他集不会自动生成。'
               : '')
-        : summary(current.current, action, jobs.at(-1)!.index, done)
+        : summary(current.current, action, jobs.at(-1)!.index, done, demos)
       speak(
         'assistant',
-        (calls ? providerLabel(provider) : '本机复用') +
+        (calls ? [...providers].map((id) => providerLabel(id)).join(' / ') : '本机复用') +
           ' · ' +
           report +
+          (skipped ? ' 已暂停 ' + skipped + ' 个待找回或依赖前镜的任务。' : '') +
           (drawn ? ' 已同步生成 ' + drawn + ' 张首帧和关键帧。' : '') +
           (flagged ? ' ' + flagged + ' 个镜头有提醒，请在分镜详情查看「视频质检」。' : ''),
       )
@@ -750,7 +865,9 @@ export function Canvas({
             : '已停止任务。'
         : message(err)
       const text =
-        (action === 'video' && jobs.length > 1 && jobs[done] ? jobs[done].label + ' · ' : '') +
+        (action === 'video' && jobs.length > 1 && jobs[done + skipped]
+          ? jobs[done + skipped].label + ' · '
+          : '') +
         reason +
         (done ? ' 已保留前 ' + done + ' 项结果。' : '') +
         (checking ? ' 当前镜头的视频已保留，质检未完成。' : '')
@@ -759,6 +876,7 @@ export function Canvas({
       speak('assistant', text)
     } finally {
       controller.current = null
+      activeRun.current = undefined
       setProgress('')
       setRender(undefined)
       setActiveAssets([])
@@ -1033,6 +1151,71 @@ export function Canvas({
           </div>
         </div>
         {p.stale && <div className="notice">剧本有变动，请检查现有资产和分镜是否需要更新。</div>}
+        {!busy && waitingRun && (
+          <div className="notice row spread">
+            {unresolved.length > 1 && (
+              <select
+                aria-label="选择待找回的镜头"
+                value={runId}
+                onChange={(e) => setSelectedRun(e.target.value)}
+              >
+                {unresolved.map((x) => (
+                  <option key={x.run.id} value={x.run.id}>
+                    第 {x.index + 1} 集 · 镜头 {x.pos + 1}
+                  </option>
+                ))}
+              </select>
+            )}
+            <span>
+              待找回 {unresolved.length} 镜 · 第 {waitingRun.index + 1} 集 镜头 {waitingRun.pos + 1} ·{' '}
+              {receiptStatus?.id === runId ? receiptStatus?.detail : '查询原任务中…'}
+            </span>
+            {receiptStatus &&
+              receiptStatus.id === runId &&
+              (['failed', 'cancelled', 'missing'].includes(receiptStatus.state) ? (
+                <button
+                  className="btn"
+                  onClick={() =>
+                    update({
+                      episodes: p.episodes.map((ep, i) =>
+                        i !== waitingRun.index
+                          ? ep
+                          : {
+                              ...ep,
+                              shots: ep.shots.map((s) =>
+                                s.id === waitingRun.shot.id ? { ...s, pendingRun: undefined } : s,
+                              ),
+                            },
+                      ),
+                    })
+                  }
+                >
+                  解除记录，保留旧片
+                </button>
+              ) : (
+                <button
+                  className="btn"
+                  disabled={receiptStatus.state !== 'done'}
+                  onClick={() =>
+                    void execute({
+                      jobs: [
+                        {
+                          action: 'video',
+                          label: '找回本机视频并复核',
+                          index: waitingRun.index,
+                          id: waitingRun.shot.id,
+                          recover: true,
+                        },
+                      ],
+                      note: '',
+                    })
+                  }
+                >
+                  找回并复核
+                </button>
+              ))}
+          </div>
+        )}
         {saved === '未保存' && (
           <div className="notice row spread">
             保存失败，请先备份当前进度。
@@ -1046,6 +1229,8 @@ export function Canvas({
             <ScriptEditor {...{ p, index, setIndex, update, busy, outline, setOutline }} />
           ) : (
             <Production
+              connections={connections}
+              openAgents={settings}
               assetView={assetView}
               setAssetView={setAssetView}
               openBatch={() => setImageBatch(assetView)}
@@ -1103,7 +1288,7 @@ export function Canvas({
                   {progress}
                 </span>
                 {render && <RenderTime {...render} />}
-                <button className="btn" onClick={() => controller.current?.abort()}>
+                <button className="btn" onClick={stopJob}>
                   <Square size={12} />
                   停止
                 </button>
@@ -1292,7 +1477,8 @@ export function Canvas({
             configure(section)
           }}
           close={() => setVideoBatch(undefined)}
-          submit={(jobs, note) => {
+          submit={(jobs, note, options) => {
+            if (options) update(options)
             setVideoBatch(undefined)
             void execute({
               jobs,
@@ -1376,6 +1562,7 @@ export function Canvas({
             {pending.warning && <p>{pending.warning}</p>}
             {pendingAction === 'shots' && (
               <>
+                <small>导演会为每镜标注常规或精品并说明理由，可在分镜详情手动调整。</small>
                 <label className="row">
                   <input
                     type="checkbox"

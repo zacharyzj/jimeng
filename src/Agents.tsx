@@ -188,7 +188,7 @@ export function Agents({
         configure={configure}
       />
       <SceneOption
-        local={mediaAgents.video.provider === 'comfyui'}
+        local={mediaAgents.video.provider === 'comfyui' || mediaAgents.premiumVideo?.provider === 'comfyui'}
         videoModel={mediaAgents.video.model}
         checked={simpleScenes}
         change={(enabled) => change({ agents, agentOptions, mediaAgents, simpleScenes: enabled })}

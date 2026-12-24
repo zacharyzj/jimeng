@@ -1,0 +1,67 @@
+.tier-option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 8px;
+  align-items: center;
+  padding: 12px 14px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  cursor: pointer;
+}
+.tier-option input {
+  margin: 0;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: inherit;
+}
+.tier-option small {
+  grid-column: 2;
+  line-height: 1.55;
+}
+.tier-option:has(:checked) {
+  padding-bottom: 0;
+  color: var(--accent);
+}
+.tier-status {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+}
+.pr-tier {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  padding-block: 12px;
+  border-block: 1px solid var(--line);
+}
+.pr-tier label {
+  margin: 0;
+  min-width: 0;
+}
+.pr-tier small {
+  flex: 1 0 100%;
+  min-width: 0;
+}
+.pr-tier .tier-model {
+  color: var(--text);
+}
+.pr-tier-mark {
+  position: absolute;
+  left: 5px;
+  bottom: 4px;
+  font-size: 11px;
+  font-style: normal;
+  padding: 1px 5px;
+  background: #111318d9;
+  color: #d1d3dc;
+  border-radius: 4px;
+}
+.pr-tier-mark.premium,
+.pr-episode .tier-count {
+  color: var(--accent);
+}
+.pr-episode .tier-count {
+  margin-left: 12px;
+}

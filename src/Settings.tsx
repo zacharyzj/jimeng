@@ -3,7 +3,17 @@ import { CheckCircle2, ChevronDown, CircleDashed, KeyRound, LogIn, RefreshCw } f
 import { api, type ApiSection, type Connections, loginPending, message } from './api.ts'
 import { Modal } from './ui.tsx'
 import { labels } from './project.ts'
-import { comfyImageModels, comfyVideoModels, comfyVideoStatus, wan14Model, wanModel } from './media.ts'
+import {
+  comfyImageModels,
+  comfyVideoModels,
+  comfyVideoStatus,
+  h3Model,
+  h3Inputs,
+  h3AudioStatus,
+  wan14Model,
+  wanSoundModel,
+  wanModel,
+} from './media.ts'
 import { saveModelDefaults } from './agentSettings.ts'
 import { ImageApiSettings, imageApiChanges, type ImageApiDraft } from './ImageApiSettings.tsx'
 import { VideoApiSettings, videoApiChanges, type VideoApiDraft } from './VideoApiSettings.tsx'
@@ -59,7 +69,7 @@ export function Settings({ connections, refresh, close, section }: Props) {
   const missing5 = !comfyVideoStatus(comfy, wanModel.id)?.ready
   const missing14 = !comfyVideoStatus(comfy, wan14Model.id)?.ready
 
-  async function run(action: Exclude<typeof busy, ''>) {
+  async function run(action: Exclude<typeof busy, ''>, service?: 'sound' | 'h3') {
     if (busy || testing) return
     setError('')
     setErrorSection(undefined)
@@ -99,7 +109,13 @@ export function Settings({ connections, refresh, close, section }: Props) {
       } else if (action === 'comfyui' && connections) {
         const state = await api<NonNullable<Connections['media']>['comfyui']>(
           'start-comfy',
-          comfy?.canStart14 ? { model: wan14Model.id } : {},
+          service === 'h3'
+            ? { h3: true }
+            : service === 'sound'
+              ? { model: wanSoundModel.id }
+              : comfy?.canStart14
+                ? { model: wan14Model.id }
+                : {},
         )
         refresh({ ...connections, media: { ...connections.media, comfyui: state } })
         setNote('已启动本机 ComfyUI，请查看各模型的接入状态。')
@@ -362,7 +378,51 @@ export function Settings({ connections, refresh, close, section }: Props) {
                   ) : (
                     status?.detail && <small>{status.detail}</small>
                   )}
+                  {id === wanSoundModel.id && (
+                    <small>
+                      {status?.ready
+                        ? comfy?.videos?.[wanSoundModel.id]?.wanDeltas
+                          ? '语音与骨骼增量已就绪'
+                          : '原始权重可用，缺少独立增量。'
+                        : '需要 S2V、Wav2Vec2 与四步适配器。'}
+                      {!comfy?.videos?.[wanSoundModel.id]?.wanDeltas && <code>npm run comfy:s2v</code>}
+                    </small>
+                  )}
+                  {id === wanSoundModel.id && comfy?.canStartSound && (
+                    <>
+                      <small>为 16 GB 显卡预留 4.5 GB。请避免同时运行其他渲染。</small>
+                      <button
+                        className="btn"
+                        type="button"
+                        disabled={!!busy}
+                        onClick={() => void run('comfyui', 'sound')}
+                      >
+                        启动 S2V 优化服务
+                      </button>
+                    </>
+                  )}
                   {id === wan14Model.id && <small>仅图生视频，需指定首帧或用 FLUX.2 Klein 4B 合成。</small>}
+                  {id === h3Model.id && (
+                    <>
+                      <small>{h3Inputs}</small>
+                      <small>{h3AudioStatus(status)}</small>
+                      {status?.ready && !status.h3Audio && (
+                        <small>
+                          请在同一 ComfyUI 服务中检查 LoadAudio、MiniMaxH3AddGuide 和 H3 音频 VAE。
+                        </small>
+                      )}
+                      {comfy?.canStartH3 && !status?.ready && (
+                        <button
+                          className="btn"
+                          type="button"
+                          disabled={!!busy}
+                          onClick={() => void run('comfyui', 'h3')}
+                        >
+                          启动 H3 服务
+                        </button>
+                      )}
+                    </>
+                  )}
                   {id === wan14Model.id && connections && (
                     <small>
                       {comfy?.lightx2v?.ready ? (

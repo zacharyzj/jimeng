@@ -11,8 +11,17 @@ export type ModelCatalog = Record<Exclude<Provider, 'demo'>, ModelOption[]>
 export type MediaKind = 'image' | 'video'
 export type MediaProvider = 'demo' | 'gemini' | 'antigravity' | 'codex' | 'comfyui' | 'custom' | 'customVideo'
 export type ComfyImageModel = 'z-image-turbo' | 'flux-2-klein-4b'
-export type ComfyVideoModel = 'wan2.2-ti2v-5b' | 'wan2.2-i2v-a14b-q4-k-m'
-export type ComfyModelStatus = { ready: boolean; detail: string; port?: number }
+export type ComfyVideoModel =
+  'wan2.2-ti2v-5b' | 'wan2.2-i2v-a14b-q4-k-m' | 'wan2.2-s2v-14b-fp8' | 'minimax-h3-i2v-int8'
+export type ComfyModelStatus = {
+  ready: boolean
+  detail: string
+  port?: number
+  firstLast?: boolean
+  wanDeltas?: boolean
+  h3Audio?: boolean
+  soundOptimized?: boolean
+}
 export type ComfyStatus = {
   ready: boolean
   detail: string
@@ -20,12 +29,16 @@ export type ComfyStatus = {
   model?: string
   canStart?: boolean
   canStart14?: boolean
+  canStartSound?: boolean
+  canStartH3?: boolean
+  localRuns?: boolean
   lightx2v?: ComfyModelStatus
   images?: Partial<Record<ComfyImageModel, ComfyModelStatus>>
   videos?: Partial<Record<ComfyVideoModel, ComfyModelStatus>>
 }
 export type MediaAgent = { provider: MediaProvider; model?: string; resolution?: string; lightx2v?: boolean }
-export type MediaAgents = Record<MediaKind, MediaAgent>
+export type ShotTier = 'standard' | 'premium'
+export type MediaAgents = Record<MediaKind, MediaAgent> & { premiumVideo?: MediaAgent }
 export type Reference = { name: string; type: 'text' | 'image' | 'video'; data: string }
 export type Style = { name: string; prompt: string; image: string }
 export type Asset = {
@@ -39,11 +52,25 @@ export type Asset = {
   imageOutdated?: boolean
 }
 export type Shot = {
+  directorTier?: ShotTier
+  tierReason?: string
+  tierOverride?: ShotTier
   id: string
   scene: string
   characters: string[]
   camera: string
   description: string
+  cues?: import('./shotTimeline.ts').ActionCue[]
+  lastApproved?: Partial<Shot>
+  takeState?: 'approved' | 'pending' | 'rejected' | 'uncertain'
+  renderRun?: import('./localTake.ts').RenderRun
+  takeHistory?: import('./localTake.ts').TakeRecord[]
+  pendingRun?: import('./localTake.ts').RenderRun
+  alternative?: Partial<Shot>
+  sourceTake?: string
+  expectation?: string
+  voiceDirection?: string
+  intonation?: string
   dialogue: string
   seconds: number
   video?: Blob
@@ -52,6 +79,21 @@ export type Shot = {
   // a different mode until the next successful retake.
   lightx2v?: boolean
   videoLightx2v?: boolean
+  videoWanEnd?: boolean
+  videoWanCue?: string
+  // Input choices and actual render conditions are deliberately independent.
+  s2v?: {
+    pose?: Blob
+    poseSeconds?: number
+    poseRatio?: string
+    poseSource?: Blob
+    tailFrames?: 5 | 13
+    hideEyeEars?: boolean
+    speechStrength?: number
+    poseStrength?: number
+    continuity?: 'auto' | 'previous' | 'off'
+  }
+  videoS2V?: { speech: boolean; pose: boolean; motion: boolean; speechStrength: number; poseStrength: number }
   videoReceipt?: string
   videoPrompt?: string
   direction?: import('./videoDirector.ts').VideoDirection
@@ -61,10 +103,16 @@ export type Shot = {
   videoOutdated?: boolean
   firstFrame?: string
   keyFrame?: string
+  // Explicit endpoint for A14B only. A storyboard key frame is often mid-action.
+  wanEndFrame?: string
   storyFirst?: boolean
   framesOutdated?: boolean
   autoFrameKey?: string
+  frameReview?: import('./firstFrameReview.ts').FirstFrameReport
   dubbing?: import('./sound.ts').Dubbing
+  autoTiming?: boolean
+  timingVision?: boolean
+  timing?: import('./sound.ts').TimingReport
   ambience?: import('./shotAmbience.ts').AmbienceTrack
   mouth?: import('./sound.ts').Mouth
   synced?: Blob
@@ -115,8 +163,18 @@ export type ProductionChange = Change &
         kind: 'shots'
         episode: number
         id: string
-        field: 'camera' | 'description' | 'scene' | 'dialogue' | 'seconds' | 'characters'
+        field:
+          | 'camera'
+          | 'description'
+          | 'expectation'
+          | 'voiceDirection'
+          | 'intonation'
+          | 'scene'
+          | 'dialogue'
+          | 'seconds'
+          | 'characters'
         originalVideoPrompt?: string
+        tierSuggestion?: { directorTier: ShotTier; tierReason: string }
       }
     | { kind: 'video'; episode: number; id: string; field: 'videoPrompt' }
   )
@@ -138,6 +196,8 @@ export type AgentReply = {
 }
 export type ProjectMessage = { role: 'user' | 'assistant'; text: string; chat?: AgentReply; thread?: string }
 export type Project = Script & {
+  sourceProjectId?: string
+  cutId?: string
   id: string
   updated: number
   prompt: string
@@ -154,6 +214,11 @@ export type Project = Script & {
   characterVoices?: Record<string, import('./characterVoice.ts').CharacterVoice>
   stale?: boolean
   mediaAgents?: MediaAgents
+  wanRouting?: boolean
+  routeH3Action?: boolean
+  h3Continuity?: boolean
+  h3Audio?: boolean
+  wanRework?: boolean
   simpleScenes?: boolean
   storyFrames?: boolean
   // Projects saved before separate image and video services used one setting.

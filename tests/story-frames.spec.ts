@@ -46,10 +46,15 @@ test('已有分镜仅补当前镜头的首帧和动作关键帧，重开后 Wan 
     },
   }
   const { frames, video } = testVideo()
+  const localChecks: unknown[] = []
   const calls: { path: string; provider: string; prompt: string; refs: { data: string }[] }[] = []
   await page.route('**/api/**', (route) => {
     const path = new URL(route.request().url()).pathname
     if (path === '/api/status') return route.fulfill({ json: { value: status } })
+    if (path === '/api/face-match') {
+      localChecks.push(route.request().postDataJSON())
+      return route.fulfill({ json: { value: { faces: [] } } })
+    }
     calls.push({ path, ...route.request().postDataJSON() })
     if (path === '/api/image') return route.fulfill({ json: { value: frames[calls.length - 1] } })
     if (path === '/api/video') return route.fulfill({ json: { value: video } })
@@ -102,6 +107,15 @@ test('已有分镜仅补当前镜头的首帧和动作关键帧，重开后 Wan 
     { path: '/api/image', provider: 'codex', prompt: expect.stringContaining(action) },
     { path: '/api/image', provider: 'codex', prompt: expect.stringContaining(action) },
   ])
+  expect(localChecks.length).toBeGreaterThan(0)
+  for (const check of localChecks)
+    expect(check).toMatchObject({
+      frame: expect.stringMatching(/^data:image\/jpeg;base64,/),
+      names: [],
+      cast: [],
+      references: [],
+      description: '',
+    })
   expect(calls[0].prompt).toContain('首帧')
   expect(calls[1].prompt).toContain('关键帧')
   expect(calls[1].refs[0]).toMatchObject({ data: frames[0] })

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { createCanvas, loadImage, type SKRSContext2D } from '@napi-rs/canvas'
-import { inspectVideo } from '../src/videoQuality.ts'
+import { boundarySheet, faceTrackSheet, inspectVideo, lipCheckpoints } from '../src/videoQuality.ts'
+import { reviewVideo } from '../src/videoReview.ts'
+import { makeProject, presets } from '../src/project.ts'
 import type { Shot } from '../src/types.ts'
 
 const shot: Shot = {
@@ -95,6 +97,198 @@ function solid(ctx: SKRSContext2D, value: number) {
   ctx.fillStyle = 'rgb(' + [value, value, value] + ')'
   ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height)
 }
+
+const box = (x: number, w = 0.15) => ({ x, y: 0.48, w, h: w * 1.15, confidence: 0.92 })
+
+test('面部联图沿用常规抽样时刻，面积排序反转也不交换左右人物，跟踪中断留空', async (t) => {
+  const fake = clip(t, (ctx) => {
+    ctx.fillStyle = 'red'
+    ctx.fillRect(0, 0, 240, 480)
+    ctx.fillStyle = 'blue'
+    ctx.fillRect(240, 0, 240, 480)
+  })
+  const sent: { url: string; payload: Record<string, unknown> }[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const i = sent.length
+    sent.push({ url, payload: JSON.parse(String(init.body)) })
+    const left = box(0.25 + i * 0.005, i % 2 ? 0.15 : 0.18)
+    const right = box(0.75 - i * 0.005, i % 2 ? 0.18 : 0.15)
+    const lowerEdge = { ...box(0.48, 0.31), y: 0.97 }
+    const faces = i === 3 ? [right] : i % 2 ? [right, left, lowerEdge] : [lowerEdge, left, right]
+    return Response.json({ value: { width: 480, height: 480, faces } })
+  })
+  const result = await faceTrackSheet({ ...shot, video: blob, characters: ['左', '右'] }, signal)
+  fake.released()
+  assert.deepEqual(
+    fake.times.map((t) => t.toFixed(2)),
+    ['0.05', '0.76', '1.47', '2.53', '3.24', '3.95'],
+  )
+  assert.equal(sent.length, 6)
+  for (const { url, payload } of sent) {
+    assert.equal(url, '/api/face-match')
+    assert.deepEqual(Object.keys(payload).sort(), ['frame', 'inspectFrame'])
+    assert.equal(payload.inspectFrame, true)
+    assert.match(String(payload.frame), /^data:image\/jpeg;base64,/)
+  }
+  const image = await loadImage(result!)
+  const ctx = createCanvas(image.width, image.height).getContext('2d')
+  ctx.drawImage(image, 0, 0)
+  for (let i = 0; i < 6; i++) {
+    const x = Math.round((image.width * (i + 0.5)) / 6)
+    const red = ctx.getImageData(x, 100, 1, 1).data
+    const blue = ctx.getImageData(x, 100 + image.height / 2, 1, 1).data
+    assert.ok(i < 3 ? red[0] > 230 && red[2] < 20 : red[0] < 20 && red[2] < 20)
+    assert.ok(blue[2] > 230 && blue[0] < 20)
+  }
+})
+
+test('相近的两个候选不强行跟踪，空镜不调用本机逐帧检测', async (t) => {
+  const fake = clip(t, (ctx) => solid(ctx, 120))
+  let requests = 0
+  t.mock.method(globalThis, 'fetch', async () => {
+    const faces = requests++ === 0 ? [box(0.5)] : [box(0.46), box(0.54)]
+    return Response.json({ value: { width: 480, height: 480, faces } })
+  })
+  assert.equal(await faceTrackSheet({ ...shot, video: blob, characters: [] }, signal), undefined)
+  assert.equal(requests, 0)
+  assert.equal(await faceTrackSheet({ ...shot, video: blob }, signal), undefined)
+  fake.released()
+})
+
+test('普通抽帧保持离线，已授权视觉复核自动提供同镜面部联图，不发送本机检测数据或原视频', async (t) => {
+  const fake = clip(t, (ctx) => solid(ctx, 120))
+  const p = makeProject({
+    title: '测试',
+    audience: '',
+    prompt: '',
+    references: [],
+    ratio: '9:16',
+    style: presets[0],
+    agents: { director: 'codex', writer: 'demo', analyst: 'demo' },
+    episodes: [],
+  })
+  const rendered = { ...shot, video: blob }
+  const calls: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    calls.push(url)
+    if (url === '/api/face-match')
+      return Response.json({ value: { width: 480, height: 480, faces: [box(0.5)] } })
+    assert.equal(url, '/api/text')
+    const body = JSON.parse(String(init.body))
+    assert.deepEqual(
+      body.refs.map((r: { name: string }) => r.name),
+      ['镜头抽帧', '本镜前排面部对照'],
+    )
+    assert.match(body.refs[1].data, /^data:image\/jpeg;base64,/)
+    assert.doesNotMatch(body.prompt, /confidence|frameId|data:image|synthetic/)
+    return Response.json({ value: JSON.stringify({ summary: '正常', issues: [], suggestion: '' }) })
+  })
+  const { sheet } = await inspectVideo(blob, rendered, signal)
+  assert.equal(calls.length, 0)
+  await reviewVideo(p, rendered, sheet!, signal)
+  assert.deepEqual(calls, [...Array(6).fill('/api/face-match'), '/api/text'])
+  assert.equal(fake.times.length, 18)
+})
+
+test('本机检测组件缺失时跳过面部联图，保留正常复核', async (t) => {
+  const fake = clip(t, (ctx) => solid(ctx, 120))
+  const { mock } = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ error: '缺少检测器' }, { status: 400 }),
+  )
+  assert.equal(await faceTrackSheet({ ...shot, video: blob }, signal), undefined)
+  assert.equal(mock.callCount(), 1)
+  fake.released()
+})
+
+test('面部辅助检测取消时停止后续抽样并释放视频', async (t) => {
+  const fake = clip(t, (ctx) => solid(ctx, 120))
+  const stop = new AbortController()
+  const { mock } = t.mock.method(globalThis, 'fetch', async () => {
+    stop.abort()
+    return Response.json({ value: { width: 480, height: 480, faces: [box(0.5)] } })
+  })
+  await assert.rejects(faceTrackSheet({ ...shot, video: blob }, stop.signal), { name: 'AbortError' })
+  assert.equal(mock.callCount(), 1)
+  fake.released()
+})
+
+const voiced: Shot = {
+  ...shot,
+  video: blob,
+  dubbing: {
+    text: '停！停！',
+    audio: new Blob(['speech']),
+    voice: 'test',
+    narration: false,
+    timeline: [
+      {
+        name: '林冬',
+        text: '停！停！',
+        offscreen: false,
+        start: 0.3,
+        end: 2.2,
+        phrases: [
+          { start: 0.3, end: 1.3 },
+          { start: 1.6, end: 2.2 },
+        ],
+      },
+    ],
+  },
+}
+test('第二张联图逐声取发声前中后实测秒数，短停顿不会采到下次呼喊', async (t) => {
+  const checks = lipCheckpoints(voiced)
+  assert.deepEqual(checks[0], {
+    speaker: '林冬',
+    start: 0.3,
+    end: 1.3,
+    before: [0.15],
+    during: [0.5, 0.8, 1.1],
+    after: [1.39, 1.56],
+  })
+  assert.deepEqual(checks[1].after, [2.29, 2.76])
+  const source = clip(t, (ctx, i) => solid(ctx, 50 + i * 10))
+  const img = await loadImage((await boundarySheet(undefined, voiced, signal))!)
+  assert.equal(img.width, 6 * 286)
+  assert.equal(img.height, 2 * 372)
+  assert.deepEqual(
+    source.times,
+    checks.flatMap((c) => [...c.before, ...c.during, ...c.after]),
+  )
+  source.released()
+})
+
+test('空白录音、未测配音、纯旁白和叠声不提供拒收证据，镜头边界不重复取样', () => {
+  const dub = voiced.dubbing!,
+    line = dub.timeline![0]
+  assert.deepEqual(lipCheckpoints({ ...voiced, dubbing: { ...dub, narration: true } }), [])
+  assert.deepEqual(lipCheckpoints({ ...voiced, dubbing: { ...dub, timeline: undefined } }), [])
+  for (const timeline of [
+    [{ ...line, phrases: [] }],
+    [{ ...line, offscreen: true }],
+    [
+      {
+        ...line,
+        phrases: [
+          { start: 0, end: 1 },
+          { start: 0.3, end: 0.5 },
+          { start: 0.6, end: 0.9 },
+        ],
+      },
+    ],
+  ])
+    assert.deepEqual(lipCheckpoints({ ...voiced, dubbing: { ...dub, timeline } }), [])
+  const timeline = [{ ...line, phrases: [{ start: 0, end: 4 }] }]
+  const [row] = lipCheckpoints({ ...voiced, dubbing: { ...dub, timeline } })
+  assert.deepEqual(row.before, [])
+  assert.deepEqual(row.after, [])
+  assert.equal(row.during.length, 3)
+})
+
+test('片段截断时不让末帧顶替未出现的发声后证据', async (t) => {
+  const source = clip(t, (ctx, i) => solid(ctx, 20 + i * 10), { duration: 2.4 })
+  assert.equal(await boundarySheet(undefined, voiced, signal), undefined)
+  source.released()
+})
 
 test('无 DOM、空文件可降级，已取消时不启动解码', async () => {
   const result = await inspectVideo(blob, shot, signal)

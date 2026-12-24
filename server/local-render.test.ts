@@ -59,8 +59,9 @@ test('组件状态探测最多等待 20 秒，出队后配音与配乐各 60 分
   })
   const { postprocess } = await soundStatus()
   assert.equal(postprocess.ready, false)
+  assert.equal(postprocess.restoreFaces, false)
   assert.match(postprocess.detail, /local:postprocess/)
-  assert.deepEqual(delays, [20_000, 20_000, 20_000, 20_000, 20_000])
+  assert.deepEqual(delays, Array(6).fill(20_000))
   delays.length = 0
   const signal = new AbortController().signal
   const first = renderLocal(signal, async () => assert.deepEqual(delays, []))
@@ -103,7 +104,7 @@ function worker(
     const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough() })
     child.stdin.once('data', (value: Buffer) => {
       const data = JSON.parse(value.toString())
-      child.stdout.end(JSON.stringify(args.at(-1) === 'run' ? run(data) : status) + '\n')
+      child.stdout.end(JSON.stringify(args.at(-1) === 'status' ? status : run(data)) + '\n')
       queueMicrotask(() => child.emit('close', 0))
     })
     return child
@@ -111,7 +112,14 @@ function worker(
 }
 
 function videoWorker(t: TestContext, script = 'postprocess.py') {
-  const status = { ready: true, detail: '可用', deflicker: true, upscale: true, interpolate: true }
+  const status = {
+    ready: true,
+    detail: '可用',
+    deflicker: true,
+    upscale: true,
+    interpolate: true,
+    restoreFaces: false,
+  }
   const result = { ok: true, ...profile }
   const jobs: {
     input: string
@@ -120,6 +128,8 @@ function videoWorker(t: TestContext, script = 'postprocess.py') {
     mouth?: unknown
     segments?: unknown
     offsetMs?: number
+    restoreFaces?: boolean
+    faceStrength?: number
   }[] = []
   worker(t, script, status, (data) => {
     const input = script === 'musetalk.py' ? data.video : data.input
@@ -218,6 +228,83 @@ test('两款千问模型独立就绪，缺 Base 不回退至预设，参考音�
   assert.equal(jobs[2].referenceText, '原文')
   for (const { output } of jobs)
     assert.equal(fs.statSync(dirname(output), { throwIfNoEntry: false }), undefined)
+})
+
+test('表演指令仅交给独立安装的 1.7B，保留原预设 ID，不把参考音或 Kokoro 换成千问音色', async (t) => {
+  const wav = await referenceClip()
+  const jobs: Record<string, string>[] = []
+  const status = { ready: true, instructed: { ready: false } }
+  worker(t, 'qwen-tts.py', status, (data) => {
+    jobs.push(data)
+    fs.writeFileSync(data.output, wav)
+    return { ok: true }
+  })
+  const speech = (extra: object) =>
+    soundRequest({ kind: 'speech', text: '糟了！', voice: 'Serena', ...extra }, new AbortController().signal)
+  const instruct = ' 前半句屏息，绳子断时短促惊呼。 '
+  assert.equal((await soundStatus()).instructed.ready, false)
+  await assert.rejects(speech({ instruct }), /1.7B.*--part instructed/)
+  for (const invalid of [false, null, '', '  ', '\0', '快'.repeat(401)])
+    await assert.rejects(speech({ instruct: invalid }), /表演指令/)
+  await assert.rejects(speech({ instruct, reference: wavUrl(wav) }), /仅支持千问预设/)
+  await assert.rejects(speech({ instruct, voice: 'kokoro:1' }), /仅支持千问预设/)
+  assert.equal(jobs.length, 0)
+  status.ready = false
+  status.instructed.ready = true
+  const checked = await soundStatus()
+  assert.equal(checked.instructed.ready, true)
+  assert.equal(checked.speech.ready, false)
+  await assert.rejects(speech({}), /local:speech/)
+  assert.equal(await speech({ instruct }), wavUrl(wav))
+  assert.equal(jobs.length, 1)
+  assert.equal(jobs[0].voice, 'Serena')
+  assert.equal(jobs[0].instruct, instruct.trim())
+  assert.equal(jobs[0].text, '糟了！')
+})
+
+test('独立逐词对齐保留中英时码，只接收 WAV，清理临时音频并拒绝越界或重叠结果', async (t) => {
+  const wav = await referenceClip()
+  const audio = wavUrl(wav)
+  const jobs: Record<string, string>[] = []
+  const status = { ready: false, align: { ready: false } }
+  const words = [
+    { text: '快', start: 0.04, end: 0.19 },
+    { text: 'go', start: 0.24, end: 0.61 },
+  ]
+  let result: object = { ok: true, words }
+  worker(t, 'qwen-tts.py', status, (data) => {
+    jobs.push(data)
+    assert.match(basename(dirname(data.audio)), /^align-/)
+    assert.equal(basename(data.audio), 'speech.wav')
+    assert.deepEqual(fs.readFileSync(data.audio), wav)
+    return result
+  })
+  const align = (extra: object) =>
+    soundRequest({ kind: 'align', text: '快，go!', audio, ...extra }, new AbortController().signal)
+  assert.equal((await soundStatus()).align.ready, false)
+  await assert.rejects(align({}), /--part align/)
+  status.align.ready = true
+  assert.equal((await soundStatus()).align.ready, true)
+  for (const invalid of [{ language: 'Auto' }, { text: '' }, { text: 'a'.repeat(4001) }, { text: '！' }])
+    await assert.rejects(align(invalid), /逐词对齐/)
+  for (const invalid of ['D:/source.wav', 'https://example.org/file.wav', 'data:audio/wav;base64,AAAA'])
+    await assert.rejects(align({ audio: invalid }), /格式不支持|无效/)
+  assert.equal(jobs.length, 0)
+  assert.deepEqual(await align({ input: 'D:/other', output: 'D:/source' }), { words })
+  assert.deepEqual(jobs[0], { text: '快，go!', language: 'Chinese', audio: jobs[0].audio })
+  result = { ok: true, words: words.slice(1) }
+  await align({ text: 'Go!' })
+  assert.equal(jobs[1].language, 'English')
+  for (const invalid of [[], [null], [words[0], words[0]], [{ text: 'Go', start: 0, end: 121 }]]) {
+    result = { ok: true, words: invalid }
+    await assert.rejects(align({}), /逐词对齐/)
+  }
+  // Long Chinese transcripts can exceed the normal 32 KiB worker reply cap.
+  const many = Array.from({ length: 1000 }, (_, i) => ({ text: '快', start: i / 1000, end: (i + 1) / 1000 }))
+  result = { ok: true, words: many }
+  assert.deepEqual(await align({ text: '快'.repeat(1000) }), { words: many })
+  for (const { audio } of jobs)
+    assert.equal(fs.statSync(dirname(audio), { throwIfNoEntry: false }), undefined)
 })
 
 test('参考音拒绝外部地址、任意路径、静音、异常采样参数、时长及错误原文', async (t) => {
@@ -395,6 +482,54 @@ test('缺超分模型时可单独减闪，拒绝选中未就绪项、无效开�
   assert.equal(jobs.length, 1)
   assert.equal(basename(jobs[0].input), 'input.webm')
   assert.deepEqual(jobs[0].bytes, Buffer.from('1a45dfa3', 'hex'))
+})
+
+test('KEEP 独立探测，缺少组件时仍可减闪，不向旧版后处理传递新参数', async (t) => {
+  const { jobs, status } = videoWorker(t)
+  Reflect.deleteProperty(status, 'restoreFaces')
+  assert.equal((await soundStatus()).postprocess.restoreFaces, false)
+  const post = (data: object) =>
+    soundRequest({ kind: 'postprocess', video: clip, ...data }, new AbortController().signal)
+  await assert.rejects(post({ restoreFaces: true, deflicker: true }), /local:keep/)
+  await assert.rejects(post({ restoreFaces: 1 }), /选项格式/)
+  await assert.rejects(post({ faceStrength: 0.2, deflicker: true }), /启用 KEEP/)
+  for (const faceStrength of [0, 0.09, 1.01, null, false, '0.6', NaN, Infinity])
+    await assert.rejects(post({ restoreFaces: true, faceStrength }), /强度/)
+  assert.equal(jobs.length, 0)
+  await post({ restoreFaces: false, deflicker: true })
+  assert.equal(jobs.length, 1)
+  assert.ok(!('restoreFaces' in jobs[0]) && !('faceStrength' in jobs[0]))
+})
+
+test('KEEP 单用及组合处理按请求传递强度，报告只返回计数，未检测出人脸时保留零值', async (t) => {
+  const { jobs, status, result } = videoWorker(t)
+  Object.assign(status, { restoreFaces: true, upscale: false, interpolate: false, deflicker: false })
+  assert.deepEqual((await soundStatus()).postprocess, status)
+  const post = (options: object) =>
+    soundRequest(
+      { kind: 'postprocess', video: clip, restoreFaces: true, ...options },
+      new AbortController().signal,
+    )
+  const counts = { tracks: 0, frames: 0, faces: 0, skipped: 2 }
+  Object.assign(result, { faceReport: { ...counts, path: 'private' } })
+  assert.deepEqual(await post({}), {
+    ...profile,
+    video: 'data:video/mp4;base64,' + movie.toString('base64'),
+    faceReport: counts,
+  })
+  assert.equal(jobs[0].restoreFaces, true)
+  assert.equal(jobs[0].faceStrength, 0.6)
+  const opts = { deflicker: true, upscale: true, interpolate: true }
+  Object.assign(status, opts)
+  for (const faceStrength of [0.1, 1]) {
+    await post({ ...opts, faceStrength })
+    assert.equal(jobs.at(-1)?.faceStrength, faceStrength)
+  }
+  for (const faceReport of [undefined, {}, { ...counts, frames: -1 }, { ...counts, faces: 1.5 }]) {
+    Object.assign(result, { faceReport })
+    await assert.rejects(post({}), /人脸修复报告/)
+    assert.equal(fs.statSync(dirname(jobs.at(-1)!.input), { throwIfNoEntry: false }), undefined)
+  }
 })
 
 test('拒绝缺失或超出范围的后期视频参数，错误后清理任务并继续队列', async (t) => {

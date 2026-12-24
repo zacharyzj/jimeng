@@ -1,8 +1,10 @@
+import { dialogueEdges, smoothAmbience, vocalLevel } from './cutSound.ts'
+import { deliveryFor } from './performance.ts'
 import type { Asset, Episode, Project, Shot } from './types.ts'
 import { assetsForShot } from './skills.ts'
 import { exportProfile, playable, startAt } from './sound.ts'
-import { activeAmbience } from './shotAmbience.ts'
-import { cueAt, drawSubtitle, subtitleCues } from './subtitles.ts'
+import { planAmbience } from './ambience.ts'
+import { clipDuration, cueAt, drawSubtitle, subtitleCues } from './subtitles.ts'
 
 type Brush = CanvasRenderingContext2D
 
@@ -376,11 +378,28 @@ export async function exportCut(
   const { width: w, height: h } = c.canvas
   const audio = new AudioContext()
   const mix = audio.createMediaStreamDestination()
-  const video = document.createElement('video')
-  let url = ''
-  video.playsInline = true
-  const original = audio.createGain()
-  audio.createMediaElementSource(video).connect(original).connect(mix)
+  // Keep exactly two decoders. Loading the next video inside the cut causes a
+  // black/silent boundary on slow disks. Prime it while its predecessor plays.
+  const slots = Array.from({ length: 2 }, () => {
+    const video = document.createElement('video')
+    video.playsInline = true
+    video.preload = 'auto'
+    const original = audio.createGain()
+    audio.createMediaElementSource(video).connect(original).connect(mix)
+    return { video, original, url: '' }
+  })
+  const prime = (i: number) => {
+    const input = shots[i] && playable(shots[i])
+    if (!input) return
+    const slot = slots[i % 2]
+    if (slot.url) URL.revokeObjectURL(slot.url)
+    slot.url = URL.createObjectURL(input)
+    slot.video.src = slot.url
+    slot.video.load()
+  }
+  let roomEnd: ReturnType<typeof smoothAmbience>
+  let priorVoice: string | undefined
+  let priorLevel: number | undefined
   const backing = audio.createBufferSource()
   const musicLevel = audio.createGain()
   backing.connect(musicLevel).connect(mix)
@@ -393,18 +412,49 @@ export async function exportCut(
     }
     // Decode one shot ahead to avoid holding a full episode of PCM in memory.
     const prepare = (i: number) => {
-      const layers: { audio: Blob; volume: number }[] = []
+      const layers: { audio: Blob; volume: number; voice?: boolean }[] = []
       const speech = shots[i]?.dubbing
-      const ambience = shots[i] && activeAmbience(episode, first + i)
-      if (speech) layers.push({ audio: speech.audio, volume: 1 })
-      if (ambience && ambience.volume > 0) layers.push(ambience)
+      const ambience = shots[i]?.ambience
+      const plan = ambience && planAmbience(episode, first + i)
+      if (speech) layers.push({ audio: speech.audio, volume: 1, voice: true })
+      if (ambience && ambience.volume > 0 && plan?.fingerprint === ambience.fingerprint) layers.push(ambience)
       return Promise.all(
         layers.map(async (layer) => ({
           buffer: await audio.decodeAudioData(await layer.audio.arrayBuffer()),
           volume: layer.volume,
+          voice: layer.voice,
         })),
-      ).catch(() => null)
+      )
+        .then((prepared) => {
+          const shot = shots[i]
+          if (!shot) return prepared
+          const same = !!shot.scene?.trim() && shot.scene === shots[i - 1]?.scene
+          const dub = shot.dubbing
+          const key =
+            dub && !dub.dialogue?.turns?.length && dub.voice && dub.voice !== '上传对白'
+              ? JSON.stringify([
+                  dub.voice,
+                  dub.voiceVersion,
+                  dub.narration,
+                  deliveryFor(shot, dub.text, dub.narration, dub.delivery, dub.deliveryNote),
+                ])
+              : undefined
+          if (!same || !key || key !== priorVoice) priorLevel = undefined
+          priorVoice = key
+          if (!same || !prepared.some((l) => !l.voice)) roomEnd = undefined
+          for (const item of prepared) {
+            if (item.voice) {
+              const loudness = vocalLevel(item.buffer, priorLevel)
+              priorLevel = loudness.level
+              item.volume = loudness.gain
+              dialogueEdges(item.buffer, clipDuration(shot))
+            } else if (plan) roomEnd = smoothAmbience(item.buffer, item.volume, roomEnd, plan)
+          }
+          return prepared
+        })
+        .catch(() => null)
     }
+    prime(0)
     let prepared = await prepare(0)
     signal.throwIfAborted()
     return await record(
@@ -418,10 +468,8 @@ export async function exportCut(
           const cues = subtitles?.enabled ? subtitleCues(shot, subtitles) : []
           if (!input) throw new Error(`镜头 ${i + 1} 缺少视频`)
           if (!prepared) throw new Error(`镜头 ${i + 1} 的配音或环境音无法读取，请重新生成。`)
-          if (url) URL.revokeObjectURL(url)
-          url = URL.createObjectURL(input)
-          original.gain.value = shot.dubbing ? 0 : 1
-          video.src = url
+          const { video, original } = slots[i % 2]
+          original.gain.value = shot.dubbing || shot.videoS2V?.speech ? 0 : 1
           // Pausing also rejects a pending play() if the user cancels while
           // the decoder is still starting up.
           const stop = () => video.pause()
@@ -436,15 +484,18 @@ export async function exportCut(
           }
           signal.throwIfAborted()
           if (!i && backing.buffer) backing.start(0, startAt(episode.shots, first) % backing.buffer.duration)
+          const when = audio.currentTime
+          const offset = video.currentTime
           const layers = prepared.map(({ buffer, volume }) => {
             const track = audio.createBufferSource()
             track.buffer = buffer
             const gain = audio.createGain()
             gain.gain.value = volume
             track.connect(gain).connect(mix)
-            track.start()
+            track.start(when, Math.min(offset, buffer.duration))
             return track
           })
+          prime(i + 1)
           const next = prepare(i + 1)
           let lastTime = -1
           let lastUpdate = performance.now()
@@ -479,10 +530,12 @@ export async function exportCut(
       fps,
     )
   } finally {
-    video.pause()
-    video.removeAttribute('src')
-    video.load()
-    if (url) URL.revokeObjectURL(url)
+    for (const { video, url } of slots) {
+      video.pause()
+      video.removeAttribute('src')
+      video.load()
+      if (url) URL.revokeObjectURL(url)
+    }
     await audio.close()
   }
 }

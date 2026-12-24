@@ -68,7 +68,7 @@ internal static class Acceptance
         // The host must ignore any payload with extra path data.
         await web.ExecuteScriptAsync(@"window.chrome.webview.postMessage({action:'open-project-folder',path:'elsewhere'});
             window.chrome.webview.postMessage('open-project-folder/elsewhere');
-            document.querySelector('.project-folder').click()");
+            document.querySelector('button[aria-label=打开本地路径]').click()");
         await Check(web, "document.querySelector('.toast')?.textContent.includes('所有项目共用此目录')");
         await web.ExecuteScriptAsync("document.querySelector('.toast').click()");
     }

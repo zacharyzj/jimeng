@@ -303,3 +303,33 @@ test('仅接受安全图片名、输出前缀、画幅与镜头时长，提示�
   assert.equal(inputs(small, 'ImageFromBatch').length, 8)
   assert.equal(inputs(small, 'ImageScale').width, 256)
 })
+
+test('A14B 仅在明确指定尾帧后启用首尾帧条件，标准和四步均保留配对采样', () => {
+  for (const lightx2v of [false, true]) {
+    const single = wanWorkflow({ ...i2v, lightx2v })
+    assert.equal(single['8'].class_type, 'WanImageToVideo')
+    assert.equal(single['20'], undefined)
+    const graph = wanWorkflow({ ...i2v, lightx2v, endImage: 'end.png' })
+    const condition = inputs(graph, 'WanFirstLastFrameToVideo')
+    assert.deepEqual(condition.start_image, ['14', 0])
+    assert.deepEqual(condition.end_image, ['21', 0])
+    assert.equal(graph['20'].inputs.image, 'end.png')
+    assert.deepEqual(graph['21'].inputs, { image: ['20', 0], batch_index: 0, length: 1 })
+    assert.deepEqual(graph['8'].inputs.positive, single['8'].inputs.positive)
+    assert.deepEqual(inputs(graph, 'KSamplerAdvanced'), inputs(single, 'KSamplerAdvanced'))
+  }
+  assert.throws(() => wanWorkflow({ ...shot, image: 'f.png', endImage: 'x.png' }), /仅 Wan/)
+  assert.throws(() => wanWorkflow({ ...i2v, endImage: '../x.png' }), /尾帧文件名/)
+})
+test('固定种子实验只调低噪声适配器，默认仍为 1', () => {
+  const base = { ...i2v, lightx2v: true }
+  const a = wanWorkflow(base)
+  const b = wanWorkflow({ ...base, lowNoiseStrength: 0.85 })
+  assert.equal(a['19'].inputs.strength_model, 1)
+  assert.equal(b['19'].inputs.strength_model, 0.85)
+  a['19'].inputs.strength_model = 0.85
+  assert.deepEqual(b, a)
+  for (const strength of [NaN, 0, 1.1])
+    assert.throws(() => wanWorkflow({ ...base, lowNoiseStrength: strength }), /权重/)
+  assert.throws(() => wanWorkflow({ ...i2v, lowNoiseStrength: 0.85 }), /权重/)
+})

@@ -40,6 +40,7 @@ async function studio(page: Page) {
       })
       return route.fulfill({ json: { value: state.media.comfyui } })
     }
+    if (path === '/api/face-match') return route.fulfill({ json: { value: { faces: [] } } })
     calls.push({ path, ...route.request().postDataJSON() })
     if (path === '/api/image')
       return route.fulfill({

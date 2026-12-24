@@ -1,4 +1,4 @@
-import { mediaAgent } from './media.ts'
+import { shotVideoAgent, h3Model } from './media.ts'
 import { isPreview } from './videoSource.ts'
 import type { Project, Shot } from './types.ts'
 import type { Step } from './generate.ts'
@@ -24,7 +24,9 @@ export function clipLabel(shot: Shot) {
   if (!shot.video) return '待生成'
   if (isPreview(shot)) return '离线预演'
   return shot.videoSource === 'comfyui'
-    ? 'Wan 正式视频'
+    ? shot.renderRun?.model === h3Model.id
+      ? 'MiniMax H3 正式视频 · 24 fps' + (shot.renderRun.h3Audio ? ' · 配音引导' : ' · 仅图文')
+      : 'Wan 正式视频'
     : shot.videoSource === 'gemini'
       ? 'Gemini 正式视频'
       : shot.videoSource === 'customVideo'
@@ -37,7 +39,6 @@ export function videoJob({ index, shot, label }: VideoItem): Step {
 }
 export function planVideos(p: Project, selection: VideoSelection) {
   const { range, index, selected, missing = true, previews = true, retakeId } = selection
-  const { provider } = mediaAgent(p, 'video')
   const items: VideoItem[] = []
   const blocked: VideoItem[] = []
   const chosen: VideoItem[] = []
@@ -46,6 +47,7 @@ export function planVideos(p: Project, selection: VideoSelection) {
     if (range !== 'all' && index !== i) continue
     if (!ep.shots.length) emptyEpisodes++
     for (const [pos, shot] of ep.shots.entries()) {
+      const { provider } = shotVideoAgent(p, shot)
       const item = { index: i, pos, shot, label: '第 ' + (i + 1) + ' 集 · 镜头 ' + (pos + 1) }
       items.push(item)
       const explicit = range === 'shots' && shot.id === retakeId

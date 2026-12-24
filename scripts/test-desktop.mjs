@@ -93,6 +93,10 @@ async function launch(step) {
     )
     path = cwd + ';' + path
   }
+  // Windows file dialogs resolve these through the test process's USERPROFILE.
+  // Always give the sandbox a real shell root, including on a clean machine.
+  for (const folder of ['Desktop', 'Documents', 'Downloads'])
+    await mkdir(join(cwd, folder), { recursive: true })
   const child = spawn(exe, [], {
     cwd,
     stdio: 'ignore',

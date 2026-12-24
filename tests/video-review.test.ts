@@ -52,6 +52,10 @@ test('只允许当前分镜导演为 Codex 或 Gemini 的项目，服务不支�
     await assert.rejects(reviewVideo(p, shot, sheet, signal), /Codex.*Gemini/)
   }
   const { p, shot } = setup()
+  await assert.rejects(
+    reviewVideo(p, shot, sheet, signal, undefined, undefined, 'https://example.invalid/face'),
+    /JPEG/,
+  )
   for (const bad of [
     '',
     'data:image/png;base64,abc=',
@@ -60,6 +64,78 @@ test('只允许当前分镜导演为 Codex 或 Gemini 的项目，服务不支�
   ])
     await assert.rejects(reviewVideo(p, shot, bad, signal), /JPEG/)
   assert.equal(mock.callCount(), 0)
+})
+
+test('面部联图有明确图号，不抢占口型时码的第二张联图，也不带角色卡与额外资料', async (t) => {
+  const { p, shot } = voiced()
+  const face = 'data:image/jpeg;base64,/9j/AQ=='
+  const sent: { prompt: string; refs: { name: string; data: string }[] }[] = []
+  t.mock.method(globalThis, 'fetch', async (_path: string, init: RequestInit) => {
+    sent.push(JSON.parse(String(init.body)))
+    return Response.json({ value: JSON.stringify(review) })
+  })
+  await reviewVideo(p, shot, sheet, signal, undefined, undefined, face)
+  await reviewVideo(p, shot, sheet, signal, sheet, undefined, face)
+  await reviewVideo(p, shot, sheet, signal, undefined, undefined, null)
+  const first = JSON.parse(sent[0].prompt.split('\n').at(-1)!)
+  assert.equal(first.faceSheet, 2)
+  assert.equal(first.lipCheckpoints, undefined)
+  const second = JSON.parse(sent[1].prompt.split('\n').at(-1)!)
+  assert.equal(second.faceSheet, 3)
+  assert.equal(second.lipCheckpoints.length, 2)
+  assert.deepEqual(
+    sent[1].refs.map((r) => r.name),
+    ['镜头抽帧', '接镜与事件边界', '本镜前排面部对照'],
+  )
+  assert.equal(sent[0].refs[1].data, face)
+  assert.equal(sent[1].refs[2].data, face)
+  assert.equal(sent[2].refs.length, 1)
+  assert.equal(JSON.parse(sent[2].prompt.split('\n').at(-1)!).faceSheet, undefined)
+  for (const keyword of [
+    '眨眼',
+    '刻意低头',
+    '眯眼',
+    '五官漂移',
+    '手部',
+    '接触受力',
+    '底部',
+    '错位闯入者',
+    '同一人',
+  ])
+    assert.ok(sent[0].prompt.includes(keyword), keyword)
+  assert.doesNotMatch(JSON.stringify(sent), /私有图片|私有附件|私有剧本|私有场景|私有检测记录/)
+})
+
+test('单次闭眼和未给出对照时刻的漂移不触发返工，跨帧证据与独立受力问题保留原分类', async (t) => {
+  const { p, shot } = setup()
+  const examples = [
+    ['pose', '1.47 s 短暂闭眼，下一格睁开', 'uncertain'],
+    ['pose', '0.05 s、0.05 s、8.0 s 眯眼', 'uncertain'],
+    ['pose', '0.05 s、0.06 s、0.07 s 眯眼', 'uncertain'],
+    ['identity', '1.21 s 至 2.12 s 眼距漂移', 'uncertain'],
+    ['identity', '1.47 s 右侧演员五官漂移', 'uncertain'],
+    ['pose', '左前排 0.05 s、0.76 s、1.47 s 均眯眼挤成缝', 'reject'],
+    ['identity', '右前排从 0.05 秒到 1.47 秒眼距突变，五官漂移', 'reject'],
+    ['identity', '1.47 s 下沿闯入半截人物', 'reject'],
+    ['action', '1.47 s 手部脱离轿杠，轿身悬空', 'reject'],
+  ]
+  let i = 0
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({
+      value: JSON.stringify({
+        ...review,
+        verdict: 'reject',
+        issueKind: examples[i][0],
+        issues: [examples[i][1]],
+      }),
+    }),
+  )
+  for (const [issueKind, _, expected] of examples) {
+    const result = await reviewVideo(p, shot, sheet, signal)
+    assert.equal(result.verdict, expected)
+    assert.equal(result.issueKind, expected === 'reject' ? issueKind : undefined)
+    i++
+  }
 })
 
 test('Codex 仅接收当前动作、导演运动提示与一张 JPEG，保留模型和思考强度', async (t) => {
@@ -99,6 +175,100 @@ test('Codex 仅接收当前动作、导演运动提示与一张 JPEG，保留模
   })
   assert.deepEqual(await reviewVideo(p, shot, sheet, signal), { ...review, provider: 'codex' })
   assert.equal(mock.callCount(), 1)
+})
+
+function voiced() {
+  const { p, shot } = setup()
+  shot.characters = ['甲', '乙']
+  shot.dubbing = {
+    text: '等！等！',
+    voice: 'test',
+    audio: new Blob(['audio']),
+    narration: false,
+    timeline: [
+      {
+        name: '甲',
+        text: '等！等！',
+        offscreen: false,
+        start: 0.2,
+        end: 2.3,
+        phrases: [
+          { start: 0.2, end: 0.9 },
+          { start: 1.3, end: 2.3 },
+        ],
+      },
+    ],
+  }
+  return { p, shot }
+}
+test('导演根据发声时间复核漏说第二声、闭嘴过早、尾音后仍张嘴和错人', async (t) => {
+  const { p, shot } = voiced()
+  const during = [1.5, 1.8, 2.1],
+    after = [2.39, 2.86]
+  let kind = 'open'
+  t.mock.method(globalThis, 'fetch', async (_path: string, init: RequestInit) => {
+    const { prompt, refs } = JSON.parse(String(init.body))
+    assert.equal(refs.length, 2)
+    const data = JSON.parse(prompt.split('\n').at(-1))
+    assert.deepEqual(data.lipCheckpoints[1], {
+      speaker: '甲',
+      start: 1.3,
+      end: 2.3,
+      before: [1.15],
+      during,
+      after,
+    })
+    assert.equal(data.audio, undefined)
+    return Response.json({
+      value: JSON.stringify({
+        ...review,
+        summary: '第二声口型有误。',
+        issues: ['甲的第二声与画面不符'],
+        verdict: 'reject',
+        issueKind: 'lip',
+        lip: { kind, index: 2, samples: kind === 'open' ? after : during },
+      }),
+    })
+  })
+  for (kind of ['open', 'missed', 'early', 'wrong']) {
+    const result = await reviewVideo(p, shot, sheet, signal, sheet)
+    assert.equal(result.verdict, 'reject')
+    assert.equal(result.issueKind, 'lip')
+    assert.deepEqual(result.lip, {
+      kind,
+      start: 1.3,
+      end: 2.3,
+      speaker: '甲',
+      samples: kind === 'open' ? after : during,
+    })
+  }
+})
+
+test('缺图、错时间、相邻发声间隔过短、单人错位误报或伪造编号均不触发口型返工', async (t) => {
+  const { p, shot } = voiced()
+  shot.characters = ['甲']
+  const lips = [
+    undefined,
+    { kind: 'open', index: 2, samples: [2.39] },
+    { kind: 'open', index: 1, samples: [0.99, 1.26] },
+    { kind: 'wrong', index: 2, samples: [1.5, 1.8, 2.1] },
+    { kind: 'missed', index: 2, samples: [1.5, 1.8, 1.8] },
+    { kind: 'missed', index: 3, samples: [1.5, 1.8, 2.1] },
+    { kind: 'open', index: 2, samples: [2.39, 2.86] },
+  ]
+  let i = 0
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({
+      value: JSON.stringify({ ...review, issueKind: 'lip', verdict: 'reject', lip: lips[i] }),
+    }),
+  )
+  for (; i < lips.length; i++) {
+    const result = await reviewVideo(p, shot, sheet, signal, i === lips.length - 1 ? undefined : sheet)
+    assert.equal(result.verdict, 'uncertain')
+    assert.equal(result.lip, undefined)
+    assert.equal(result.issueKind, undefined)
+    assert.match(result.summary, /证据不足/)
+  }
 })
 
 test('Gemini 使用自定义动作，兼容缺少导演结果的旧镜头及空疑点列表', async (t) => {

@@ -4,13 +4,17 @@ import {
   changePost,
   cleanEnhancement,
   exportProfile,
+  faceStrength,
+  faceSummary,
   lipDraft,
   lipSettings,
   lipSummary,
   playable,
   postInput,
+  postSettings,
   postSummary,
   removeLipSync,
+  syncEnhancement,
 } from '../src/sound.ts'
 import type { Shot } from '../src/types.ts'
 
@@ -102,4 +106,26 @@ test('未处理的项目沿用旧导出规格，混剪使用已增强镜头的�
   const h = { ...processed, width: 2560, height: 1440, fps: 24, interpolate: false, deflicker: true }
   assert.deepEqual(exportProfile([shot, { ...shot, processed: h }, vertical]), { size: 2560, fps: 32 })
   assert.equal(postSummary(h), '减闪 · 2× 超分 · 2560×1440 · 24 fps')
+})
+
+test('KEEP 默认关闭，兼容旧请求，自动口型只复用修复选项相同的底片', () => {
+  const plain = { deflicker: false, interpolate: true, upscale: true }
+  assert.deepEqual(postSettings(processed), plain)
+  assert.deepEqual(postSettings({ ...plain, restoreFaces: false, faceStrength: 0.85 }), plain)
+  const keep = { ...plain, restoreFaces: true }
+  const full = { ...processed, ...keep, faceStrength: 0.6 }
+  assert.deepEqual(postSettings(full), { ...keep, faceStrength: 0.6 })
+  assert.equal(faceStrength(keep), 0.6)
+  for (const value of [0, -1, NaN, 1.01]) assert.equal(faceStrength({ ...keep, faceStrength: value }), 0.6)
+  for (const value of [0.1, 0.75, 1]) assert.equal(faceStrength({ ...keep, faceStrength: value }), value)
+  assert.equal(syncEnhancement(processed, plain), processed)
+  assert.equal(syncEnhancement(processed, keep), undefined)
+  assert.equal(syncEnhancement(full, keep), full)
+  assert.equal(syncEnhancement(full, { ...keep, faceStrength: 0.75 }), undefined)
+  assert.equal(syncEnhancement(full, plain), undefined)
+  assert.equal(syncEnhancement({ ...full, deflicker: true }, keep), undefined)
+  assert.match(postSummary(full), /KEEP 人脸修复 60% · 2× 补帧 · 2× 超分/)
+  const faceReport = { tracks: 0, frames: 0, faces: 0, skipped: 3 }
+  assert.match(postSummary({ ...full, faceReport }), /KEEP 未修复人脸/)
+  assert.match(faceSummary(faceReport), /未找到可修复的人脸.*跳过 3 处/)
 })

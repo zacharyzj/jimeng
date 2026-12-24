@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
   ArrowLeft,
@@ -29,6 +29,7 @@ import {
   X,
 } from 'lucide-react'
 import type { Asset, Project, Shot } from './types.ts'
+import type { Connections } from './api.ts'
 import { exportCut } from './preview.ts'
 import { videoContext } from './shotDesign.ts'
 import { readReference } from './importFiles.ts'
@@ -37,21 +38,40 @@ import { Modal, useMediaUrl } from './ui.tsx'
 import { SoundPanel } from './SoundPanel.tsx'
 import { ShotAudit } from './ShotAudit.tsx'
 import { SubtitleOverlay } from './SubtitleOverlay.tsx'
+import { clipDuration } from './subtitles.ts'
 import { CharacterVoiceDialog } from './CharacterVoiceDialog.tsx'
 import { characterVoice, voiceLabel } from './characterVoice.ts'
-import { ShotFrame } from './ShotFrame.tsx'
+import { WanSoundPanel } from './WanSoundPanel.tsx'
+import { ShotFrame, WanEndFrame } from './ShotFrame.tsx'
+import { frameId } from './firstFrameReview.ts'
 import { clipLabel, videoStats } from './videoPlan.ts'
 import { StoryImages, type FrameScope } from './StoryboardImages.tsx'
 import { isPreview } from './videoSource.ts'
-import { mediaAgent, samplingLabel, supportsLightX2V, wanAcceleration, wan14Model } from './media.ts'
+import {
+  mediaReady,
+  mediaSummary,
+  samplingLabel,
+  shotTier,
+  shotVideoAgent,
+  supportsLightX2V,
+  wan14Model,
+  h3Model,
+  wanSoundModel,
+} from './media.ts'
 import { inImageScope } from './imagePlan.ts'
 import type { BatchOptions } from './ImageBatch.tsx'
 import { playable, postSummary, startAt } from './sound.ts'
-import { activeAmbience } from './shotAmbience.ts'
+import { prepareVoiceForVideo } from './shotTimeline.ts'
+import { changeTake } from './localTake.ts'
+import { TakeDetails } from './TakeDetails.tsx'
+import { activeAmbience, addAmbience } from './shotAmbience.ts'
 import './production.css'
+import './shotTier.css'
 
 type Props = {
   p: Project
+  connections?: Connections
+  openAgents: () => void
   tab: 'assets' | 'shots' | 'edit'
   index: number
   setIndex: (i: number) => void
@@ -77,7 +97,8 @@ const kinds = { character: '角色', scene: '场景', prop: '道具' }
 const labels = { all: '全部', ...kinds }
 const icons = { character: UserRound, scene: MapPin, prop: Box }
 const num = (i: number) => String(i + 1).padStart(2, '0')
-const seconds = (shots: Shot[]) => shots.reduce((sum, s) => sum + s.seconds, 0)
+const tierNames = { standard: '常规', premium: '精品' }
+const seconds = (shots: Shot[]) => +startAt(shots, shots.length).toFixed(2)
 const title = (a: Asset) => [a.name, a.variant].filter(Boolean).join(' · ')
 const blankAsset = (kind: Asset['kind']): Asset => ({
   id: crypto.randomUUID(),
@@ -541,11 +562,14 @@ function EpisodeCards({
       <div className="pr-grid">
         {p.episodes.map((ep, i) => {
           const stats = videoStats(ep.shots)
+          const premium = ep.shots.filter((shot) => shotTier(shot) === 'premium').length
           const cast = new Set(ep.shots.flatMap((s) => s.characters)).size
           const scenes = new Set(ep.shots.map((s) => s.scene).filter(Boolean)).size
           return (
             <article className="pr-card pr-episode" key={i}>
-              <small>第 {i + 1} 集</small>
+              <small>
+                第 {i + 1} 集{premium > 0 && <span className="tier-count">精品 {premium} 镜</span>}
+              </small>
               <h3>{ep.title}</h3>
               <div className="pr-row">
                 <UserRound />
@@ -623,7 +647,42 @@ function ShotForm({
         onSubmit={(e) => {
           e.preventDefault()
           if (exists && draft === shot && characters === shot.characters.join('、')) return close()
-          if (shot.video && !confirm('修改镜头会移除当前视频，请先下载需要保留的素材。继续修改吗？')) return
+          if (
+            exists &&
+            characters === shot.characters.join('、') &&
+            (['scene', 'camera', 'seconds', 'description', 'dialogue'] as const).every(
+              (key) => draft[key] === shot[key],
+            )
+          ) {
+            save({
+              ...draft,
+              videoOutdated: !!(shot.video || shot.synced),
+              audit: undefined,
+              quality: undefined,
+              draftDirection: undefined,
+              ...(draft.expectation !== shot.expectation && shot.keyFrame ? { framesOutdated: true } : {}),
+            })
+            return
+          }
+          if (shot.video || shot.dubbing || shot.pendingRun) {
+            save({
+              ...draft,
+              characters: characters
+                .split(/[,，、]/)
+                .map((n) => n.trim())
+                .filter(Boolean),
+              framesOutdated: !!(shot.storyFirst || shot.keyFrame),
+              videoOutdated: !!shot.video,
+              cues: shot.cues?.filter((a) => a.source === 'plan' && a.start < draft.seconds),
+              draftDirection: undefined,
+              audit: undefined,
+              videoPrompt:
+                shot.camera === draft.camera && shot.description === draft.description
+                  ? draft.videoPrompt
+                  : undefined,
+            })
+            return
+          }
           save({
             ...draft,
             characters: characters
@@ -643,6 +702,7 @@ function ShotForm({
                 ? draft.videoPrompt
                 : undefined,
             synced: undefined,
+            timing: undefined,
             lipSync: undefined,
             mouth: undefined,
             processed: undefined,
@@ -695,6 +755,16 @@ function ShotForm({
           />
         </label>
         <label>
+          预期效果与衔接
+          <textarea
+            rows={2}
+            maxLength={400}
+            placeholder="例如，绳身变细，1.6 秒断裂并响一声，两端弹出画面，接驯鹿冲出。"
+            value={draft.expectation ?? ''}
+            onChange={(e) => write({ ...draft, expectation: e.target.value })}
+          />
+        </label>
+        <label>
           对白 / 声音
           <textarea
             rows={2}
@@ -702,6 +772,31 @@ function ShotForm({
             onChange={(e) => write({ ...draft, dialogue: e.target.value })}
           />
         </label>
+        <div className="pr-fields">
+          <label>
+            语气、重音与停顿
+            <textarea
+              rows={2}
+              maxLength={280}
+              placeholder="先惊后急，重读“断”，短停后连喊两声。"
+              value={draft.voiceDirection ?? ''}
+              onChange={(e) => write({ ...draft, voiceDirection: e.target.value })}
+            />
+          </label>
+          <label>
+            音调
+            <select
+              aria-label="音调"
+              value={draft.intonation ?? '自然'}
+              onChange={(e) => write({ ...draft, intonation: e.target.value })}
+            >
+              {['自然', '上扬', '下落', '先扬后落', '先降后扬'].map((t) => (
+                <option key={t}>{t}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+        {shot.dubbing && <small>修改表演要求后，可在配音面板选择「应用到现有配音」。</small>}
         <div className="pr-row">
           <button
             className="pr-btn pr-main pr-end"
@@ -715,6 +810,39 @@ function ShotForm({
         )}
       </form>
     </Modal>
+  )
+}
+
+function FrameReview({ shot }: { shot: Shot }) {
+  const { frameReview: report, firstFrame } = shot
+  const id = useMemo(() => firstFrame && frameId(firstFrame), [firstFrame])
+  if (!report) return null
+  const otherFrame = !id || report.frameId !== id
+  const stale = shot.framesOutdated || otherFrame
+  const verdict = { pass: '通过', reject: '未通过', skip: '已跳过' }[report.verdict]
+  return (
+    <details className="pr-frame-review">
+      <summary className={stale || report.verdict !== 'pass' ? 'pr-warnings' : ''}>
+        首帧检查 · {stale ? (report.verdict === 'reject' ? '候选帧未通过' : '历史记录') : verdict}
+        {report.attempts > 0 && ' · 重构 ' + report.attempts + ' 次'}
+      </summary>
+      {stale && (
+        <div>
+          上次检查{verdict}。{otherFrame ? '检查对象与当前保存的首帧不同。' : '分镜画面已标记为待核对。'}
+        </div>
+      )}
+      <div>
+        {report.provider === 'demo' ? '本机规则' : providerLabels[report.provider]}
+        {report.faces > 0 && ' · 检出 ' + report.faces + ' 张人脸'} · {report.summary}
+      </div>
+      {report.measurements && <div>{report.measurements}</div>}
+      {report.issues.map((issue, i) => (
+        <div key={i} className="pr-warnings">
+          {issue}
+        </div>
+      ))}
+      {report.suggestion && <div>调整建议 · {report.suggestion}</div>}
+    </details>
   )
 }
 
@@ -821,6 +949,12 @@ function ShotRecords({ shot, label, pause }: { shot: Shot; label: string; pause:
             <section>
               <h3>动作与运镜</h3>
               <p>{direction.motion}</p>
+              {shot.videoWanCue && (
+                <>
+                  <h3>本机 Wan 追加的对白节奏</h3>
+                  <p>{shot.videoWanCue}</p>
+                </>
+              )}
             </section>
             <small>
               这是上次生成时的导演方案。{shot.videoPrompt && '当前返工要求请查看「视频返工提示词」。'}
@@ -839,6 +973,8 @@ function Studio(props: Props & { back: () => void }) {
   const [playing, play] = useState(false)
   const [sound, openSound] = useState<'sound' | 'post'>()
   const [frame, openFrame] = useState(false)
+  const [soundControl, editSoundControl] = useState(false)
+  const [ending, openEnding] = useState(false)
   const [progress, setProgress] = useState<number>()
   const stop = useRef<AbortController>(null)
   const clip = useRef<HTMLVideoElement>(null)
@@ -850,7 +986,10 @@ function Studio(props: Props & { back: () => void }) {
   const shot = shots[pos]
   const video = shot && playable(shot)
   const videoUrl = useMediaUrl(video)
-  const speechUrl = useMediaUrl(shot?.dubbing?.audio)
+  // The calibrated MP4 has a synchronized preview track. Starting another
+  // player for the same take can put the voice several frames behind.
+  const embedded = !!video && shot?.timing?.video === video && shot.timing.embeddedSpeech
+  const speechUrl = useMediaUrl(embedded ? undefined : shot?.dubbing?.audio)
   const ambience = activeAmbience(p.episodes[index], pos)
   const ambienceUrl = useMediaUrl(ambience?.audio)
   const music = p.episodes[index].music
@@ -859,7 +998,7 @@ function Studio(props: Props & { back: () => void }) {
   useEffect(() => {
     const v = clip.current
     if (!v) return
-    v.muted = !!speechUrl
+    v.muted = !!speechUrl || !!(shot?.videoS2V?.speech && !embedded)
     const speech = speechUrl ? new Audio(speechUrl) : null
     const environment = ambienceUrl ? new Audio(ambienceUrl) : null
     if (environment) environment.volume = ambience?.volume ?? 1
@@ -870,12 +1009,17 @@ function Studio(props: Props & { back: () => void }) {
     }
     const tracks = [speech, environment, backing].filter((a): a is HTMLAudioElement => !!a)
     const pause = () => tracks.forEach((a) => a.pause())
-    const align = () => {
+    const sync = (tolerance: number) => {
       for (const a of tracks) {
         a.playbackRate = v.playbackRate
-        if (Number.isFinite(a.duration) && a.duration > 0)
-          a.currentTime = a.loop ? (offset + v.currentTime) % a.duration : Math.min(a.duration, v.currentTime)
+        if (!Number.isFinite(a.duration) || a.duration <= 0) continue
+        const target = a.loop ? (offset + v.currentTime) % a.duration : Math.min(a.duration, v.currentTime)
+        if (Math.abs(target - a.currentTime) > tolerance) a.currentTime = target
       }
+    }
+    const align = () => sync(0.012)
+    const correctDrift = () => {
+      if (!v.paused && !v.seeking && !v.ended) sync(0.035)
     }
     const resume = () => {
       align()
@@ -883,7 +1027,11 @@ function Studio(props: Props & { back: () => void }) {
       for (const a of tracks)
         if (a.loop || !a.duration || v.currentTime < a.duration) void a.play().catch(() => {})
     }
-    for (const a of tracks) a.addEventListener('loadedmetadata', align)
+    for (const a of tracks) {
+      a.preload = 'auto'
+      a.addEventListener('loadedmetadata', align)
+    }
+    v.addEventListener('timeupdate', correctDrift)
     v.addEventListener('ratechange', align)
     v.addEventListener('playing', resume)
     v.addEventListener('seeked', resume)
@@ -892,18 +1040,32 @@ function Studio(props: Props & { back: () => void }) {
     return () => {
       pause()
       for (const a of tracks) a.removeEventListener('loadedmetadata', align)
+      v.removeEventListener('timeupdate', correctDrift)
       v.removeEventListener('ratechange', align)
       v.removeEventListener('playing', resume)
       v.removeEventListener('seeked', resume)
       for (const evt of ['pause', 'waiting', 'seeking', 'ended']) v.removeEventListener(evt, pause)
     }
-  }, [videoUrl, speechUrl, musicUrl, music?.volume, ambienceUrl, ambience?.volume, offset])
+  }, [
+    videoUrl,
+    shot?.videoS2V?.speech,
+    embedded,
+    speechUrl,
+    musicUrl,
+    music?.volume,
+    ambienceUrl,
+    ambience?.volume,
+    offset,
+  ])
   const { finished, previews, missing } = videoStats(shots)
   const ready = finished + previews
-  const agent = mediaAgent(p, 'video')
+  const agent = shotVideoAgent(p, shot)
   const { provider, model } = agent
+  const s2v = agent.provider === 'comfyui' && model === wanSoundModel.id
   const a14b = supportsLightX2V(agent)
-  const fast = wanAcceleration(agent, 'video', shot).lightx2v
+  const fast = agent.lightx2v
+  const defaultFast = a14b && shot && shotVideoAgent(p, { ...shot, lightx2v: undefined }).lightx2v
+  const tier = shot && shotTier(shot)
   const demo = provider === 'demo'
   const exporting = progress !== undefined
   const locked = busy || exporting
@@ -947,7 +1109,16 @@ function Studio(props: Props & { back: () => void }) {
     play(false)
     setProgress(0)
     try {
-      const blob = await exportCut(p.episodes[index], p.ratio, controller.signal, setProgress, onlyShot)
+      const ep = { ...p.episodes[index], shots: shots.slice() }
+      for (const [i, s] of shots.entries()) {
+        if (onlyShot !== undefined && i !== onlyShot) continue
+        const selected =
+          s.takeState && s.takeState !== 'approved' && s.lastApproved?.video ? { ...s, ...s.lastApproved } : s
+        ep.shots[i] = await prepareVoiceForVideo(p, selected, controller.signal)
+        if (selected.ambience && !activeAmbience(ep, i))
+          ep.shots = (await addAmbience(ep, i, controller.signal, () => {})).shots
+      }
+      const blob = await exportCut(ep, p.ratio, controller.signal, setProgress, onlyShot)
       const url = URL.createObjectURL(blob)
       const title = onlyShot === undefined ? name : name + '-镜头' + num(onlyShot)
       download(url, title + (blob.type.includes('webm') ? '.webm' : '.mp4'))
@@ -1081,9 +1252,50 @@ function Studio(props: Props & { back: () => void }) {
                   <dd>{shot.characters.join('、') || '无'}</dd>
                   <dt>运镜</dt>
                   <dd>
-                    {shot.camera}　{shot.seconds} 秒
+                    {shot.camera}　{+clipDuration(shot).toFixed(2)} 秒
                   </dd>
                 </dl>
+                <div className="pr-sampling pr-tier">
+                  <label>
+                    本镜等级
+                    <select
+                      aria-label="本镜等级"
+                      value={shot.tierOverride ?? 'inherit'}
+                      disabled={locked}
+                      onChange={(event) => {
+                        const mode = event.target.value
+                        const tierOverride = mode === 'premium' || mode === 'standard' ? mode : undefined
+                        save(shots.map((s) => (s.id === shot.id ? { ...s, tierOverride } : s)))
+                      }}
+                    >
+                      <option value="inherit">跟随导演 · {tierNames[shot.directorTier ?? 'standard']}</option>
+                      <option value="standard">常规</option>
+                      <option value="premium">精品</option>
+                    </select>
+                  </label>
+                  <button className="pr-btn" disabled={locked} type="button" onClick={props.openAgents}>
+                    <SlidersHorizontal />
+                    分级设置
+                  </button>
+                  <small>
+                    {shot.directorTier
+                      ? '导演建议' +
+                        tierNames[shot.directorTier] +
+                        (shot.tierReason ? ' · ' + shot.tierReason : '')
+                      : '当前分镜未分级，默认按常规生成。'}
+                  </small>
+                  <small className="tier-model">
+                    下次生成 · {tierNames[tier]}
+                    {tier === 'premium' && !p.mediaAgents?.premiumVideo && '（共用常规设置）'}
+                    {' · ' + mediaSummary(agent, 'video', props.connections)}
+                    {props.connections && !mediaReady(agent, 'video', props.connections) && (
+                      <span className="warn"> · 当前设置不可用，请检查接入和分辨率。</span>
+                    )}
+                    {(provider === 'customVideo' || provider === 'gemini') && (
+                      <span className="warn"> · 可能收费</span>
+                    )}
+                  </small>
+                </div>
                 {a14b && (
                   <div className="pr-sampling">
                     <label>
@@ -1100,7 +1312,7 @@ function Studio(props: Props & { back: () => void }) {
                           save(shots.map((s) => (s.id === shot.id ? { ...s, lightx2v } : s)))
                         }}
                       >
-                        <option value="inherit">跟随项目 · {samplingLabel(agent.lightx2v !== false)}</option>
+                        <option value="inherit">跟随项目 · {samplingLabel(defaultFast !== false)}</option>
                         <option value="lightx2v">{samplingLabel(true)}</option>
                         <option value="standard">{samplingLabel(false)}</option>
                       </select>
@@ -1113,10 +1325,23 @@ function Studio(props: Props & { back: () => void }) {
                 )}
                 <small>画面与动作</small>
                 <p>{shot.description}</p>
+                {shot.expectation && (
+                  <>
+                    <small>预期效果与衔接</small>
+                    <p>{shot.expectation}</p>
+                  </>
+                )}
+                {(shot.voiceDirection || shot.intonation) && (
+                  <>
+                    <small>语气与音调</small>
+                    <p>{[shot.voiceDirection, shot.intonation].filter(Boolean).join(' · ')}</p>
+                  </>
+                )}
                 <small>对白 / 声音</small>
                 <p>{shot.dialogue || '无'}</p>
                 <ShotAudit episode={p.episodes[index]} index={pos} />
                 <StoryImages shot={shot} />
+                {shot.frameReview && <FrameReview key={shot.id} shot={shot} />}
                 {shot.framesOutdated && <small className="warn">分镜或参考图有变化，请核对现有画面。</small>}
                 <div className="pr-row">
                   <button
@@ -1130,6 +1355,17 @@ function Studio(props: Props & { back: () => void }) {
                     <ImagePlus />
                     {shot.firstFrame ? '更换首帧' : '设置首帧'}
                   </button>
+                  {s2v && (
+                    <button className="pr-btn" disabled={locked} onClick={() => editSoundControl(true)}>
+                      <SlidersHorizontal />
+                      音频与骨骼控制
+                    </button>
+                  )}
+                  {a14b && (
+                    <button className="pr-btn" disabled={locked} onClick={() => openEnding(true)}>
+                      {shot.wanEndFrame ? '已指定尾帧 · 更换' : '指定尾帧'}
+                    </button>
+                  )}
                   {provider === 'customVideo' && (
                     <small className="pr-frame-note">图生视频使用已保存的首帧。文生视频不发送图片。</small>
                   )}
@@ -1141,9 +1377,11 @@ function Studio(props: Props & { back: () => void }) {
                           : shot.storyFirst
                             ? '使用分镜首帧'
                             : '使用指定首帧'
-                        : model === wan14Model.id
-                          ? 'A14B 仅支持图生视频。未指定首帧时由 FLUX.2 Klein 合成，缺少模型时请上传首帧。'
-                          : '生成时由 FLUX.2 Klein 合成首帧，再交给 Wan 生成视频'}
+                        : model === h3Model.id
+                          ? 'MiniMax H3 需要首帧。请使用分镜首帧、上传图片，或由 FLUX.2 Klein 合成。'
+                          : model === wan14Model.id
+                            ? 'A14B 仅支持图生视频。未指定首帧时由 FLUX.2 Klein 合成，缺少模型时请上传首帧。'
+                            : '生成时由 FLUX.2 Klein 合成首帧，再交给 Wan 生成视频'}
                     </small>
                   )}
                 </div>
@@ -1156,6 +1394,13 @@ function Studio(props: Props & { back: () => void }) {
                   {shot.videoSource === 'comfyui' &&
                     typeof shot.videoLightx2v === 'boolean' &&
                     ' · A14B · ' + samplingLabel(shot.videoLightx2v)}
+                  {shot.videoS2V &&
+                    ' · S2V' +
+                      (shot.videoS2V.speech ? ' · 对白驱动' : '') +
+                      (shot.videoS2V.pose ? ' · 骨骼' : '') +
+                      (shot.videoS2V.motion ? ' · 前镜接续' : '')}
+                  {shot.videoWanEnd && ' · 首尾帧'}
+                  {shot.videoWanCue && ' · 已参考对白节奏'}
                   {isPreview(shot) && ' · 仅用于检查分镜节奏'}
                   {shot.processed && ' · ' + postSummary(shot.processed)}
                   {ambience && ' · 环境音'}
@@ -1164,6 +1409,7 @@ function Studio(props: Props & { back: () => void }) {
               {shot.ambience && !ambience && (
                 <small className="warn">环境音已过期，已静音。请到「配音与配乐」重新生成。</small>
               )}
+              <TakeDetails shot={shot} locked={locked} save={(s) => save(changeTake(shots, pos, s))} />
               {shot.videoOutdated && (
                 <small className="warn">镜头已修改。当前仍为旧片，请核对视频、配音和口型。</small>
               )}
@@ -1335,6 +1581,8 @@ function Studio(props: Props & { back: () => void }) {
           </div>
           <div className="pr-strip">
             {shots.map((s, i) => {
+              const itemAgent = shotVideoAgent(p, s)
+              const itemTier = shotTier(s)
               const background = p.assets.find(
                 (a) => a.kind === 'scene' && a.image && s.scene.includes(a.name),
               )
@@ -1353,12 +1601,18 @@ function Studio(props: Props & { back: () => void }) {
                     )}
                     {s.video ? <Play fill="currentColor" /> : <Clapperboard />}
                     {isPreview(s) && <em className="pr-preview-mark">预演</em>}
-                    {a14b && (
-                      <em className="pr-sampling-mark">
-                        {wanAcceleration(agent, 'video', s).lightx2v ? '加速 4 步' : '标准 20 步'}
-                      </em>
+                    <em
+                      className={'pr-tier-mark ' + itemTier}
+                      title={[s.tierOverride ? '手动指定' : '跟随导演', s.tierReason]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    >
+                      {tierNames[itemTier]}
+                    </em>
+                    {supportsLightX2V(itemAgent) && (
+                      <em className="pr-sampling-mark">{itemAgent.lightx2v ? '加速 4 步' : '标准 20 步'}</em>
                     )}
-                    <span>{s.seconds}s</span>
+                    <span>{+clipDuration(s).toFixed(2)}s</span>
                   </div>
                   <strong>
                     {num(i)}　{s.scene}
@@ -1367,6 +1621,29 @@ function Studio(props: Props & { back: () => void }) {
               )
             })}
           </div>
+          {soundControl && s2v && (
+            <WanSoundPanel
+              shot={shot}
+              prev={shots[pos - 1]}
+              ratio={p.ratio}
+              close={() => editSoundControl(false)}
+              save={(result) => {
+                save(shots.map((s) => (s.id === shot.id ? result : s)))
+                editSoundControl(false)
+              }}
+            />
+          )}
+          {ending && a14b && (
+            <WanEndFrame
+              shot={shot}
+              next={shots[pos + 1]}
+              close={() => openEnding(false)}
+              save={(wanEndFrame) => {
+                save(shots.map((s) => (s.id === shot.id ? { ...s, wanEndFrame } : s)))
+                openEnding(false)
+              }}
+            />
+          )}
           {frame && (
             <ShotFrame
               p={p}
@@ -1379,6 +1656,7 @@ function Studio(props: Props & { back: () => void }) {
                       ? {
                           ...s,
                           firstFrame,
+                          frameReview: undefined,
                           autoFrameKey: undefined,
                           storyFirst: undefined,
                           framesOutdated: !!s.keyFrame,

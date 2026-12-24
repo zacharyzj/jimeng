@@ -9,6 +9,118 @@ import { composeFrame } from './generate.ts'
 import { readReference } from './importFiles.ts'
 import './sound.css'
 
+async function frameFile(file: File) {
+  const ref = await readReference(file)
+  if (ref.type !== 'image') throw Error('请上传图片。')
+  const check = new Image()
+  check.src = ref.data
+  await check.decode()
+  return ref.data
+}
+
+// Choose an endpoint explicitly. Keep a copy of the chosen image so drawing a
+// new key frame or rearranging the following shots cannot change this ending.
+export function WanEndFrame({
+  shot,
+  next,
+  save,
+  close,
+}: {
+  shot: Shot
+  next?: Shot
+  save: (frame?: string) => void
+  close: () => void
+}) {
+  const [image, setImage] = useState(shot.wanEndFrame)
+  const [error, fail] = useState('')
+  const [busy, loading] = useState(false)
+  return (
+    <Modal title="指定镜头尾帧" wide close={close}>
+      <div className="snd">
+        <small>
+          Wan A14B
+          会从首帧过渡到这张图。适合断绳、出画或表情收尾。选取相同场景和机位，避免把动作中途的姿势当作结尾。
+        </small>
+        <fieldset disabled={busy}>
+          <legend>结束画面</legend>
+          <div className="snd-row">
+            {shot.keyFrame && !shot.framesOutdated && (
+              <button
+                className="pr-btn"
+                onClick={() => {
+                  setImage(shot.keyFrame)
+                  fail('')
+                }}
+              >
+                使用本镜关键帧
+              </button>
+            )}
+            {next?.firstFrame && !next.framesOutdated && (
+              <button
+                className="pr-btn"
+                onClick={() => {
+                  setImage(next.firstFrame)
+                  fail('')
+                }}
+              >
+                使用下一镜首帧
+              </button>
+            )}
+            <label className="pr-btn">
+              上传尾帧
+              <input
+                hidden
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={async (e) => {
+                  const file = e.currentTarget.files?.[0]
+                  if (!file) return
+                  e.currentTarget.value = ''
+                  loading(true)
+                  try {
+                    setImage(await frameFile(file))
+                    fail('')
+                  } catch {
+                    fail('无法读取尾帧，请选择 PNG、JPEG 或 WebP 图片。')
+                  } finally {
+                    loading(false)
+                  }
+                }}
+              />
+            </label>
+          </div>
+          <div className="snd-lip-compare">
+            {shot.firstFrame && (
+              <div>
+                <small>首帧</small>
+                <img className="snd-preview" src={shot.firstFrame} alt="本镜首帧" />
+              </div>
+            )}
+            {image && (
+              <div>
+                <small>尾帧</small>
+                <img className="snd-preview" src={image} alt="本镜尾帧" />
+              </div>
+            )}
+          </div>
+          {error && <small className="warn">{error}</small>}
+          <small>仅对本镜下次使用 A14B 生成时生效。后续更换参考图不会自动修改指定尾帧。</small>
+          <div className="snd-row">
+            {shot.wanEndFrame && (
+              <button className="pr-btn" onClick={() => save()}>
+                移除尾帧
+              </button>
+            )}
+            <button className="pr-btn pr-main pr-end" disabled={!image} onClick={() => save(image)}>
+              应用尾帧
+            </button>
+          </div>
+        </fieldset>
+      </div>
+    </Modal>
+  )
+}
+
 export function ShotFrame({
   p,
   shot,
@@ -102,12 +214,7 @@ export function ShotFrame({
                   if (!file) return
                   e.currentTarget.value = ''
                   try {
-                    const ref = await readReference(file)
-                    if (ref.type !== 'image') throw Error('请上传图片。')
-                    const img = new Image()
-                    img.src = ref.data
-                    await img.decode()
-                    setImage(ref.data)
+                    setImage(await frameFile(file))
                     fail('')
                   } catch {
                     fail('无法读取首帧，请选择 PNG、JPEG 或 WebP 图片。')

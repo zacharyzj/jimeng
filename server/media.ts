@@ -1,15 +1,49 @@
-import { acceptsMediaModel, comfyVideoModels, geminiMediaModels, wan14Model, wanModel } from '../src/media.ts'
+import {
+  acceptsMediaModel,
+  comfyVideoModels,
+  h3Model,
+  wanSoundModel,
+  geminiMediaModels,
+  wan14Model,
+  wanModel,
+} from '../src/media.ts'
 import type { MediaKind } from '../src/types.ts'
 import { agyImageAvailable } from './agy-media.ts'
 import { codexImageAvailable } from './codex-media.ts'
 import { cliStatus, findCLI } from './cli.ts'
 
-export type MediaRequest = { provider?: unknown; model?: unknown; resolution?: unknown; lightx2v?: unknown }
+export type MediaRequest = {
+  provider?: unknown
+  model?: unknown
+  resolution?: unknown
+  lightx2v?: unknown
+  wanEnd?: unknown
+  s2v?: unknown
+  h3Speech?: unknown
+  localRun?: unknown
+}
 
 // Older clients omitted provider and could only submit Gemini requests.
 // Never switch from an explicitly selected service to one with different billing.
 export function checkedMedia(kind: MediaKind, request: MediaRequest) {
   const { provider = 'gemini', model = '', resolution = '' } = request
+  if (request.localRun !== undefined && (kind !== 'video' || provider !== 'comfyui'))
+    throw Error('本机视频任务仅适用于 ComfyUI。')
+  if (
+    request.h3Speech !== undefined &&
+    (kind !== 'video' ||
+      provider !== 'comfyui' ||
+      model !== h3Model.id ||
+      typeof request.h3Speech !== 'string')
+  )
+    throw Error('H3 配音引导仅接收发送给本机 MiniMax H3 的 WAV 音轨。')
+  if (request.s2v !== undefined && (kind !== 'video' || provider !== 'comfyui' || model !== wanSoundModel.id))
+    throw Error('音频与骨骼仅发送给本机 Wan S2V。')
+  if (
+    request.wanEnd !== undefined &&
+    (request.wanEnd !== true || kind !== 'video' || provider !== 'comfyui' || model !== wan14Model.id)
+  )
+    throw Error('仅本机 Wan 2.2 I2V A14B 支持指定尾帧。')
   if (
     request.lightx2v !== undefined &&
     (typeof request.lightx2v !== 'boolean' ||
@@ -37,8 +71,11 @@ export function checkedMedia(kind: MediaKind, request: MediaRequest) {
       return { provider, model: model || 'z-image-turbo', resolution: undefined } as const
     }
     const selected = comfyVideoModels.find((item) => item.id === (model || wanModel.id))
-    if (!selected) throw Error('请选择 Wan 2.2 TI2V 5B 或 I2V A14B Q4_K_M。')
-    if (resolution && !selected.resolutions.includes(resolution)) throw Error('本机视频支持 480p 或 720p。')
+    if (!selected) throw Error('请选择 Wan 2.2 TI2V 5B、I2V A14B Q4_K_M、S2V 14B 或 MiniMax H3。')
+    if (resolution && !selected.resolutions.includes(resolution)) {
+      if (model === h3Model.id) throw Error('MiniMax H3 支持 480p、576p 或 720p。')
+      throw Error(model === wanSoundModel.id ? '本机 S2V 当前支持 480p。' : '本机视频支持 480p 或 720p。')
+    }
   } else {
     if (model && !acceptsMediaModel(kind, model)) throw Error('请选择对应类型的媒体模型。')
     const selected = geminiMediaModels[kind].find((m) => m.id === model)

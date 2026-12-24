@@ -78,6 +78,7 @@ async function generate(page: Page, mode: 'local' | 'review' | 'failure' | 'prev
   await expect(check).toBeChecked()
   const vision = mode === 'review' || mode === 'failure'
   if (!vision) await check.uncheck()
+  else await confirm.getByLabel('导演检查首帧').uncheck()
   if (mode === 'preview') {
     await confirm.getByRole('textbox', { name: /本镜动作与运镜要求/ }).fill('手臂挥动两次，机位不变')
     await confirm.getByRole('checkbox', { name: /先看首帧/ }).check()

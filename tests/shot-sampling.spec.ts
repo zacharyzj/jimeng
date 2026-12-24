@@ -16,7 +16,7 @@ test('A14B 默认四步生成两镜，单镜保存标准二十步重拍，另一
         model: 'wan2.2-ti2v-5b',
         detail: 'Wan 可用',
         videos: { [model]: { ready: true, port: 8000, detail: 'A14B 可用' } },
-        lightx2v: { ready: true, port: 8000, detail: 'LightX2V 已就绪' },
+        lightx2v: { ready: true, port: 8000, detail: 'LightX2V 已就绪', firstLast: true },
         images: { [klein]: { ready: true, port: 8188, detail: 'Klein 可用' } },
       },
     },
@@ -113,6 +113,11 @@ test('A14B 默认四步生成两镜，单镜保存标准二十步重拍，另一
   await click('完成')
   await expect(saved).toBeVisible()
   expect(calls).toHaveLength(4)
+  await click('指定尾帧')
+  await click('使用下一镜首帧')
+  await click('应用尾帧')
+  await expect(button('已指定尾帧 · 更换')).toBeVisible()
+  await expect(saved).toBeVisible()
 
   await page.reload()
   await click('助手分工')
@@ -138,7 +143,12 @@ test('A14B 默认四步生成两镜，单镜保存标准二十步重拍，另一
   await expect(mode).toHaveValue('inherit')
   await click('重新生成')
   await confirm(4)
-  expect(calls.slice(5)).toMatchObject([expected(0, true)])
+  expect(calls.slice(5)).toMatchObject([
+    { ...expected(0, true), wanEnd: true, refs: [{ data: frames[0] }, { data: frames[1] }] },
+  ])
+  await click('已指定尾帧 · 更换')
+  await click('移除尾帧')
+  await expect(button('指定尾帧')).toBeVisible()
   await shots.nth(1).click()
   await expect(mode).toHaveValue('standard')
 

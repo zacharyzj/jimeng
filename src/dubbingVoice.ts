@@ -45,6 +45,7 @@ export async function speechRequest(
   profile: CharacterVoice | undefined,
   text: string,
   encode: (blob: Blob) => Promise<string>,
+  instruct?: string,
 ) {
   if (profile?.kind === 'reference' && profile.authorized) {
     return {
@@ -56,5 +57,10 @@ export async function speechRequest(
   }
   const preset = profile?.kind === 'preset' ? profile.voice : voice
   if (!Object.hasOwn(voices, preset)) throw Error('此角色的音色已解绑，请重新选择。')
-  return { kind: 'speech', text, voice: preset }
+  return {
+    kind: 'speech',
+    text,
+    voice: preset,
+    ...(instruct?.trim() && !preset.startsWith('kokoro:') ? { instruct: instruct.trim().slice(0, 240) } : {}),
+  }
 }

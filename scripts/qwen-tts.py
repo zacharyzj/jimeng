@@ -1,6 +1,7 @@
-"""Project-local Qwen3-TTS CustomVoice and optional Base installer and offline WAV worker."""
+"""Project-local Qwen3-TTS, optional Base, instructed speech and forced alignment."""
 import argparse
 from contextlib import redirect_stdout
+from functools import cache
 import hashlib
 from importlib.metadata import distributions
 import json
@@ -23,6 +24,13 @@ MODEL = HOME / "Qwen3-TTS-12Hz-0.6B-CustomVoice"
 REVISION = "85e237c12c027371202489a0ec509ded67b5e4b5"
 BASE = HOME / "Qwen3-TTS-12Hz-0.6B-Base"
 BASE_REVISION = "5d83992436eae1d760afd27aff78a71d676296fc"
+INSTRUCTED = HOME / "Qwen3-TTS-12Hz-1.7B-CustomVoice"
+INSTRUCTED_REVISION = "0c0e3051f131929182e2c023b9537f8b1c68adfe"
+ALIGN_HOME = LOCAL / "qwen-align"
+ALIGN_VENV = ALIGN_HOME / "venv"
+ALIGN_PYTHON = ALIGN_VENV / "Scripts/python.exe"
+ALIGN_MODEL = ALIGN_HOME / "Qwen3-ForcedAligner-0.6B"
+ALIGN_REVISION = "c7cbfc2048c462b0d63a45797104fc9db3ad62b7"
 # Hugging Face uses SHA-256 for LFS files and Git blob IDs for repository files.
 MODEL_FILES = {
     "config.json": (4908, "5e8d5fc100536984e3a89bd87ef08e59e322b29b"),
@@ -37,11 +45,26 @@ MODEL_FILES = {
     "tokenizer_config.json": (7344, "6ff9fd60cc623bb54bbd603cbd418c97a11528d7"),
     "vocab.json": (2776833, "4783fe10ac3adce15ac8f358ef5462739852c569"),
 }
-# Both official releases have the same tokenizer and generation settings.
+# These TTS releases have the same tokenizer and generation settings.
 BASE_FILES = {
     **MODEL_FILES,
     "config.json": (4494, "4e923f500f5c3eeb78d44072e7049b28817c2e04"),
     "model.safetensors": (1829344272, "180b3b10eb1c9f1b4db7806d5475bae3071c0243c299d49926bab1da3b6946f6"),
+}
+INSTRUCTED_FILES = {
+    **MODEL_FILES,
+    "config.json": (4908, "95d74b20b7485f5dfa09d05988d6c606ec226811"),
+    "model.safetensors": (3833402552, "38b1d5971bdbd982b561cccec982669a53b0537c3cf5e9bd4778ed07bb2f5137"),
+}
+ALIGN_FILES = {
+    "chat_template.json": (1161, "c44736493efd71ec96218cc626904698cdb13235"),
+    "config.json": (5982, "7b9883fe52d0ba896773687a7fdad38eacab062d"),
+    "generation_config.json": (115, "b0a540032cf7b6b5ba1438d04ab69b7e787d9b8e"),
+    "merges.txt": (1671853, "31349551d90c7606f325fe0f11bbb8bd5fa0d7c7"),
+    "model.safetensors": (1835544544, "47831d0e82f96b20e9034dba01a075ee06436654719f6a68289e49f1b65ce0e7"),
+    "preprocessor_config.json": (330, "8f7f07346466d5d494ec0d4969d1c3d0190eed72"),
+    "tokenizer_config.json": (12666, "3df92df83b22342e36a7b11cf9a70de2a2996bec"),
+    "vocab.json": (2776833, "4783fe10ac3adce15ac8f358ef5462739852c569"),
 }
 # Official CUDA 12.8 wheels for CPython 3.11 x64, fetched separately for resumability.
 WHEELS = {
@@ -84,14 +107,13 @@ def download(url, dest, size, digest):
     part.replace(dest)
 
 
-def install_model(clone=False):
-    target, other, revision, files = ((BASE, MODEL, BASE_REVISION, BASE_FILES) if clone
-                                      else (MODEL, BASE, REVISION, MODEL_FILES))
+def install_model(target, revision, files):
     source = f"https://huggingface.co/Qwen/{target.name}/resolve/{revision}/"
     for name, info in files.items():
         dest = target / name
-        shared = other / name
-        if not dest.exists() and matches(shared, *info):
+        shared = next((folder / name for folder in (MODEL, BASE, INSTRUCTED)
+                       if not dest.exists() and folder != target and matches(folder / name, *info)), None)
+        if shared is not None:
             dest.parent.mkdir(parents=True, exist_ok=True)
             try:
                 dest.hardlink_to(shared)
@@ -108,16 +130,26 @@ def uv(*args):
     subprocess.run([UV, "--no-config", "--cache-dir", HOME / "uv-cache", *args], check=True)
 
 
-def install_runtime():
+def install_runtime(align=False):
     if not UV.is_file():
         raise ValueError("需要项目内的 .local/tools/bin/uv.exe")
     os.environ["UV_PYTHON_INSTALL_DIR"] = str(LOCAL / "pythons")
     os.environ["UV_HTTP_TIMEOUT"] = "180"
     os.environ["UV_HTTP_RETRIES"] = "5"
     os.environ.setdefault("UV_CONCURRENT_DOWNLOADS", "4")
-    if not PYTHON.is_file():
+    python, venv = (ALIGN_PYTHON, ALIGN_VENV) if align else (PYTHON, VENV)
+    if not python.is_file():
         base = sys.executable if sys.version_info[:2] == (3, 11) else "3.11"
-        uv("venv", "--python", base, VENV)
+        uv("venv", "--python", base, venv)
+    if align:
+        # qwen-asr pins a different Transformers release. Use CPU-only Windows
+        # wheels here so the aligner can run without occupying video GPU memory.
+        print("安装 Qwen3-ForcedAligner 独立 CPU 环境", flush=True)
+        uv("pip", "install", "--python", python, "--default-index", "https://pypi.org/simple",
+           "torch==2.11.0", "torchaudio==2.11.0", "torchvision==0.26.0",
+           "numpy<2", "qwen-asr==0.0.6")
+        uv("pip", "check", "--python", python)
+        return
     wheels = HOME / "wheels"
     for name, info in WHEELS.items():
         url = "https://download-r2.pytorch.org/whl/cu128/" + name.replace("+", "%2B")
@@ -138,29 +170,51 @@ def install_runtime():
         uv("pip", "check", "--python", PYTHON)
 
 
-def runtime_ready():
+@cache
+def runtime_ready(align=False):
+    python, venv = (ALIGN_PYTHON, ALIGN_VENV) if align else (PYTHON, VENV)
     required = {
+        "qwen-asr": "0.0.6", "torch": "2.11.0", "transformers": "4.57.6",
+        "accelerate": "1.12.0", "torchaudio": "2.11.0", "torchvision": "0.26.0",
+    } if align else {
         "qwen-tts": "0.1.1", "torch": "2.11.0+cu128", "torchaudio": "2.11.0+cu128",
         "transformers": "4.57.3", "accelerate": "1.12.0",
     }
     packages = {}
-    for dist in distributions(path=[str(VENV / "Lib/site-packages")]):
+    for dist in distributions(path=[str(venv / "Lib/site-packages")]):
         name = (dist.name or "").lower().replace("_", "-")
         if name in required:
             packages[name] = dist.version
-    return PYTHON.is_file() and packages == required
+    return python.is_file() and packages == required
 
 
-def status(clone=False):
+def model_ready(target, files):
+    for name, (size, digest) in files.items():
+        path = target / name
+        if not path.is_file() or path.stat().st_size != size:
+            return False
+        # The two CustomVoice configs are the same length.
+        if name == "config.json" and not matches(path, size, digest):
+            return False
+    return True
+
+
+def status(clone=False, instructed=False, align=False):
+    if align:
+        if not runtime_ready(align=True) or not model_ready(ALIGN_MODEL, ALIGN_FILES):
+            return False, "请运行 npm run local:speech -- setup --part align 安装逐词对齐"
+        return True, "Qwen3-ForcedAligner 0.6B 已安装，可在 CPU 上对齐中英文台词"
+    if instructed:
+        if not runtime_ready() or not model_ready(INSTRUCTED, INSTRUCTED_FILES):
+            return False, "请运行 npm run local:speech -- setup --part instructed 安装表演指令配音"
+        return True, "Qwen3-TTS 1.7B CustomVoice 已安装，可用预设音色按表演指令配音"
     if not runtime_ready():
         return False, "请运行 Qwen3-TTS 的 setup --part runtime 安装依赖"
     target, files = (BASE, BASE_FILES) if clone else (MODEL, MODEL_FILES)
-    for name, (size, _) in files.items():
-        path = target / name
-        if not path.is_file() or path.stat().st_size != size:
-            if clone:
-                return False, "请运行 npm run local:speech -- setup --part clone 安装 Qwen3-TTS 0.6B Base"
-            return False, "请运行 Qwen3-TTS 的 setup --part model 补全语音模型"
+    if not model_ready(target, files):
+        if clone:
+            return False, "请运行 npm run local:speech -- setup --part clone 安装 Qwen3-TTS 0.6B Base"
+        return False, "请运行 Qwen3-TTS 的 setup --part model 补全语音模型"
     if clone:
         return True, "Qwen3-TTS 0.6B Base 已安装，可离线使用授权参考音频"
     return True, "Qwen3-TTS 0.6B CustomVoice 已安装，可离线合成中英文"
@@ -188,7 +242,7 @@ def read_reference(value, output):
     return samples
 
 
-def read_request():
+def read_json():
     raw = sys.stdin.buffer.read(65537)
     if len(raw) > 65536:
         raise ValueError("语音请求过大")
@@ -196,7 +250,14 @@ def read_request():
         req = json.loads(raw.decode("utf-8-sig"))
     except (UnicodeError, json.JSONDecodeError):
         raise ValueError("语音请求需要 UTF-8 JSON") from None
-    if not isinstance(req, dict) or any(not isinstance(req.get(k), str) for k in ("text", "output")):
+    if not isinstance(req, dict):
+        raise ValueError("语音请求需要 JSON 对象")
+    return req
+
+
+def read_request():
+    req = read_json()
+    if any(not isinstance(req.get(k), str) for k in ("text", "output")):
         raise ValueError("语音请求缺少 text 或 output")
     text = req["text"].strip()
     if not text or len(text) > 600 or not any(c.isalnum() for c in text):
@@ -210,6 +271,12 @@ def read_request():
         raise ValueError("WAV 路径超出项目工作目录")
     if output.exists() or output.is_symlink():
         raise ValueError("目标音频已存在，请指定新的文件名")
+    if "instruct" in req:
+        instruct = req["instruct"]
+        if not isinstance(instruct, str) or not instruct.strip() or len(instruct) > 400 or "\0" in instruct:
+            raise ValueError("表演指令需为 1 至 400 字")
+        if "reference" in req:
+            raise ValueError("授权参考音频不支持表演指令")
     if "reference" in req:
         transcript = req.get("referenceText", "")
         if not isinstance(transcript, str) or len(transcript) > 600:
@@ -222,7 +289,7 @@ def read_request():
     voice = next((v for v in VOICES if v.lower() == requested.strip().lower()), None)
     if not voice:
         raise ValueError("请选择有效的 Qwen3-TTS 预设声音")
-    return dict(text=text, voice=voice, output=output)
+    return dict(text=text, voice=voice, output=output, instruct=req.get("instruct", "").strip())
 
 
 def segments(text, limit=120):
@@ -237,7 +304,7 @@ def segments(text, limit=120):
         yield text
 
 
-def synthesize(text, output, voice=None, reference=None, transcript=""):
+def synthesize(text, output, voice=None, reference=None, transcript="", instruct=""):
     os.environ.update(
         HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1",
         HF_HOME=str(HOME / "hf"), TORCH_HOME=str(HOME / "torch"),
@@ -251,8 +318,9 @@ def synthesize(text, output, voice=None, reference=None, transcript=""):
     if not torch.cuda.is_available():
         raise RuntimeError("未检测到可用的 NVIDIA CUDA 显卡")
     dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    target = BASE if reference is not None else INSTRUCTED if instruct else MODEL
     model = Qwen3TTSModel.from_pretrained(
-        str(BASE if reference is not None else MODEL), device_map="cuda:0", dtype=dtype, attn_implementation="sdpa",
+        str(target), device_map="cuda:0", dtype=dtype, attn_implementation="sdpa",
         local_files_only=True,
     )
     chunks = []
@@ -274,6 +342,8 @@ def synthesize(text, output, voice=None, reference=None, transcript=""):
             if reference is not None:
                 wavs, rate = model.generate_voice_clone(**options, voice_clone_prompt=prompt)
             else:
+                if instruct:
+                    options["instruct"] = instruct
                 wavs, rate = model.generate_custom_voice(**options, speaker=voice)
             samples = np.asarray(wavs[0], dtype=np.float32).reshape(-1)
             if rate != 24000 or not samples.size or not np.isfinite(samples).all() or not samples.any():
@@ -288,6 +358,75 @@ def synthesize(text, output, voice=None, reference=None, transcript=""):
     return round(samples.size / rate, 3)
 
 
+def read_alignment():
+    req = read_json()
+    text = req.get("text")
+    if not isinstance(text, str) or not any(c.isalnum() for c in text) or len(text) > 4000:
+        raise ValueError("逐词对齐需要 1 至 4000 字的原文")
+    language = req.get("language", "Chinese" if re.search(r"[\u3400-\u9fff]", text) else "English")
+    if language not in ("Chinese", "English"):
+        raise ValueError("逐词对齐仅支持中英文")
+    value = req.get("audio")
+    path = Path(value) if isinstance(value, str) else None
+    if (not path or path.name != "speech.wav" or path.parent.parent != JOBS
+            or not re.fullmatch(r"align-[0-9A-Za-z_-]+", path.parent.name)
+            or path.resolve() != path or path.is_symlink() or not path.is_file()
+            or path.stat().st_size > 34 * 1024 ** 2):
+        raise ValueError("逐词对齐需要当前任务目录中的 speech.wav")
+    try:
+        with wave.open(str(path), "rb") as source:
+            count = source.getnframes()
+            rate = source.getframerate()
+            channels = source.getnchannels()
+            if (channels not in (1, 2) or not 8000 <= rate <= 96000 or source.getsampwidth() != 2
+                    or source.getcomptype() != "NONE" or not 0 < count <= 120 * rate):
+                raise ValueError("逐词对齐限 120 秒内单声道或双声道 16 位 PCM WAV")
+            samples = source.readframes(count)
+    except (wave.Error, EOFError):
+        raise ValueError("对齐音频不是有效的 WAV") from None
+    if len(samples) != 2 * channels * count or not any(samples):
+        raise ValueError("对齐音频不完整或为静音")
+    return dict(text=text.strip(), language=language, samples=samples, rate=rate, channels=channels)
+
+
+def word_times(items, duration):
+    # The SDK already returns seconds. Preserve real pauses; reject invalid
+    # output as a whole so the caller can retain the original line timings.
+    words = []
+    previous = 0
+    for item in items:
+        start, end = item.start_time, item.end_time
+        if not item.text.strip() or not previous <= start < end <= duration + 0.05 or start >= duration:
+            raise ValueError("逐词对齐结果超出音频或时间重叠")
+        previous = min(end, duration)
+        words.append(dict(text=item.text, start=start, end=previous))
+    if not 1 <= len(words) <= 4000:
+        raise ValueError("逐词对齐未得到有效的词语")
+    return words
+
+
+def align_words(text, language, samples, rate, channels):
+    os.environ.update(
+        CUDA_VISIBLE_DEVICES="", HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
+        HF_HUB_DISABLE_TELEMETRY="1", HF_HOME=str(ALIGN_HOME / "hf"),
+        TORCH_HOME=str(ALIGN_HOME / "torch"), NUMBA_CACHE_DIR=str(ALIGN_HOME / "numba"),
+        DO_NOT_TRACK="1",
+    )
+    import numpy as np
+    import torch
+    from qwen_asr import Qwen3ForcedAligner
+
+    waveform = np.frombuffer(samples, dtype="<i2").astype(np.float32).reshape(-1, channels).mean(axis=1)
+    waveform /= 32768.0
+    if not waveform.any():
+        raise ValueError("对齐音频混合后为静音")
+    model = Qwen3ForcedAligner.from_pretrained(
+        str(ALIGN_MODEL), dtype=torch.float32, device_map="cpu", local_files_only=True,
+    )
+    result = model.align(audio=(waveform, rate), text=text, language=language)
+    return word_times(result[0], waveform.size / rate)
+
+
 def emit(**values):
     print(json.dumps(values, ensure_ascii=False), flush=True)
 
@@ -296,37 +435,49 @@ def main():
     parser = argparse.ArgumentParser()
     actions = parser.add_subparsers(dest="action", required=True)
     setup = actions.add_parser("setup")
-    setup.add_argument("--part", choices=("runtime", "model", "clone", "all"), default="all")
+    setup.add_argument("--part", choices=("runtime", "model", "clone", "instructed", "align", "all"), default="all")
     actions.add_parser("status")
     actions.add_parser("run")
+    actions.add_parser("align")
     args = parser.parse_args()
     if args.action == "status":
         ready, detail = status()
         clone_ready, clone_detail = status(clone=True)
-        emit(ready=ready, detail=detail, clone={"ready": clone_ready, "detail": clone_detail})
+        instructed, instruction_detail = status(instructed=True)
+        align, align_detail = status(align=True)
+        emit(ready=ready, detail=detail, clone={"ready": clone_ready, "detail": clone_detail},
+             instructed={"ready": instructed, "detail": instruction_detail},
+             align={"ready": align, "detail": align_detail})
         return
     if args.action == "setup":
         try:
-            if args.part in ("runtime", "all") or (args.part == "clone" and not runtime_ready()):
+            if args.part in ("runtime", "all") or (args.part in ("clone", "instructed") and not runtime_ready()):
                 install_runtime()
             if args.part in ("model", "all"):
-                install_model()
+                install_model(MODEL, REVISION, MODEL_FILES)
             if args.part == "clone":
-                install_model(clone=True)
+                install_model(BASE, BASE_REVISION, BASE_FILES)
+            if args.part == "instructed":
+                install_model(INSTRUCTED, INSTRUCTED_REVISION, INSTRUCTED_FILES)
+            if args.part == "align":
+                install_runtime(align=True)
+                install_model(ALIGN_MODEL, ALIGN_REVISION, ALIGN_FILES)
         except (OSError, ValueError, subprocess.CalledProcessError) as exc:
             print(f"安装未完成，可重新运行 setup --part {args.part} 继续。{exc}", file=sys.stderr)
             return 1
         print("安装与校验完成")
         return
-    if PYTHON.is_file() and Path(sys.prefix) != VENV:
+    aligning = args.action == "align"
+    python, venv = (ALIGN_PYTHON, ALIGN_VENV) if aligning else (PYTHON, VENV)
+    if python.is_file() and Path(sys.prefix) != venv:
         return subprocess.call(
-            [PYTHON, "-I", __file__, "run"],
+            [python, "-I", "-B", __file__, args.action],
             stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     try:
-        request = read_request()
-        ready, detail = status(clone="reference" in request)
+        request = read_alignment() if aligning else read_request()
+        ready, detail = status(clone="reference" in request, instructed=bool(request.get("instruct")), align=aligning)
         if not ready:
             raise ValueError(detail)
     except (OSError, ValueError) as exc:
@@ -334,11 +485,16 @@ def main():
         return 1
     try:
         with redirect_stdout(sys.stderr):
-            duration = synthesize(**request)
+            if aligning:
+                words = align_words(**request)
+            else:
+                duration = synthesize(**request)
     except Exception as exc:
         if sys.flags.dev_mode:
             raise
-        if "out of memory" in str(exc).lower():
+        if aligning:
+            reason = f"逐词对齐失败（{type(exc).__name__}），请核对音频与原文并检查本机对齐组件"
+        elif "out of memory" in str(exc).lower():
             reason = "显存不足，请先结束同时运行的图片或视频生成任务"
         elif isinstance(exc, RuntimeError) and str(exc).startswith(("未检测到", "模型未输出")):
             reason = str(exc)
@@ -346,7 +502,10 @@ def main():
             reason = f"本机语音合成失败（{type(exc).__name__}），请检查模型与 CUDA 依赖"
         emit(ok=False, detail=reason)
         return 1
-    emit(ok=True, detail="本机语音已生成", seconds=duration)
+    if aligning:
+        emit(ok=True, words=words)
+    else:
+        emit(ok=True, detail="本机语音已生成", seconds=duration)
 
 
 if __name__ == "__main__":

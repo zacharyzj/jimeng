@@ -8,13 +8,14 @@ import { fileURLToPath } from 'node:url'
 import { generate, generateImage, generateVideo, login, status, usesGeminiCLI } from './providers.ts'
 import { loadCatalog, checkedOptions, transportCatalog } from './catalog.ts'
 import { antigravityImageCommand, codexImageCommand } from './media.ts'
-import { comfyStatus } from './comfy.ts'
+import { assertH3Idle, comfyStatus, localVideoStatus } from './comfy.ts'
+import { launchH3, h3Port } from './h3-service.ts'
 import { customImageStatus, testImageConnection, updateImageConfig } from './custom-image.ts'
 import { customVideoStatus, updateVideoConfig, videoTask } from './custom-video.ts'
-import { wan14Model } from '../src/media.ts'
+import { h3Model, wan14Model, wanSoundModel } from '../src/media.ts'
 import { installed, launchComfy } from './comfy-service.ts'
 import { renderLocal, soundRequest, soundStatus } from './local-render.ts'
-import { matchFaces } from './face-match.ts'
+import { frameInspectorReady, matchFaces } from './face-match.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Config } from './providers.ts'
 import type { Reference } from '../src/types.ts'
@@ -88,24 +89,43 @@ async function body(req: IncomingMessage) {
 
 async function api(path: string, data: Record<string, unknown>, signal: AbortSignal) {
   if (path === '/api/video-task') return videoTask(config, data, signal)
+  if (path === '/api/local-video-status') return localVideoStatus(data, signal)
   if (path === '/api/sound-status') return soundStatus()
   if (path === '/api/sound') return soundRequest(data, signal)
   if (path === '/api/face-match') return matchFaces(data, signal)
   if (path === '/api/start-comfy') {
-    const current = await comfyStatus(signal)
-    const secondary = data.model === wan14Model.id && current.canStart14
-    if (current.port && !secondary) return current
+    const h3 = data.h3 === true || data.model === h3Model.id
+    const instances = new Map()
+    const current = await comfyStatus(signal, instances)
+    if (h3) {
+      if (current.videos?.[h3Model.id]?.ready) return current
+      if (!current.canStartH3) throw Error('请检查 8191 端口、Comfy Desktop 和 H3 INT8 Turbo 权重。')
+      await assertH3Idle(instances, signal)
+    }
+    const sound = data.model === wanSoundModel.id
+    const secondary = sound
+      ? !!current.port && current.canStartSound
+      : data.model === wan14Model.id && current.canStart14
+    if (!h3 && current.port && !secondary) return current
     signal.throwIfAborted()
-    const port = secondary ? 8000 : 8188
-    const child = launchComfy(true, port)
+    const port = h3 ? h3Port : secondary ? 8000 : 8188
+    const child = h3 ? launchH3() : launchComfy(true, port, sound)
     const until = Date.now() + 180_000
     while (Date.now() < until) {
       await delay(1000, undefined, { signal })
       const status = await comfyStatus(signal)
       if (child.exitCode !== null || !child.pid)
-        throw Error('启动失败，请检查 ' + port + ' 端口和 .local/comfy.log。')
-      if (secondary) {
-        if (status.videos?.[wan14Model.id]?.ready) return status
+        throw Error(
+          '启动失败，请检查 ' +
+            port +
+            ' 端口和 ' +
+            (h3 ? '.local/comfy-instance-8191/comfy.log。' : '.local/comfy.log。'),
+        )
+      if (h3) {
+        if (status.videos?.[h3Model.id]?.ready) return status
+      } else if (secondary) {
+        if (sound ? status.videos?.[wanSoundModel.id]?.soundOptimized : status.videos?.[wan14Model.id]?.ready)
+          return status
       } else if (status.port) return status
     }
     throw Error('ComfyUI 尚在启动，请稍后刷新状态，或查看 .local/comfy.log。')
@@ -159,6 +179,7 @@ async function api(path: string, data: Record<string, unknown>, signal: AbortSig
       providers,
       catalog: choices,
       media: {
+        frameInspector: frameInspectorReady(),
         antigravityImage: !!imageCli,
         codexImage: !!codexCli,
         customImage: customImageStatus({ customImage: imageSettings, customImageKey }),
@@ -220,7 +241,9 @@ async function api(path: string, data: Record<string, unknown>, signal: AbortSig
     seconds <= 15
   ) {
     const make = () => generateVideo(prompt, refs, ratio, seconds, config, signal, data)
-    return provider === 'comfyui' ? renderLocal(signal, make) : make()
+    // A tracked render acquires the same GPU queue with its own cancellation
+    // signal so that a disconnected WebView can reconnect to it later.
+    return provider === 'comfyui' && data.localRun === undefined ? renderLocal(signal, make) : make()
   }
   throw Error('不支持此请求。')
 }

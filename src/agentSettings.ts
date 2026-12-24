@@ -71,6 +71,8 @@ export function loadAgentDefaults(): AgentSettings {
     simpleScenes = stored?.simpleScenes === true
     mediaAgents.image = readMediaAgent('image', stored?.mediaAgents?.image)
     mediaAgents.video = readMediaAgent('video', stored?.mediaAgents?.video, !current)
+    if (current && stored?.mediaAgents?.premiumVideo)
+      mediaAgents.premiumVideo = readMediaAgent('video', stored.mediaAgents.premiumVideo)
     for (const role of roleIds) {
       const provider = stored?.agents?.[role]
       if (!providerIds.includes(provider)) continue
@@ -96,6 +98,9 @@ export function saveAgentDefaults({ agents, agentOptions, mediaAgents, simpleSce
       mediaAgents: {
         image: readMediaAgent('image', mediaAgents.image),
         video: readMediaAgent('video', mediaAgents.video),
+        ...(mediaAgents.premiumVideo
+          ? { premiumVideo: readMediaAgent('video', mediaAgents.premiumVideo) }
+          : {}),
       },
       simpleScenes: simpleScenes === true,
     }),

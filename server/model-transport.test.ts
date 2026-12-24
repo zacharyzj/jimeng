@@ -24,7 +24,7 @@ test('native fetch uses the task deadline instead of 300s header/body timeouts o
   const controller = new AbortController()
   assert.equal(await generate('deepseek', '审阅', [], { deepseekKey: 'mock' }, controller.signal), '审阅完成')
   const { comfyStatus } = await import('./comfy.ts')
-  for (const port of [8188, 8000]) {
+  for (const port of [8188, 8000, 8191]) {
     mock
       .get('http://127.0.0.1:' + port)
       .intercept({ path: '/system_stats' })
@@ -32,6 +32,7 @@ test('native fetch uses the task deadline instead of 300s header/body timeouts o
   }
   await comfyStatus(controller.signal)
   assert.deepEqual(budgets, [
+    [0, 0],
     [0, 0],
     [0, 0],
     [0, 0],

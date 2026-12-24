@@ -1,4 +1,5 @@
-import { Film, Image } from 'lucide-react'
+import { useState } from 'react'
+import { Diamond, Film, Image } from 'lucide-react'
 import type { ApiSection, Connections } from './api.ts'
 import {
   comfyVideoIssue,
@@ -6,13 +7,18 @@ import {
   customVideoLabel,
   defaultComfyImage,
   defaultVideoAgent,
+  h3Inputs,
+  h3AudioStatus,
+  h3Model,
   mediaChoices,
   mediaReady,
+  wanSoundModel,
   wan14Model,
   wanModel,
 } from './media.ts'
 import { labels } from './project.ts'
 import type { MediaAgent, MediaAgents as Settings, MediaKind, MediaProvider } from './types.ts'
+import './shotTier.css'
 
 type Props = {
   value: Settings
@@ -24,11 +30,21 @@ type Props = {
 
 const names = { image: '图片生成', video: '视频生成' }
 
-function MediaRow({ kind, value, change, connections, configure }: Props & { kind: MediaKind }) {
-  const title = names[kind]
-  const Icon = kind === 'image' ? Image : Film
-  const agent = value[kind]
+function MediaRow({
+  kind,
+  premium,
+  value,
+  change,
+  connections,
+  configure,
+}: Props & { kind: MediaKind; premium?: boolean }) {
+  const title = premium ? '精品镜头' : names[kind]
+  const split = kind === 'video' && !!value.premiumVideo
+  const Icon = kind === 'image' ? Image : premium ? Diamond : Film
+  const key = premium ? 'premiumVideo' : kind
+  const agent = value[key] ?? value[kind]
   const { provider } = agent
+  const [sizeNotice, setSizeNotice] = useState('')
   const customImage = provider === 'custom' && kind === 'image'
   const customVideo = provider === 'customVideo' && kind === 'video'
   const custom = customImage || customVideo
@@ -44,6 +60,7 @@ function MediaRow({ kind, value, change, connections, configure }: Props & { kin
     : agent.model || (localImage ? defaultComfyImage : localVideo ? wanModel.id : '')
   const resolution = custom ? models[0]?.resolutions[0] || '' : agent.resolution || (localVideo ? '480p' : '')
   const i2v = localVideo && model === wan14Model.id
+  const h3 = localVideo && model === h3Model.id
   const selected = models.find((option) => option.id === model)
   const sizes = selected?.resolutions ?? []
   const offline = provider === 'demo'
@@ -70,16 +87,36 @@ function MediaRow({ kind, value, change, connections, configure }: Props & { kin
   const missingLocal =
     provider === 'comfyui' && selected && (!selected.status?.ready || (fast && !boosted?.ready))
   function set(next: MediaAgent) {
-    change({ ...value, [kind]: next })
+    const sizeChanged =
+      localVideo &&
+      next.provider === 'comfyui' &&
+      next.model !== model &&
+      next.resolution &&
+      next.resolution !== resolution
+    setSizeNotice(
+      sizeChanged ? `此模型不支持 ${resolution}，已选 ${next.resolution}，可重新选择分辨率。` : '',
+    )
+    change({ ...value, [key]: next })
   }
   return (
     <div className="agent-row">
       <strong className="row">
         <Icon size={16} />
-        {title}
+        {split ? (
+          <span>
+            {premium ? '精品镜头' : '常规镜头'}
+            {!offline && (
+              <small className="tier-status">
+                {!connections ? '检测中' : unavailable ? '待接入' : '已就绪'}
+              </small>
+            )}
+          </span>
+        ) : (
+          title
+        )}
       </strong>
       <select
-        aria-label={title}
+        aria-label={premium ? '精品镜头服务' : title}
         value={provider}
         onChange={(e) => {
           const next = e.target.value as MediaProvider
@@ -175,6 +212,11 @@ function MediaRow({ kind, value, change, connections, configure }: Props & { kin
           ))}
         </select>
       </label>
+      {sizeNotice && (
+        <small className="agent-note warn" role="status">
+          {sizeNotice}
+        </small>
+      )}
       {!connections && offline && kind === 'image' && (
         <small className="agent-note">正在检测本机图片工具，完成后将更新服务列表。</small>
       )}
@@ -185,7 +227,7 @@ function MediaRow({ kind, value, change, connections, configure }: Props & { kin
         <label className="agent-note wan-mode">
           <span>默认采样模式</span>
           <select
-            aria-label="视频采样模式"
+            aria-label={premium ? '精品镜头采样模式' : '视频采样模式'}
             value={fast ? 'lightx2v' : 'standard'}
             onChange={(event) =>
               set({
@@ -203,7 +245,22 @@ function MediaRow({ kind, value, change, connections, configure }: Props & { kin
           </select>
         </label>
       )}
-      {localVideo && (i2v || !unavailable) && (
+      {localVideo && model === wanSoundModel.id && (
+        <small className="agent-note">
+          S2V 接收人声、参考图和骨骼。分镜详情可导入对白与姿态，或自动使用已有配音。仅 480p。
+          {unavailable && ' 请运行 npm run comfy:s2v。'}
+        </small>
+      )}
+      {h3 && (
+        <small className="agent-note">
+          {h3Inputs}
+          {h3AudioStatus(selected?.status)}
+          {connections?.media?.comfyui?.images?.['flux-2-klein-4b']?.ready
+            ? '缺少首帧时由 FLUX.2 Klein 4B 合成。'
+            : '请先在分镜中准备首帧。'}
+        </small>
+      )}
+      {localVideo && !h3 && (i2v || !unavailable) && (
         <small className="agent-note">
           {i2v && 'A14B 仅支持图生视频，可在分镜详情为单个镜头单独设置采样模式。'}
           本机渲染，每个镜头 3 至 5 秒。建议先用 480p 试做一个镜头。
@@ -221,6 +278,9 @@ function MediaRow({ kind, value, change, connections, configure }: Props & { kin
       )}
       {provider === 'codex' && !unavailable && (
         <small className="agent-note">生图仅使用 Codex CLI 的 ChatGPT 登录，不支持直接使用 API Key。</small>
+      )}
+      {split && provider === 'gemini' && (
+        <small className="agent-note">本档使用 Gemini API，生成时会发送创作资料，可能产生费用。</small>
       )}
       {customImage && (
         <small className={'agent-note' + (unavailable ? ' warn' : '')}>
@@ -262,7 +322,7 @@ function MediaRow({ kind, value, change, connections, configure }: Props & { kin
                 : localImage
                   ? selected?.status?.detail || '请启动本机 ComfyUI 并检查图片模型，再刷新状态。'
                   : localVideo
-                    ? connections.media?.comfyui?.canStart
+                    ? !h3 && connections.media?.comfyui?.canStart
                       ? '请在「模型接入」启动本机 ComfyUI，再生成视频。'
                       : comfyVideoIssue(connections.media?.comfyui, model, fast)
                     : provider === 'gemini'
@@ -282,6 +342,8 @@ function MediaRow({ kind, value, change, connections, configure }: Props & { kin
 }
 
 export function MediaAgents(props: Props) {
+  const { value, change } = props
+  const split = !!value.premiumVideo
   return (
     <div className="agent-table">
       <div className="agent-row agent-head" aria-hidden="true">
@@ -291,7 +353,38 @@ export function MediaAgents(props: Props) {
         <span>分辨率</span>
       </div>
       <MediaRow {...props} kind="image" />
-      {!props.imageOnly && <MediaRow {...props} kind="video" />}
+      {!props.imageOnly && (
+        <>
+          <MediaRow {...props} kind="video" />
+          <label className="tier-option">
+            <input
+              type="checkbox"
+              checked={split}
+              aria-label="单独设置精品镜头"
+              onChange={(e) => {
+                const { image, video } = value
+                change(
+                  e.target.checked
+                    ? {
+                        image,
+                        video,
+                        premiumVideo: video.provider === 'comfyui' ? { ...video } : defaultVideoAgent(),
+                      }
+                    : { image, video },
+                )
+              }}
+            />
+            <span>单独设置精品镜头</span>
+            <small>
+              导演在分镜时逐镜分级，可在分镜详情手动调整。
+              {split
+                ? '下方设置仅用于精品镜头。取消勾选后，所有镜头都使用常规设置。'
+                : '当前两档共用上方的视频生成设置。'}
+            </small>
+          </label>
+          {split && <MediaRow {...props} kind="video" premium />}
+        </>
+      )}
     </div>
   )
 }

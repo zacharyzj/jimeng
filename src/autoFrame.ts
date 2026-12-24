@@ -1,15 +1,22 @@
-import { mediaAgent } from './media.ts'
+import { shotVideoAgent } from './media.ts'
+import { beatPrompt } from './actionBeats.ts'
+import { stagingNotes } from './directorReview.ts'
 import { defaultVideoPrompt } from './skills.ts'
 import { isGroup, videoContext } from './shotDesign.ts'
 import { directionKey, type VideoDirection } from './videoDirector.ts'
 import type { Asset, Project, Shot } from './types.ts'
 
-export function frameDescription(p: Project, shot: Shot, instruction = '') {
+export function frameDescription(p: Project, shot: Shot, instruction = '', kind: 'first' | 'key' = 'first') {
   return [
+    beatPrompt(shot, kind === 'first' ? 'start' : 'move', instruction),
     p.ratio + ' 画幅，' + shot.seconds + ' 秒镜头，' + shot.scene,
     shot.videoPrompt?.trim() || defaultVideoPrompt(shot),
+    stagingNotes(shot, instruction).frame,
+    kind === 'key' &&
+      shot.expectation &&
+      '依据本镜预期，只画关键动作发生时的一个瞬间，不能拼入下一镜。' + shot.expectation,
     shot.characters.length ? '出镜人物为' + shot.characters.join('、') : '空镜，无人出镜',
-    shot.dialogue.trim() && '仅参考对白的情绪和口型，不绘制文字：' + shot.dialogue,
+    shot.dialogue.trim() && '可见对白仅参考情绪和口型，画外音与内心旁白不跟读，不绘制文字。' + shot.dialogue,
     instruction.trim(),
     p.style.name + '，' + p.style.prompt,
     p.memoryEnabled && p.memory,
@@ -18,14 +25,22 @@ export function frameDescription(p: Project, shot: Shot, instruction = '') {
     .join('。')
 }
 
+export function frameReferenceHint(a: Asset, number: number) {
+  const use =
+    a.kind === 'character'
+      ? isGroup(a)
+        ? '只将清晰面部用于一位可见的前排成员，其余成员只统一服装与头饰，脸型、五官、年龄和神态各异'
+        : '只用清楚的面部匹配此人的眉眼、鼻唇和下颌，保留发型与衣着，不把脸套给其他人'
+      : a.kind === 'scene'
+        ? '参考环境、光线与空间'
+        : '参考道具外观'
+  return '图' + number + '（' + [a.name, a.variant].filter(Boolean).join(' · ') + '）' + use + '。'
+}
+
 export function framePrompt(description: string, picked: Asset[]) {
-  const purpose = { character: '只参考人物长相和服饰', scene: '参考环境、光线与空间', prop: '参考道具外观' }
   return [
     '绘制一幅电影剧情首帧，抓住动作已经开始的瞬间，按起始景别与机位构图，给后续动作留出空间。',
-    ...picked.map(
-      (a, i) =>
-        '图' + (i + 1) + purpose[a.kind] + '（' + [a.name, a.variant].filter(Boolean).join(' · ') + '）',
-    ),
+    ...picked.map((a, i) => frameReferenceHint(a, i + 1)),
     description,
     '所有出镜人物自然融入同一场景。群像遵守队形和人数，避免复制同一张脸。不要照搬设定图的姿势或背景，不要三视图、展示架、拼贴、字幕、文字或水印。',
   ].join('\n')
@@ -87,8 +102,8 @@ export function planFrame(
               ? 'match the location, lighting, perspective and prop design. Stage the action described above.'
               : a.kind === 'character'
                 ? isGroup(a)
-                  ? 'use the costume and headwear on the group of distinct people, not a single portrait.'
-                  : 'preserve this character’s face, hair and costume.'
+                  ? 'match the face of one visible foreground member only. Share costume and headwear across the group, with distinct faces, ages and expressions. Preserve formation and scale.'
+                  : 'use the clear face for this character alone. Preserve eyes, nose, mouth, jaw, hair and costume. Do not transfer their face to anyone else.'
                 : 'preserve the appearance of this object.') +
             ' (' +
             a.name +
@@ -100,9 +115,12 @@ export function planFrame(
   return {
     prompt,
     picked,
-    key: ['klein-v2', input, ...picked.map(imageKey), ...(directed ? [fingerprint(current.frame)] : [])].join(
-      '/',
-    ),
+    key: [
+      picked.some((a) => a.kind === 'character') ? 'klein-v3-face/' + p.portrait : 'klein-v2',
+      input,
+      ...picked.map(imageKey),
+      ...(directed ? [fingerprint(current.frame)] : []),
+    ].join('/'),
   }
 }
 
@@ -121,7 +139,7 @@ export function autoFrameKey(p: Project, shot: Shot, instruction: string) {
 }
 
 export function needsAutoFrame(p: Project, shot: Shot, instruction: string): boolean {
-  if (!['comfyui', 'customVideo'].includes(mediaAgent(p, 'video').provider)) return false
+  if (!['comfyui', 'customVideo'].includes(shotVideoAgent(p, shot).provider)) return false
   if (!shot.firstFrame) return true
   return shot.autoFrameKey !== undefined && shot.autoFrameKey !== autoFrameKey(p, shot, instruction)
 }

@@ -126,6 +126,17 @@
 .snd-row input[type='range'] {
   accent-color: #dafc70;
 }
+.snd-keep label {
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+}
+.snd-keep input {
+  min-width: 70px;
+  width: min(26vw, 165px);
+}
+.snd-keep small {
+  flex: 1 1 240px;
+}
 .snd textarea,
 .snd select,
 .snd input[type='number'] {
@@ -188,6 +199,7 @@
 }
 .snd-effects small {
   grid-column: 2;
+  text-wrap: balance;
 }
 .snd-preview {
   background: #0c0d0f;

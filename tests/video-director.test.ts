@@ -43,6 +43,21 @@ function fixture() {
   return { p, shot, design }
 }
 
+test('奔跑提示强调连续蹬离和背景位移，区分慢运镜与明确要求的慢动作', async () => {
+  const { p, shot } = fixture()
+  p.agents.director = 'demo'
+  shot.description = '驯鹿在雪地上飞奔'
+  shot.camera = '低机位缓慢跟拍'
+  const fast = await directVideo(p, shot, [], '', signal)
+  assert.match(fast.frame, /腾空/)
+  assert.match(fast.motion, /全速疾跑/)
+  assert.match(fast.motion, /背景快速反向/)
+  assert.match((await directVideo(p, shot, [], '不要慢动作', signal)).motion, /全速疾跑/)
+  assert.doesNotMatch((await directVideo(p, shot, [], '用慢动作展示', signal)).motion, /全速疾跑/)
+  shot.videoPrompt = '停在雪地上，眨眼'
+  assert.doesNotMatch((await directVideo(p, shot, [], '', signal)).motion, /全速疾跑/)
+})
+
 test('仅把当镜可见资料发给导演，独立使用导演模型、思考强度和取消信号', async (t) => {
   const { p, shot, design } = fixture()
   const { mock } = t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {

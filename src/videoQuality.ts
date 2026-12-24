@@ -1,4 +1,7 @@
 import type { Shot } from './types.ts'
+import { actionBeats } from './actionBeats.ts'
+import { api } from './api.ts'
+import type { FrameMetrics } from './firstFrameReview.ts'
 
 export type QualityReport = {
   width: number
@@ -13,8 +16,23 @@ export type QualityReport = {
 type Face = { x: number; y: number; width: number; height: number }
 type Detector = { detect(input: HTMLCanvasElement): Promise<{ boundingBox: Face }[]> }
 type Frame = { time: number; gray: Uint8Array; dark: boolean; face?: Face & { detail: number } }
-const count = 12
 const size = 80
+
+function gridCount(shot: Shot) {
+  return actionBeats(shot).length ? 24 : 12
+}
+
+export function reviewTimes(shot: Shot) {
+  const measured = shot.quality?.duration
+  return gridTimes(
+    gridCount(shot),
+    measured && Number.isFinite(measured) && measured > 0 ? measured : shot.seconds,
+  )
+}
+function gridTimes(count: number, duration: number) {
+  const inset = Math.min(0.05, duration / (count * 2))
+  return Array.from({ length: count }, (_, i) => inset + ((duration - 2 * inset) * i) / (count - 1))
+}
 
 function canvas(width: number, height: number) {
   const element = document.createElement('canvas')
@@ -262,7 +280,8 @@ export async function inspectVideo(
   if (!video.size) return warn('视频文件为空，无法检查。')
   if (typeof document === 'undefined') return warn('当前环境无法解码视频，请手动检查原片。')
   const timer = new AbortController()
-  const clock = setTimeout(() => timer.abort(), 12_000)
+  const count = gridCount(shot)
+  const clock = setTimeout(() => timer.abort(), count * 1000)
   const stop = timer.signal
   const cancel = () => timer.abort()
   signal.addEventListener('abort', cancel, { once: true })
@@ -291,7 +310,7 @@ export async function inspectVideo(
     const scale = Math.min(1, 480 / Math.max(w, h))
     const width = Math.max(1, Math.round(w * scale)),
       height = Math.max(1, Math.round(h * scale))
-    const columns = h > w ? 4 : 3
+    const columns = count === 24 ? (h > w ? 6 : 4) : h > w ? 4 : 3
     const sheet = canvas(width * columns, (height + 20) * (count / columns))
     sheet.fillRect(0, 0, sheet.canvas.width, sheet.canvas.height)
     sheet.fillStyle = 'white'
@@ -300,9 +319,7 @@ export async function inspectVideo(
     const grid = canvas(size, size)
     const frames: Frame[] = []
     let model = detector()
-    const inset = Math.min(0.05, duration / (count * 2))
-    for (let i = 0; i < count; i++) {
-      const time = inset + ((duration - 2 * inset) * i) / (count - 1)
+    for (const [i, time] of gridTimes(count, duration).entries()) {
       await decode(media, 'seeked', stop, () => {
         media.currentTime = time
       })
@@ -347,5 +364,274 @@ export async function inspectVideo(
     if (url) URL.revokeObjectURL(url)
     player?.removeAttribute?.('src')
     player?.load?.()
+  }
+}
+
+type Box = FrameMetrics['faces'][number]
+
+// Size chooses the first foreground subjects only. At subsequent timestamps a
+// match has to be unique in BOTH directions, including against background faces.
+// A missing detection or ambiguous crossing ends the row; do not bridge gaps.
+function follow(box: Box, candidates: Box[]) {
+  const ranked = candidates
+    .map((other) => {
+      const sx = other.w / box.w,
+        sy = other.h / box.h
+      const dx = (2 * (box.x - other.x)) / (box.w + other.w)
+      const dy = (2 * (box.y - other.y)) / (box.h + other.h)
+      const cost = Math.hypot(dx, dy) + 0.35 * Math.abs(Math.log(sx * sy))
+      return { other, cost, compatible: Math.max(sx, sy, 1 / sx, 1 / sy) < 1.6 }
+    })
+    .sort((a, b) => a.cost - b.cost)
+  const [first, second] = ranked
+  if (!first?.compatible || first.cost > 1.1 || (second && second.cost - first.cost < 0.23)) return
+  return first.other
+}
+
+function trackFaces(samples: Box[][]) {
+  const first = samples.findIndex((boxes) => boxes.length > 0)
+  if (first < 0) return []
+  const area = (b: Box) => b.w * b.h
+  // An accidental head at the bottom edge may be much larger than the
+  // actual leads. Keep the interior pair in the strip, retaining the edge in the full view.
+  const central = samples[first].filter((b) => b.y + b.h / 2 < 0.98 && b.x > 0.08 && b.x < 0.92 && b.y > 0.07)
+  const initial = [...(central.length >= 2 ? central : samples[first])].sort((a, b) => area(b) - area(a))
+  const leads = initial
+    .filter((b) => area(b) >= 0.45 * area(initial[0]))
+    .slice(0, 3)
+    .sort((a, b) => a.x - b.x)
+  const rows = leads.map((b) => {
+    const row: (Box | undefined)[] = Array(samples.length).fill(undefined)
+    row[first] = b
+    for (let i = first + 1; i < samples.length; i++) {
+      const before = row[i - 1]!
+      const next = follow(before, samples[i])
+      if (!next || follow(next, samples[i - 1]) !== before) break
+      row[i] = next
+    }
+    return row
+  })
+  return rows.filter((row) => row.filter(Boolean).length >= 3)
+}
+
+// Optional, transient evidence for an authorised visual review only. The crop
+// times are a subset of the full-frame grid, which remains unchanged for lips.
+export async function faceTrackSheet(s: Shot, signal: AbortSignal): Promise<string | undefined> {
+  signal.throwIfAborted()
+  if (!s.video?.size || !s.characters.length || typeof document === 'undefined') return
+  const timeout = AbortSignal.any([signal, AbortSignal.timeout(10000)])
+  const started = performance.now()
+  const samples: { image: HTMLCanvasElement; time: number; boxes: Box[] }[] = []
+  let player: HTMLVideoElement | undefined
+  let url: string | undefined
+  try {
+    const media = document.createElement('video')
+    player = media
+    media.muted = true
+    media.preload = 'auto'
+    const source = URL.createObjectURL(s.video)
+    url = source
+    await decode(media, 'loadedmetadata', timeout, () => {
+      media.src = source
+    })
+    const { videoWidth: w, videoHeight: h, duration } = media
+    if (!Number.isFinite(duration) || duration <= 0 || Math.min(w, h) < 32) return
+    const scale = Math.min(1, 1280 / Math.max(w, h))
+    const width = Math.round(w * scale),
+      height = Math.round(h * scale)
+    const times = gridTimes(gridCount(s), duration)
+    for (let i = 0; i < 6; i++) {
+      // Prefer an already usable strip on a busy PC over losing all earlier
+      // face crops while waiting for an additional CPU detector process.
+      if (i >= 3 && performance.now() - started > 7500) break
+      const time = times[Math.round(((times.length - 1) * i) / 5)]
+      await decode(media, 'seeked', timeout, () => {
+        media.currentTime = time
+      })
+      timeout.throwIfAborted()
+      if (media.error || media.readyState < 2) return
+      const frame = canvas(width, height)
+      frame.drawImage(media, 0, 0, width, height)
+      const measured = await api<FrameMetrics>(
+        'face-match',
+        {
+          frame: frame.canvas.toDataURL('image/jpeg', 0.92),
+          inspectFrame: true,
+        },
+        timeout,
+      )
+      timeout.throwIfAborted()
+      if (measured.width !== width || measured.height !== height) return
+      const boxes = measured.faces.filter(
+        (b) => b.confidence >= 0.8 && Math.min(b.w * width, b.h * height) >= 20,
+      )
+      samples.push({ image: frame.canvas, time, boxes })
+      if (i === 2 && !samples.some((sample) => sample.boxes.length)) return
+    }
+    const rows = trackFaces(samples.map((sample) => sample.boxes))
+    if (!rows.length) return
+    const cell = 208,
+      line = cell + 24
+    const sheet = canvas(cell * samples.length, line * rows.length)
+    sheet.fillRect(0, 0, sheet.canvas.width, sheet.canvas.height)
+    sheet.fillStyle = 'white'
+    sheet.font = '15px sans-serif'
+    for (const [r, row] of rows.entries())
+      for (const [i, b] of row.entries()) {
+        if (!b) continue
+        const { image, time } = samples[i]
+        const side = Math.min(width, height, 1.32 * Math.max(b.w * width, b.h * height))
+        const x = Math.max(0, Math.min(width - side, b.x * width - side / 2))
+        const y = Math.max(0, Math.min(height - side, b.y * height - side / 2))
+        sheet.drawImage(image, x, y, side, side, i * cell, r * line, cell, cell)
+        sheet.fillText(
+          'F' + (r + 1) + '  ' + time.toFixed(2) + ' s  ' + Math.round(b.w * width) + ' px',
+          i * cell + 5,
+          (r + 1) * line - 6,
+        )
+      }
+    const jpeg = sheet.canvas.toDataURL('image/jpeg', 0.92)
+    if (jpeg.startsWith('data:image/jpeg;base64,')) return jpeg
+  } catch {
+    signal.throwIfAborted()
+    // No detector, timeout or failed decode: fall back to the original grid.
+  } finally {
+    for (const sample of samples) sample.image.width = sample.image.height = 0
+    if (url) URL.revokeObjectURL(url)
+    player?.removeAttribute?.('src')
+    player?.load?.()
+  }
+}
+
+import { shotTimeline } from './shotTimeline.ts'
+import { playable } from './sound.ts'
+
+// Use measured phrase times, never the full-shot estimate for an unmeasured take.
+// Keep each silent sample strictly inside its gap, including between repeated cries.
+export function lipCheckpoints(s: Shot) {
+  const dub = s.dubbing
+  if (!dub?.timeline?.length || dub.narration) return []
+  const ranges = dub.timeline
+    .flatMap((line) => {
+      if (line.offscreen) return []
+      const phrases = line.phrases?.length ? line.phrases : line.words?.length || !line.phrases ? [line] : []
+      return phrases
+        .filter(
+          ({ start, end }) =>
+            Number.isFinite(start) &&
+            Number.isFinite(end) &&
+            start >= 0 &&
+            end <= s.seconds &&
+            end - start >= 0.05,
+        )
+        .map(({ start, end }) => ({ speaker: line.name, start, end }))
+    })
+    .sort((a, b) => a.start - b.start)
+  const ms = (t: number) => Number(t.toFixed(3))
+  let lastEnd = 0
+  const rows = ranges.flatMap(({ speaker, start, end }, i) => {
+    const prev = lastEnd
+    lastEnd = Math.max(lastEnd, end)
+    const next = ranges[i + 1]?.start ?? s.seconds
+    if (start < prev || next < end) return []
+    const before = start - prev >= 0.05 ? [ms(start - Math.min(0.15, (start - prev) / 2))] : []
+    const during = (end - start < 0.2 ? [0.5] : [0.2, 0.5, 0.8]).map((f) => ms(start + f * (end - start)))
+    const gap = next - end
+    const after =
+      gap < 0.05
+        ? []
+        : gap < 0.25
+          ? [ms(end + gap / 2)]
+          : [ms(end + 0.09), ms(end + Math.min(0.56, gap - 0.04))]
+    return [{ speaker, start: ms(start), end: ms(end), before, during, after }]
+  })
+  // Bound the JPEG, but still cover the last phrase on a busy timeline.
+  return rows.length <= 4 ? rows : [rows[0], rows[1], rows.at(-2)!, rows.at(-1)!]
+}
+
+// Keep the regular grid unchanged: lip localization depends on uniform sample spacing.
+export async function boundarySheet(prev: Shot | undefined, s: Shot, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const previous =
+    prev &&
+    !prev.videoOutdated &&
+    prev.videoSource !== 'demo' &&
+    (!prev.takeState || prev.takeState === 'approved')
+      ? playable(prev)
+      : undefined
+  const { actions, speech } = shotTimeline(s)
+  const checks = lipCheckpoints(s)
+  const points = [
+    ...actions.flatMap((a) => (a.end ? [a.start, a.end] : [a.start])),
+    ...(s.dubbing?.timeline ? [] : speech).filter((t) => !t.offscreen).flatMap((t) => [t.start, t.end]),
+  ]
+  if (!s.video || (!previous && !points.length && !checks.length)) return
+  const times = Array.from(new Set(points.map((x) => Math.round(x * 16) / 16)))
+    .slice(0, 6)
+    .sort((a, b) => a - b)
+  const timeout = AbortSignal.any([signal, AbortSignal.timeout(checks.length ? 24000 : 12000)])
+  const width = checks.length ? 286 : 240,
+    height = checks.length ? 372 : 288
+  const columns = checks.length ? 6 : 3
+  const rows = Math.ceil((3 * (times.length + (previous ? 2 : 0))) / columns) + checks.length
+  try {
+    const sheet = canvas(columns * width, rows * height)
+    sheet.fillRect(0, 0, sheet.canvas.width, sheet.canvas.height)
+    sheet.fillStyle = 'white'
+    sheet.font = '15px sans-serif'
+    let index = 0
+    async function strip(blob: Blob, tail: boolean) {
+      const el = document.createElement('video'),
+        url = URL.createObjectURL(blob)
+      el.muted = true
+      el.preload = 'auto'
+      try {
+        await decode(el, 'loadedmetadata', timeout, () => {
+          el.src = url
+        })
+        const scale = Math.min(width / el.videoWidth, (height - 22) / el.videoHeight)
+        const w = scale * el.videoWidth,
+          h = scale * el.videoHeight
+        const cell = async (t: number, label: string) => {
+          const at = Math.min(el.duration - 0.005, Math.max(0.001, t))
+          if (el.currentTime !== at || el.readyState < 2)
+            await decode(el, 'seeked', timeout, () => {
+              el.currentTime = at
+            })
+          if (el.readyState < 2 || el.error) throw Error()
+          const x = (index % columns) * width,
+            y = Math.floor(index / columns) * height
+          sheet.drawImage(el, x + (width - w) / 2, y, w, h)
+          sheet.fillText(label + ' ' + at.toFixed(3) + ' s', x + 6, y + height - 5)
+          index++
+        }
+        const centers = tail ? [el.duration - 0.25] : [...(previous ? [0.25] : []), ...times]
+        for (const [row, mid] of centers.entries()) {
+          const cut = tail || (!!previous && row === 0)
+          const step = cut ? 0.24 : 1 / 16
+          for (const t of [mid - step, mid, mid + step]) await cell(t, tail ? 'OUT' : cut ? 'IN' : 'AT')
+        }
+        if (!tail)
+          for (const [i, check] of checks.entries()) {
+            index = Math.ceil(index / columns) * columns
+            for (const phase of ['before', 'during', 'after'] as const)
+              for (const t of check[phase]) {
+                // A truncated clip cannot supply the planned timestamp.
+                if (t > el.duration - 0.005) throw Error()
+                await cell(t, 'V' + (i + 1) + ' ' + phase)
+              }
+          }
+      } finally {
+        el.removeAttribute('src')
+        el.load()
+        URL.revokeObjectURL(url)
+      }
+    }
+    if (previous) await strip(previous, true)
+    await strip(s.video, false)
+    return sheet.canvas.toDataURL('image/jpeg', 0.86)
+  } catch {
+    signal.throwIfAborted()
+    return
   }
 }

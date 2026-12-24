@@ -99,7 +99,7 @@ def status(verify=False):
     return True, "Kokoro v1.0 中英文音色已就绪，使用本机 CPU。"
 
 
-def load_model():
+def load_model(extra_lexicon):
     import sherpa_onnx as so
 
     def files(*names):
@@ -107,7 +107,7 @@ def load_model():
 
     model = so.OfflineTtsKokoroModelConfig(
         model=files("model.onnx"), voices=files("voices.bin"), tokens=files("tokens.txt"),
-        lexicon=files("lexicon-zh.txt", "lexicon-us-en.txt"),
+        lexicon=files("lexicon-zh.txt", "lexicon-us-en.txt", extra_lexicon),
     )
     config = so.OfflineTtsConfig(
         model=so.OfflineTtsModelConfig(kokoro=model, num_threads=4, provider="cpu"),
@@ -135,7 +135,9 @@ def synthesize(tts, text, sid, output_path):
     if sid not in SPEAKERS or output_path.exists():
         raise ValueError("请选择有效音色和新文件。")
     pcm = array("h")
-    for part in fragments(text):
+    # Embedded dashes can turn two English words into one unknown token.
+    spoken = re.sub(r"(?<=[a-zA-Z])[—–]+", ", ", text)
+    for part in fragments(spoken):
         audio = tts.generate(text=part, sid=sid, speed=1.0)
         samples = audio.samples
         if audio.sample_rate != 24000 or not len(samples) or not any(samples):
@@ -193,7 +195,17 @@ def main():
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
     args = request()
-    duration = synthesize(load_model(), *args)
+    # The bundled bilingual lexicon silently skips these common names and
+    # interjections. Keep additions separate from the verified model files.
+    with tempfile.TemporaryDirectory(dir=args[2].parent) as tmp:
+        extra = Path(tmp) / "supplement.txt"
+        extra.write_text(
+            "santa s ˈ æ n t ə\nclaus k l ˈ ɔ z\n"
+            "hehe h i h ˈ i\nhee h ˈ i\nwoah w ˈ O\n"
+            "awoo ɑ w ˈ u\naah ˈ ɑ ɑ\naaaah ˈ ɑ ɑ ɑ\n",
+            encoding="utf-8",
+        )
+        duration = synthesize(load_model(extra), *args)
     print(json.dumps(dict(ok=True, seconds=duration)))
     return 0
 

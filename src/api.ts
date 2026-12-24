@@ -9,6 +9,7 @@ export type ApiSection = 'imageApi' | 'videoApi'
 export type Connections = {
   desktop?: boolean
   media?: {
+    frameInspector?: boolean
     antigravityImage?: boolean
     codexImage?: boolean
     comfyui?: ComfyStatus

@@ -193,7 +193,27 @@ async function download(path, size, hash, source) {
 assert.equal(process.platform, 'win32')
 const mode = process.argv[2] ?? 'video'
 const { imageFiles } = await import('./comfy-image-files.mjs')
+const soundVideoFiles = [
+  encoder,
+  video14Files[3],
+  [
+    'audio_encoders/wav2vec2_large_english_fp16.safetensors',
+    630997322,
+    'f0017a43ea57ef6b3d4866be607844bbd8cada6d30966f7d70044ed0d63d3f9e',
+  ],
+  [
+    'loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors',
+    1226977424,
+    '698321cb86bd30c4af06c9b84e656a1048c8cb54e06d50694536fb5de37fde41',
+  ],
+  [
+    'diffusion_models/wan2.2_s2v_14B_fp8_scaled.safetensors',
+    16394832474,
+    '140e75af5534ac3d91e710d9df756f7032addd64b341ba2c1c70e3e6da9aa216',
+  ],
+]
 const groups = {
+  s2v: soundVideoFiles,
   runtime: [],
   video: videoFiles,
   '14b': video14Files,
@@ -246,7 +266,12 @@ for (const f of files) {
   await mkdir(dirname(file), { recursive: true })
   await rename(join(cache, 'verified', name), file)
 }
-if (mode === 'runtime') console.log('ComfyUI 便携版运行环境已就绪。')
+if (mode === 's2v') {
+  const { buildWanDeltas } = await import('./wan-s2v-weights.mjs')
+  await buildWanDeltas(models)
+}
+if (mode === 's2v') console.log('Wan 2.2 S2V 14B、Wav2Vec2 和 4 步适配器已校验。请刷新本机接入。')
+else if (mode === 'runtime') console.log('ComfyUI 便携版运行环境已就绪。')
 else if (mode === 'lightx2v') console.log('A14B 与 LightX2V 4 步加速组件已校验。请在模型接入中刷新状态。')
 else if (mode === '14b') console.log('Wan 2.2 I2V A14B Q4_K_M 安装完成。请在队列空闲时重启本机 ComfyUI。')
 else console.log(mode === 'video' ? 'ComfyUI 与 Wan 2.2 5B 安装完成。' : 'ComfyUI 图片模型安装完成。')

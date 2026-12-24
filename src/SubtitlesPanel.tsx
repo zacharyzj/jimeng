@@ -23,7 +23,7 @@ export function SubtitlesPanel({ episode, shot, disabled, save }: Props) {
 
   function update(patch?: SubtitleEdit) {
     const shots = { ...settings.shots }
-    if (patch) shots[shot.id] = { ...edit, ...patch }
+    if (patch) shots[shot.id] = { ...edit, cues: undefined, ...patch }
     else {
       delete shots[shot.id]
       setDraft(undefined)

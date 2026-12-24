@@ -4,8 +4,8 @@ import { castVoices, speechRequest, voiceVersion } from './dubbingVoice.ts'
 import { readDataURL } from './importFiles.ts'
 import type { Project } from './types.ts'
 
-export type DialogueLine = { name: string; text: string; offscreen: boolean }
-type VoicedLine = DialogueLine & { voice: string }
+export type DialogueLine = { name: string; text: string; offscreen: boolean; note?: string }
+type VoicedLine = DialogueLine & { voice: string; instructed?: boolean }
 export type TimedLine = VoicedLine & { start: number; end: number; voiceVersion: string }
 
 const note = /【[^】]*】|\[[^\]]*\]|（[^）]*）|\([^)]*\)/g
@@ -14,11 +14,11 @@ const direction =
 const silence =
   /^(?:[-—…]+|无(?:台词|对白|对话|旁白|人声|声音|声)?|没有(?:对白|台词|对话)|静默|沉默|仅(?:环境音|音效|音乐|背景音)|无声镜头|none|null|n\/a|no (?:dialogue|speech|lines)|silence)[。.!！\s]*$/i
 const narration =
-  /旁白|画外[音声]?|内心(?:独白|音|声)|心声|独白|\b(?:narrator|narration|voice[- ]?over|off[- ]?screen|V\.?O|O\.?S)\b\.?/i
+  /旁白|画外[音声]?|内心(?:独白|音|声|活动)|心理活动|心声|独白|\b(?:narrator|narration|voice[- ]?over|off[- ]?screen|V\.?O|O\.?S)\b\.?/i
 
 // Prefer names on this shot. After a sentence boundary also accept guest speakers
 // without assets. Keep times like 10:30 and unlabelled dialogue intact.
-export function parseDialogue(text: string, names: string[]): DialogueLine[] {
+export function parseDialogue(text: string, names: string[], withNotes = false): DialogueLine[] {
   const cast = new Map(names.filter((name) => name.trim()).map((name) => [voiceKey(name), name.trim()]))
   const single = cast.size === 1 ? [...cast.values()][0] : ''
   const lines: DialogueLine[] = []
@@ -42,20 +42,25 @@ export function parseDialogue(text: string, names: string[]): DialogueLine[] {
       const offscreen = narration.test(label) || narration.test(leading)
       const speaker = bare.replace(narration, '').trim() || bare
       const name = cast.get(voiceKey(speaker)) ?? (speaker || (offscreen ? '' : single))
-      lines.push({ name, text: words, offscreen })
+      const directionNote = withNotes ? (label + ' ' + phrase).match(note)?.join(' ') : undefined
+      lines.push({ name, text: words, offscreen, ...(directionNote ? { note: directionNote } : {}) })
     }
-    for (const { index } of row.matchAll(/[：:](?!\/\/)/g)) {
+    // Punctuation in stage directions and translations is not a speaker
+    // boundary. Keep UTF-16 offsets so the original notes still identify VO.
+    const boundaries = row.replace(note, (s) => '_'.repeat(s.length))
+    for (const { index } of boundaries.matchAll(/[：:](?!\/\/)/g)) {
       if (/\d/.test(row[index - 1]) && /\d/.test(row[index + 1])) continue
       const before = row.slice(from, index).trimEnd()
       // A space can introduce a known name inside a line even without punctuation.
       // Do not eat the words before the name, especially in English dialogue.
-      const suffix = before.match(
-        /(?:^|(?<=[\s。!?！？…；;|/”"」』，,]))([\p{L}【\[(（][^:：。!?！？…；;|/”"」』，,]{0,55})$/u,
-      )
+      const suffix = boundaries
+        .slice(from, from + before.length)
+        .match(/(?:^|(?<=[\s。!?！？…；;|/”"」』，,]))([\p{L}【\[(（][^:：。!?！？…；;|/”"」』，,]{0,55})$/u)
       if (!suffix) continue
-      let header = suffix[1]
+      const original = before.slice(-suffix[1].length)
+      let header = original
       for (const part of suffix[1].matchAll(/\s+(?=\S)/g)) {
-        const tail = suffix[1].slice(part.index + part[0].length)
+        const tail = original.slice(part.index + part[0].length)
         const name = tail.replace(note, '').trim()
         if (!cast.has(voiceKey(name)) && !direction.test(name) && !narration.test(name)) continue
         header = tail
@@ -169,6 +174,7 @@ export async function dubTurns(
   seconds: number,
   signal: AbortSignal,
   progress: (done: number, total: number) => void,
+  instruct?: (line: DialogueLine) => string,
 ): Promise<{ audio: Blob; turns: TimedLine[] }> {
   signal.throwIfAborted()
   if (!lines.length || lines.length > 24) throw Error('每个镜头请提供 1 至 24 段对白。')
@@ -181,7 +187,7 @@ export async function dubTurns(
   for (const line of lines) {
     signal.throwIfAborted()
     const profile = cast.get(line.voice)?.profile
-    const request = await speechRequest(line.voice, profile, line.text, readDataURL)
+    const request = await speechRequest(line.voice, profile, line.text, readDataURL, instruct?.(line))
     signal.throwIfAborted()
     const data = await api('sound', request, signal)
     signal.throwIfAborted()
@@ -195,7 +201,11 @@ export async function dubTurns(
           (used / rate).toFixed(2) +
           ' 秒，超过本镜时长。请精简台词或延长镜头。',
       )
-    parts.push({ line, version: voiceVersion(line.voice, profile), samples })
+    parts.push({
+      line: 'instruct' in request && request.instruct ? { ...line, instructed: true } : line,
+      version: voiceVersion(line.voice, profile),
+      samples,
+    })
     progress(parts.length, lines.length)
   }
   signal.throwIfAborted()

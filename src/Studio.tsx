@@ -22,6 +22,7 @@ import {
 import { emptyEpisode, labels, makeProject, presets, ratios, stage } from './project.ts'
 import { InspirationDialog } from './InspirationDialog.tsx'
 import { readReference, readScript } from './importFiles.ts'
+import { readCut } from './cutImport.ts'
 import { importScript } from './skills.ts'
 import { CheckBadge, Modal, Pop } from './ui.tsx'
 import { Agents, SceneOption } from './Agents.tsx'
@@ -219,7 +220,8 @@ export function Studio({
   const [count, setCount] = useState('3')
   const [defaults, setAgents] = useState(loadAgentDefaults)
   const { agents, agentOptions, mediaAgents, simpleScenes } = defaults
-  const localVideo = mediaAgents.video.provider === 'comfyui'
+  const localVideo =
+    mediaAgents.video.provider === 'comfyui' || mediaAgents.premiumVideo?.provider === 'comfyui'
   const [saveFailed, setSaveFailed] = useState(false)
   function changeAgents(settings: AgentSettings) {
     setAgents(settings)
@@ -232,6 +234,7 @@ export function Studio({
   }
   const [dialog, setDialog] = useState<'styles' | 'custom' | 'settings' | 'sample' | null>(null)
   const file = useRef<HTMLInputElement>(null)
+  const cutFile = useRef<HTMLInputElement>(null)
   const area = useRef<HTMLTextAreaElement>(null)
   const writing = mode === 'new'
   const validBrief = !!audience.trim() && Number.isInteger(+count) && +count >= 1 && +count <= 100
@@ -239,6 +242,19 @@ export function Studio({
   function choose(s: Style) {
     setStyle(s)
     setDialog(null)
+  }
+  async function importCut(input: HTMLInputElement) {
+    const cut = input.files?.[0]
+    input.value = ''
+    if (!cut || loading) return
+    setLoading(true)
+    try {
+      create(await readCut(cut, defaults), false)
+    } catch (err) {
+      notify(message(err))
+    } finally {
+      setLoading(false)
+    }
   }
   async function load(list: FileList) {
     // FileList is live. Keep the files before resetting the input or leaving a drop event.
@@ -561,9 +577,26 @@ export function Studio({
         <section className="shelf">
           <div className="row spread">
             <h2>最近项目</h2>
-            <button className="soft" onClick={library}>
-              查看全部 <ChevronRight size={14} />
-            </button>
+            <div className="row wrap">
+              <input
+                ref={cutFile}
+                type="file"
+                hidden
+                accept=".muxucut"
+                onChange={(e) => void importCut(e.currentTarget)}
+              />
+              <button
+                className="soft"
+                disabled={loading}
+                title="将 .muxucut 另存为新项目，保留原项目"
+                onClick={() => cutFile.current?.click()}
+              >
+                <FileUp size={14} /> 导入成片工程
+              </button>
+              <button className="soft" onClick={library}>
+                查看全部 <ChevronRight size={14} />
+              </button>
+            </div>
           </div>
           {projects.length ? (
             <ProjectList projects={projects.slice(0, 6)} open={open} remove={remove} />

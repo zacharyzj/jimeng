@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,8 @@ JOBS = LOCAL / "jobs"
 COMFY = LOCAL / "ComfyUI_windows_portable" / "ComfyUI"
 MODELS = COMFY / "models"
 LABELS = {"deflicker": "减闪", "interpolate": "RIFE", "upscale": "Real-ESRGAN"}
+EFFECTS = {"restoreFaces": "KEEP 修脸", **LABELS}
+KEEP_MISSING = "KEEP 修脸未就绪，请运行 npm run local:keep。"
 WEIGHTS = {
     "interpolate": (
         "frame_interpolation/rife_v4.26.safetensors", 22674688,
@@ -69,6 +72,17 @@ def install(name):
     part.rename(target)
 
 
+def keep_available():
+    # The separately installed, optional model must not break existing effects.
+    if not (SCRIPTS / "keep_faces.py").is_file():
+        return False
+    try:
+        from keep_faces import ready
+        return ready() is True
+    except Exception:
+        return False
+
+
 def status():
     def present(*modules):
         return all(importlib.util.find_spec(name) is not None for name in modules)
@@ -77,17 +91,20 @@ def status():
     gpu = base and present("torch", "comfy")
     nodes = COMFY / "comfy_extras"
     state = {
+        "restoreFaces": base and present("torch") and keep_available(),
         "deflicker": base and present("scipy", "deflicker"),
         "interpolate": gpu and (nodes / "nodes_frame_interpolation.py").is_file(),
         "upscale": gpu and present("spandrel") and (nodes / "nodes_upscale_model.py").is_file(),
     }
     for name, (rel, *_) in WEIGHTS.items():
         state[name] = state[name] and verified(MODELS / rel, name)
-    ready = "、".join(label for name, label in LABELS.items() if state[name])
+    ready = "、".join(label for name, label in EFFECTS.items() if state[name])
     missing = "、".join(label for name, label in LABELS.items() if not state[name])
     detail = f"已就绪：{ready}。" if ready else ""
     if missing:
         detail += f"缺少{missing}，请运行 npm run local:postprocess。"
+    if not state["restoreFaces"]:
+        detail += "如需 KEEP 修脸，请运行 npm run local:keep。"
     return dict(state, ready=bool(ready), detail=detail)
 
 
@@ -108,9 +125,14 @@ def read_request():
         req = json.loads(sys.stdin.buffer.read(8192).decode("utf-8-sig"))
     except ValueError:
         raise JobError("无法读取后处理参数。")
-    if not isinstance(req, dict) or any(type(req.get(k, False)) is not bool for k in LABELS):
+    if not isinstance(req, dict) or any(type(req.get(k, False)) is not bool for k in EFFECTS):
         raise JobError("后处理参数无效。")
-    enabled = {k for k in LABELS if req.get(k)}
+    enabled = {k for k in EFFECTS if req.get(k)}
+    strength = req.get("faceStrength", 0.6)
+    if type(strength) not in (float, int) or not 0.1 <= strength <= 1:
+        raise JobError("KEEP 修复强度应在 0.1 至 1 之间。")
+    if "faceStrength" in req and "restoreFaces" not in enabled:
+        raise JobError("请先启用 KEEP 修脸再选择修复强度。")
     if not enabled:
         raise JobError("请至少选择一项后处理。")
     src = job_path(req.get("input"), {".mp4", ".webm", ".mov"})
@@ -118,9 +140,11 @@ def read_request():
     if not src.is_file() or dst.exists():
         raise JobError("未找到源视频，或目标文件已存在。")
     state = status()
+    if "restoreFaces" in enabled and not state["restoreFaces"]:
+        raise JobError(KEEP_MISSING)
     if any(not state[k] for k in enabled):
         raise JobError(state["detail"])
-    return src, dst, enabled
+    return src, dst, enabled, strength
 
 
 def main():
@@ -155,7 +179,7 @@ def main():
         else:
             detail = "视频后处理失败，请检查源视频、可用空间和本机组件。"
         if args.mode == "status":
-            emit(ready=False, deflicker=False, upscale=False, interpolate=False, detail=detail)
+            emit(ready=False, restoreFaces=False, deflicker=False, upscale=False, interpolate=False, detail=detail)
         else:
             emit(ok=False, detail=detail)
         return 1
@@ -272,6 +296,14 @@ def encode_audio(source, target, stream, offset, duration):
         target.mux(packet)
 
 
+def restored_frames(source, w, h):
+    # The lossless FFV1 intermediate uses RGB. Convert to HD video only once.
+    for frame in source.decode(video=0):
+        if (frame.width, frame.height) != (w, h):
+            raise JobError("KEEP 修脸后画面尺寸发生变化。")
+        yield frame.reformat(format="yuv420p", dst_colorspace="ITU709")
+
+
 def render(src, picture, output, enabled, metadata):
     import av
 
@@ -280,7 +312,8 @@ def render(src, picture, output, enabled, metadata):
         w, h = w * 2, h * 2
     if "interpolate" in enabled:
         fps *= 2
-    process = bool(enabled & WEIGHTS.keys())
+    native = bool(enabled & WEIGHTS.keys())
+    process = native or ("restoreFaces" in enabled and "deflicker" not in enabled)
     count = 0
     with (av.open(str(src)) as original, av.open(str(picture)) as source,
           av.open(str(output), "w", options={"movflags": "+faststart"}) as target):
@@ -299,9 +332,12 @@ def render(src, picture, output, enabled, metadata):
             audio = target.add_stream("aac", rate=48000, layout="mono" if channels == 1 else "stereo")
             audio.bit_rate = 192000
         if process:
-            for frame in native_frames(source, enabled):
+            frames = native_frames(source, enabled) if native else restored_frames(source, w, h)
+            for frame in frames:
                 if count >= fps * 60.1:
                     raise JobError("每个待处理镜头最长 60 秒。")
+                # Matroska timestamps are normally in milliseconds, not frame indices.
+                frame.time_base = 1 / fps
                 frame.pts = count
                 for packet in video.encode(frame):
                     target.mux(packet)
@@ -316,22 +352,68 @@ def render(src, picture, output, enabled, metadata):
                     count += 1
         if not count:
             raise JobError("未解码出有效视频画面。")
+        if "restoreFaces" in enabled:
+            expected = original.streams.video[0].frames * (2 if "interpolate" in enabled else 1)
+            if expected and count != expected:
+                raise JobError("KEEP 修脸前后帧数不匹配。")
         if audio is not None:
             encode_audio(original, target, audio, offset, count / fps)
     return dict(seconds=round(count / float(fps), 6), width=w, height=h, fps=float(fps))
 
 
-def enhance(src, dst, enabled):
+def restore(src, dst, strength):
+    try:
+        from keep_faces import restore_video
+        report = restore_video(src, dst, strength)
+    except Exception as exc:
+        if "out of memory" in str(exc).lower():
+            raise
+        raise JobError("KEEP 修脸失败，请检查本机模型、可用空间和视频素材。") from exc
+    fields = ("tracks", "frames", "faces", "skipped")
+    if not isinstance(report, dict) or any(type(report.get(k)) is not int or report[k] < 0 for k in fields):
+        raise JobError("KEEP 未返回有效的人脸修复报告。")
+    return {k: report[k] for k in fields}
+
+
+def enhance(src, dst, enabled, strength=0.6):
     metadata = info(src)
     dst.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dst.parent) as temp:
         picture = src
+        report = None
+        output = Path(temp) / "enhanced.mp4"
+        if "restoreFaces" in enabled:
+            repaired = Path(temp) / "faces.mkv"
+            report = restore(src, repaired, strength)
+            if report["frames"]:
+                if not repaired.is_file() or info(repaired)[:2] != metadata[:2]:
+                    raise JobError("KEEP 未输出与原片尺寸一致的中间视频。")
+                picture = repaired
+            elif enabled == {"restoreFaces"} and src.suffix.lower() == ".mp4":
+                # With no usable track, keep an MP4 byte-for-byte, including audio.
+                import av
+                w, h, fps, _ = metadata
+                with av.open(str(src)) as original:
+                    count = original.streams.video[0].frames
+                if count and count <= fps * 60.1:
+                    shutil.copyfile(src, output)
+                    output.rename(dst)
+                    return dict(width=w, height=h, fps=float(fps), seconds=round(count / float(fps), 6),
+                                faceReport=report)
         if "deflicker" in enabled:
             from deflicker import stabilize_video
-            picture = Path(temp) / "stable.mp4"
-            stabilize_video(src, picture)
-        output = Path(temp) / "enhanced.mp4"
+            # KEEP and stabilization are silent stages. Avoid another H.264
+            # generation if RIFE or Real-ESRGAN will encode the final frames.
+            lossless = report is not None and bool(enabled & WEIGHTS.keys())
+            stable = Path(temp) / ("stable.mkv" if lossless else "stable.mp4")
+            if lossless:
+                stabilize_video(picture, stable, lossless=True)
+            else:
+                stabilize_video(picture, stable)
+            picture = stable
         result = render(src, picture, output, enabled, metadata)
+        if report is not None:
+            result["faceReport"] = report
         output.rename(dst)
     return result
 

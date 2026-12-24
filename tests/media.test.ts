@@ -7,11 +7,14 @@ import { emptyEpisode, makeProject, presets } from '../src/project.ts'
 import {
   comfyVideoIssue,
   defaultVideoAgent,
+  h3Model,
+  h3AudioStatus,
   mediaAgent,
   mediaChoices,
   mediaReady,
   mediaSummary,
   restoredMediaAgents,
+  wanAcceleration,
 } from '../src/media.ts'
 
 const connections: Connections = {
@@ -335,7 +338,7 @@ test('旧服务顶层状态仅适用于默认 5B，A14B 必须显式就绪', () 
   const local = mediaChoices('video', old).find((c) => c.provider === 'comfyui')!
   assert.deepEqual(
     local.models.map((m) => m.id),
-    ['wan2.2-ti2v-5b', wan14.model],
+    ['wan2.2-ti2v-5b', wan14.model, 'wan2.2-s2v-14b-fp8', 'minimax-h3-i2v-int8'],
   )
   assert.ok(mediaReady(defaultVideoAgent(), 'video', old))
   assert.ok(mediaReady({ provider: 'comfyui' }, 'video', old))
@@ -343,6 +346,134 @@ test('旧服务顶层状态仅适用于默认 5B，A14B 必须显式就绪', () 
   assert.match(comfyVideoIssue(comfyui, wan14.model), /A14B.*未就绪/)
   assert.match(mediaSummary(wan14, 'video', old), /Wan 2.2 I2V A14B Q4_K_M · 720p/)
   assert.doesNotMatch(mediaSummary({ ...wan14, model: 'unknown' }, 'video', old), /5B|A14B/)
+})
+
+const h3 = { provider: 'comfyui', model: h3Model.id, resolution: '480p' } as const
+test('MiniMax H3 单镜沿用种子，只提交文字和一张首帧，保留镜头的 Wan 专属控制', async (t) => {
+  const firstFrame = 'data:image/png;base64,AQ=='
+  const shot = {
+    id: 's',
+    scene: '雪坡',
+    description: '橘猫滑雪',
+    camera: '跟拍',
+    dialogue: '',
+    characters: ['橘猫'],
+    seconds: 3,
+    firstFrame,
+    lightx2v: true,
+    wanEndFrame: 'data:image/png;base64,Ag==',
+    s2v: { pose: new Blob(['prior']), speechStrength: 1 },
+  }
+  const p = makeProject({
+    title: 'H3',
+    prompt: '',
+    audience: '',
+    ratio: '9:16',
+    style: presets[0],
+    agents: { writer: 'demo', analyst: 'demo', director: 'demo' },
+    references: [],
+    episodes: [{ ...emptyEpisode(), shots: [shot] }],
+  })
+  p.mediaAgents = { image: { provider: 'demo' }, video: { ...h3, resolution: '576p', lightx2v: true } }
+  p.wanRouting = true
+  let saved = false
+  const { mock } = t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
+    assert.equal(path, '/api/video')
+    assert.ok(saved)
+    const data = JSON.parse(String(init.body))
+    assert.equal(data.model, h3.model)
+    assert.equal(data.resolution, '576p')
+    assert.equal(data.localRun.seed, 9043)
+    assert.match(data.prompt, /橘猫/)
+    assert.deepEqual(data.refs, [{ type: 'image', name: '镜头首帧', data: firstFrame }])
+    for (const key of ['lightx2v', 's2v', 'wanEnd', 'speech', 'h3Speech', 'pose', 'motion'])
+      assert.ok(!(key in data), key)
+    return Response.json({ error: '测试结束' }, { status: 400 })
+  })
+  await assert.rejects(
+    perform(
+      p,
+      {
+        action: 'video',
+        index: 0,
+        id: 's',
+        label: 'H3',
+        durable: true,
+        localModel: h3.model,
+        localSeed: 9043,
+      },
+      '',
+      new AbortController().signal,
+      {
+        onLocalRun: async (s) => {
+          assert.equal(s.pendingRun?.model, h3.model)
+          assert.equal(s.pendingRun?.resolution, '576p')
+          assert.equal(s.pendingRun?.seed, 9043)
+          assert.equal(s.s2v?.pose, shot.s2v.pose)
+          assert.equal(s.wanEndFrame, shot.wanEndFrame)
+          saved = true
+        },
+      },
+    ),
+    /测试结束/,
+  )
+  assert.equal(mock.callCount(), 1)
+})
+
+test('MiniMax H3 保留三档分辨率，不继承 Wan 采样或服务状态', () => {
+  const old = { ...connections, media: { comfyui: { ready: true, detail: '旧版仅有 Wan' } } }
+  assert.equal(mediaReady(h3, 'video', old), false)
+  assert.match(comfyVideoIssue({ ...old.media.comfyui, canStartH3: true }, h3.model), /启动.*H3/)
+  const local = {
+    ...connections,
+    media: {
+      comfyui: {
+        ready: false,
+        detail: '未安装 Wan',
+        videos: { [h3.model]: { ready: true, detail: 'H3 可用' } },
+      },
+    },
+  }
+  const options = mediaChoices('video', local).find((c) => c.provider === 'comfyui')!
+  assert.equal(options.ready, true)
+  assert.deepEqual(options.models.find((m) => m.id === h3.model)?.resolutions, ['480p', '576p', '720p'])
+  for (const resolution of h3Model.resolutions) {
+    const video = { ...h3, resolution }
+    assert.equal(mediaReady(video, 'video', local), true)
+    const saved = restoredMediaAgents({ media: 'demo', mediaAgents: { image: { provider: 'demo' }, video } })
+    assert.deepEqual(saved.video, video)
+    assert.ok(mediaSummary(video, 'video', local).includes(resolution))
+  }
+  assert.equal(mediaReady({ ...h3, resolution: '1080p' }, 'video', local), false)
+  assert.equal(mediaReady(defaultVideoAgent(), 'video', local), false)
+  assert.equal(mediaReady(h3, 'image', local), false)
+  assert.deepEqual(wanAcceleration({ ...h3, lightx2v: true }, 'video', { lightx2v: true }), {})
+  assert.match(mediaSummary(h3, 'video', local), /MiniMax H3 INT8 Turbo · 480p · 8 步 · 24 fps/)
+})
+
+test('H3 配音引导需本模型明确声明，未安装引导组件仍可本机图生视频', () => {
+  for (const h3Audio of [undefined, false, true]) {
+    const status = { ready: true, h3Audio, detail: '已就绪' }
+    const local = {
+      ...connections,
+      media: {
+        comfyui: {
+          ready: true,
+          detail: '本机',
+          videos: {
+            [h3.model]: status,
+            'wan2.2-s2v-14b-fp8': { ready: true, h3Audio: true, detail: '其他服务' },
+          },
+        },
+      },
+    }
+    assert.equal(mediaReady(h3, 'video', local), true)
+    const selected = mediaChoices('video', local)
+      .find((c) => c.provider === 'comfyui')
+      ?.models.find((m) => m.id === h3.model)
+    assert.match(h3AudioStatus(selected?.status), h3Audio ? /配音引导已就绪/ : /未检测到 H3 配音引导/)
+  }
+  assert.doesNotMatch(h3AudioStatus({ ready: false, h3Audio: true, detail: '未启动' }), /已就绪/)
 })
 
 test('A14B 与 5B、图片模型独立判断，切换服务状态不会替换已选模型', () => {
@@ -403,4 +534,9 @@ test('A14B 视频分辨率及独立图片选择在工作室与旧项目中持久
   saveAgentDefaults(settings)
   assert.equal(loadAgentDefaults().mediaAgents.video.lightx2v, false)
   assert.equal(restoredMediaAgents(settings, 2).video.lightx2v, false)
+  settings.mediaAgents.video = { ...h3, lightx2v: true }
+  saveAgentDefaults(settings)
+  assert.deepEqual(loadAgentDefaults().mediaAgents.video, h3)
+  assert.deepEqual(restoredMediaAgents(settings, 2).video, h3)
+  assert.deepEqual(loadAgentDefaults().mediaAgents.image.model, 'z-image-turbo')
 })

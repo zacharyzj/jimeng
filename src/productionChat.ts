@@ -1,10 +1,14 @@
-import { mediaAgent } from './media.ts'
+import { usesLocalVideo } from './media.ts'
 import { simpleSceneRules } from './simpleScenes.ts'
 import { defaultVideoPrompt } from './skills.ts'
+import { tierRules, tierSuggestion } from './storyboardTier.ts'
 import type { ProductionChange, ProductionTarget, Project, Shot } from './types.ts'
 
 const shotFields = {
   camera: '景别与运镜',
+  expectation: '预期效果与衔接',
+  voiceDirection: '语气与重音',
+  intonation: '音调',
   description: '画面与动作',
   scene: '场景',
   dialogue: '对白',
@@ -14,13 +18,13 @@ const shotFields = {
 type ShotField = keyof typeof shotFields
 
 function durationLimit(p: Project) {
-  return Math.min(p.shotLength, mediaAgent(p, 'video').provider === 'comfyui' ? 5 : 15)
+  return Math.min(p.shotLength, usesLocalVideo(p) ? 5 : 15)
 }
 
 function shotText(shot: Shot, field: ShotField | 'videoPrompt'): string {
   if (field === 'videoPrompt') return shot.videoPrompt?.trim() || defaultVideoPrompt(shot)
   if (field === 'characters') return shot.characters.join('、')
-  return String(shot[field])
+  return String(shot[field] ?? '')
 }
 
 function position(items: { id: string }[], id?: string) {
@@ -65,8 +69,13 @@ export function productionBrief(p: Project, t: ProductionTarget): string {
     characters: s.characters,
     camera: s.camera,
     description: s.description,
+    expectation: s.expectation,
+    voiceDirection: s.voiceDirection,
+    intonation: s.intonation,
     dialogue: s.dialogue,
     seconds: s.seconds,
+    directorTier: video ? undefined : s.directorTier,
+    tierReason: video ? undefined : s.tierReason,
     videoPrompt: video ? shotText(s, 'videoPrompt') : undefined,
     hasFirstFrame: !!s.firstFrame,
     hasVideo: !!s.video,
@@ -80,10 +89,11 @@ export function productionBrief(p: Project, t: ProductionTarget): string {
     '第 ' + t.episode + ' 集，' + (selected ? '只允许修改镜头 ' + selected + '。' : '可讨论本集全部镜头。'),
     ...simpleSceneRules(p, video ? 'video' : 'shotReview'),
     rules,
+    ...(video ? [] : ['对提出实质修改的镜头，随修改附上调整后的导演建议。' + tierRules]),
     example +
       (video
         ? ',"videoPrompt":"新视频提示词"}]}'
-        : ',"camera":"运镜","description":"画面和动作","scene":"地点","characters":["姓名"],"dialogue":"对白","seconds":4}]}'),
+        : ',"camera":"运镜","description":"画面和动作","expectation":"可检查的结果与切点","voiceDirection":"语气、重音和停顿","intonation":"自然、上扬、下落、先扬后落、先降后扬之一","scene":"地点","characters":["姓名"],"dialogue":"对白","seconds":4,"directorTier":"standard","tierReason":"日常对话，以交代信息为主"}]}'),
     '本集资料 ' +
       JSON.stringify({ title: episode.title, outline: episode.outline, body: episode.body, assets, shots }),
   ].join('\n')
@@ -106,7 +116,9 @@ function newShotText(p: Project, field: ShotField, value: unknown) {
     if (names.some((name) => /[,，、\r\n]/.test(name))) throw Error('请将每个角色姓名单独列出。')
     return [...new Set(names)].join('、')
   }
-  return newText(value, field === 'dialogue')
+  if (field === 'intonation' && !['', '自然', '上扬', '下落', '先扬后落', '先降后扬'].includes(String(value)))
+    throw Error('请指定有效音调。')
+  return newText(value, ['dialogue', 'expectation', 'voiceDirection', 'intonation'].includes(field))
 }
 
 export function parseProductionEdits(p: Project, t: ProductionTarget, edits: unknown[]): ProductionChange[] {
@@ -117,7 +129,10 @@ export function parseProductionEdits(p: Project, t: ProductionTarget, edits: unk
     if (!item || typeof item !== 'object' || Array.isArray(item)) throw Error('修改建议格式无效。')
     const row = item as Record<string, unknown>
     const n = row[ordinal]
-    const fields = Object.keys(row).filter((key) => key !== ordinal)
+    const suggestion = t.kind === 'shots' ? tierSuggestion(row) : undefined
+    const fields = Object.keys(row).filter(
+      (key) => key !== ordinal && !(t.kind === 'shots' && (key === 'directorTier' || key === 'tierReason')),
+    )
     if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || !fields.length)
       throw Error('修改建议缺少有效编号或修改内容。')
     for (const field of fields) {
@@ -160,6 +175,7 @@ export function parseProductionEdits(p: Project, t: ProductionTarget, edits: unk
           ...target,
           kind: 'shots',
           field: key,
+          ...(suggestion ? { tierSuggestion: suggestion } : {}),
           label: label + shotFields[key],
           original: shotText(shot, key),
           originalVideoPrompt: key === 'camera' || key === 'description' ? shot.videoPrompt : undefined,
@@ -194,6 +210,10 @@ export function applyProductionEdits(p: Project, edits: ProductionChange[]): Pro
     }
     const key = c.episode + ':' + c.id
     const patch = shots.get(key) ?? {}
+    if (c.kind === 'shots' && c.tierSuggestion) {
+      patch.directorTier = c.tierSuggestion.directorTier
+      patch.tierReason = c.tierSuggestion.tierReason
+    }
     if (c.field === 'seconds') patch.seconds = Number(c.value)
     else if (c.field === 'characters') patch.characters = c.value ? c.value.split('、') : []
     else patch[c.field] = c.value
@@ -215,8 +235,16 @@ export function applyProductionEdits(p: Project, edits: ProductionChange[]): Pro
           ? {
               ...s,
               ...patch,
+              ...(s.cues && Object.keys(patch).some((k) => ['description', 'seconds', 'camera'].includes(k))
+                ? { cues: undefined }
+                : {}),
               ...(s.audit ? { audit: undefined } : {}),
-              ...(s.storyFirst || s.keyFrame ? { framesOutdated: true } : {}),
+              ...((s.storyFirst || s.keyFrame) &&
+              Object.keys(patch).some(
+                (k) => !['voiceDirection', 'intonation', 'directorTier', 'tierReason'].includes(k),
+              )
+                ? { framesOutdated: true }
+                : {}),
               videoOutdated: !!(s.video || s.synced),
             }
           : s

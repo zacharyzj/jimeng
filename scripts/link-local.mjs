@@ -13,7 +13,11 @@ if (
   !existsSync(join(local, 'python311', 'Scripts', 'python.exe')) &&
   !existsSync(join(local, 'ComfyUI_windows_portable', 'python_embeded', 'python.exe'))
 ) {
-  throw Error('请先安装至少一个本机组件，再运行 npm run local:link。')
+  throw Error(
+    '请先安装至少一个幕序本机组件，再运行 npm run local:link。' +
+      '仅使用 MiniMax H3 时无需登记，请在 ComfyUI Desktop 启动本机服务（8191、8188 或 8000），' +
+      '再到幕序「模型接入」刷新状态。详见 docs/local-video-iterations.md。',
+  )
 }
 const target = join(process.env.LOCALAPPDATA, 'MuxuStudio')
 await mkdir(target, { recursive: true })

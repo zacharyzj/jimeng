@@ -1,12 +1,25 @@
 # 本机千问中英文台词与旁白
 
-`scripts/qwen-tts.py` 使用 [Qwen 官方 Python 包](https://pypi.org/project/qwen-tts/0.1.1/)。[0.6B CustomVoice](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice) 提供九种预设音色，[0.6B Base](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base) 支持使用本人或获授权的录音合成台词。两项可独立安装，推理均在本机进行，无需 API 密钥。没有 NVIDIA 显卡时可改用 [Kokoro CPU 音色](kokoro.md)。
+`scripts/qwen-tts.py` 使用 [Qwen 官方 Python 包](https://pypi.org/project/qwen-tts/0.1.1/)。[0.6B CustomVoice](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice) 提供九种预设音色，[0.6B Base](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base) 支持使用本人或获授权的录音合成台词。[1.7B CustomVoice](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice) 可接收语气指令，[Qwen3-ForcedAligner 0.6B](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B) 可根据已知台词和录音给出中文逐字、英文逐词的时间。各模块独立安装，推理均在本机进行，无需 API 密钥。没有 NVIDIA 显卡时可改用 [Kokoro CPU 音色](kokoro.md)。
 
 ## 安装
 
 适用于 64 位 Windows、支持 CUDA 12.8 的 NVIDIA 显卡和驱动。运行时使用 Python 3.11、[PyTorch 2.11.0 CUDA 12.8](https://pytorch.org/get-started/previous-versions/) 和 PyTorch SDPA。在项目根目录的 PowerShell 中执行 `npm run local:speech` 即可安装，`npm run local:speech -- status` 可查看状态。
 
 使用参考录音时，执行 `npm run local:speech -- setup --part clone` 安装 Base 和所需依赖。该命令也可以用于重新校验 Base。已安装 CustomVoice 时会复用运行环境，并复用逐一校验通过的分词器等相同文件，只需额外下载约 1.83 GB。首次安装桌面组件后执行 `npm run local:link` 并重启工作室。
+
+默认安装仅包含 0.6B CustomVoice 和配音运行环境。在组件目录按需执行以下命令，安装后重新打开配音面板。
+
+```powershell
+npm run local:speech -- setup --part instructed
+npm run local:speech -- setup --part align
+npm run local:speech -- status
+```
+
+| 可选功能 | 文件位置与空间 | 环境 |
+| --- | --- | --- |
+| 千问 1.7B 语气指令 | `.local/qwen-tts/Qwen3-TTS-12Hz-1.7B-CustomVoice/`，已有 0.6B 时新增权重约 3.83 GB，单独安装模型约 4.52 GB | 复用千问配音 CUDA 环境。显存紧张时分开运行视频渲染和配音 |
+| 逐词对齐 | `.local/qwen-align/Qwen3-ForcedAligner-0.6B/`，权重约 1.84 GB，另留运行环境和缓存空间 | 使用独立的 `.local/qwen-align/venv/`、[qwen-asr 0.0.6](https://pypi.org/project/qwen-asr/0.0.6/) 和 PyTorch CPU。与配音使用的 Transformers 版本不同，不混装。推理使用系统内存，不占用视频显存 |
 
 如果项目内已有 `.local/tools/bin/uv.exe` 和 `.local/python311/Scripts/python.exe`，也可直接使用下面的 Python 命令。已安装 Python 3.11 的电脑可用 `py -3.11` 代替 `& $python`。
 
@@ -28,11 +41,23 @@ $python = ".\.local\python311\Scripts\python.exe"
 
 如果 Windows 提示 uv 重命名失败，可在当前 PowerShell 窗口设置 `$env:QWEN_TTS_USE_PIP = "1"` 再运行安装命令，改用虚拟环境内的 pip 安装依赖，缓存放在 `.local/qwen-tts/pip-cache/`。已校验的 CUDA 安装包仍会复用。
 
-`status` 的 `ready` 和 `detail` 表示 CustomVoice 状态，`clone.ready` 和 `clone.detail` 表示 Base 状态。它检查核心依赖版本与模型文件大小，不加载显卡。重新执行 `setup --part model` 可完整校验 CustomVoice。
+`status` 的 `ready` 和 `detail` 表示 0.6B CustomVoice 状态，`clone`、`instructed`、`align` 分别表示 Base、1.7B CustomVoice 和逐词对齐的状态，各含 `ready` 和 `detail`。状态探测只检查核心依赖版本、配置摘要与模型文件大小，不加载显卡。重新执行相应的分项安装命令可完整校验文件。旧组件目录未识别新功能时，先同步更新 `scripts/setup-local.mjs` 和 `scripts/qwen-tts.py`。
 
 ## 角色与旁白
 
-每条台词单独提交，将角色固定到同一音色。普通话可选 `Vivian`（明亮女声）、`Serena`（温柔女声）或 `Uncle_Fu`（醇厚男声）。`Dylan` 带北京口音，`Eric` 带四川口音。另有 `Ryan`、`Aiden`、`Ono_Anna`、`Sohee`，这些音色原生语言为英语、日语或韩语，中文发音可能带口音。两款模型均按整条台词选择语言，含汉字按中文合成，其余按英文合成。中英长句可以分开配音。
+每条台词单独提交，将角色固定到同一音色。普通话可选 `Vivian`（明亮女声）、`Serena`（苏瑶 · 温柔女声）或 `Uncle_Fu`（醇厚男声）。`Dylan` 带北京口音，`Eric` 带四川口音。另有 `Ryan`、`Aiden`、`Ono_Anna`、`Sohee`，这些音色原生语言为英语、日语或韩语，中文发音可能带口音。千问配音按整条台词选择语言，含汉字按中文合成，其余按英文合成。中英长句可以分开配音。
+
+### 按表演要求配音
+
+在分镜中填写语气和音调，例如“先屏息轻声说，第二个‘停’突然提高音调并加重，句尾迅速收住”。在配音面板选好千问预设音色，勾选「千问 1.7B 语气指令」后生成。指令独立于台词传递，避免被当作对白朗读。两款 CustomVoice 保留相同的音色 ID，不同模型和表演指令仍可能影响听感，建议先对同一句台词试听。
+
+未勾选时继续走现有配音流程。多人对白中，Kokoro 和授权参考音保持各自的配音方式。上传的干声可直接做对齐。调用 `POST /api/sound` 时，`kind: "speech"` 搭配 `voice`、`text` 和可选的 `instruct`。带指令时仅接受千问预设 ID，指令限 1 至 400 字。如果组件缺失或音色不支持，接口会明确报错，避免替换音色。
+
+### 让字幕和动作跟随录音
+
+勾选「逐词对齐」后，用每段台词的实际录音和原文计算时码。对齐器按已知文字找时间，无法判断漏读、错读或说话人身份。请去除说话人名字、括号中的表演备注及环境声说明。没有组件、对齐失败或时码不可信时，工作室使用实测发声区间或保留原时码。非语言惊叫按录音的起止处理。
+
+`POST /api/sound` 使用 `kind: "align"`、`text`、`audio`（WAV 数据 URL）和可选的 `language`（`Chinese` 或 `English`）。单次限 4000 字、120 秒、单声道或双声道 16 位 PCM WAV。返回 `words` 数组，每项含 `text`、`start` 和 `end`，单位为相对本段音频起点的秒。服务为每个任务创建 `.local/jobs/align-*/speech.wav`，只把本机解码的波形传给对齐器，任务结束后清理。该接口不生成语音，也不改写录音。
 
 ### 使用授权参考音频
 

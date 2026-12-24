@@ -1,6 +1,6 @@
 {
   "name": "jimeng-studio",
-  "version": "0.5.16",
+  "version": "0.5.20",
   "private": true,
   "type": "module",
   "engines": {
@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "node server/index.ts --dev",
     "comfy:setup": "node scripts/setup-comfy.mjs",
+    "comfy:s2v": "node scripts/setup-comfy.mjs s2v",
     "comfy:14b": "node scripts/setup-comfy.mjs 14b",
     "comfy:lightx2v": "node scripts/setup-comfy.mjs lightx2v",
     "comfy:images": "node scripts/setup-comfy.mjs images",
@@ -20,6 +21,7 @@
     "local:latentsync": "node scripts/setup-local.mjs latentsync",
     "local:music": "node scripts/setup-local.mjs music",
     "local:postprocess": "node scripts/setup-postprocess.mjs",
+    "local:keep": "node scripts/setup-keep.mjs",
     "local:link": "node scripts/link-local.mjs",
     "package:tools": "node scripts/package-local-tools.mjs",
     "start": "node server/index.ts",

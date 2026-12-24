@@ -19,6 +19,8 @@ def _read(source, w, h, fps):
     for index, frame in enumerate(source.decode(video=0)):
         if index >= round(fps * 60.1) or (frame.width, frame.height) != (w, h):
             raise ValueError("只支持分辨率固定且不超过 60 秒的镜头。")
+        if frame.format.is_rgb:
+            frame = frame.reformat(format="yuv420p", dst_colorspace="ITU709")
         yield frame.to_ndarray(format="yuv420p")
 
 
@@ -141,7 +143,7 @@ def _stabilized(source, w, h, fps, curves, cuts):
         raise ValueError("镜头帧数发生变化。")
 
 
-def stabilize_video(input_path: Path, output_path: Path):
+def stabilize_video(input_path: Path, output_path: Path, *, lossless=False):
     """Produce a silent intermediate. The caller remuxes original audio."""
     if output_path.exists():
         raise FileExistsError(output_path)
@@ -152,16 +154,19 @@ def stabilize_video(input_path: Path, output_path: Path):
         fps = Fraction(rate.numerator, rate.denominator).limit_denominator(100000)
         space = src.codec_context.colorspace
         color_range = src.codec_context.color_range
+        if src.codec_context.format and src.codec_context.format.is_rgb:
+            space, color_range = 1, 1  # KEEP supplies full-range RGB. _read converts it to limited BT.709.
         curves, cuts = _curves(source, w, h, fps)
     with av.open(str(input_path), options=_FORMATS) as source, av.open(
-        str(output_path), "w", options={"movflags": "+faststart"}
+        str(output_path), "w", options={} if lossless else {"movflags": "+faststart"}
     ) as target:
-        stream = target.add_stream("libx264", rate=fps)
+        stream = target.add_stream("ffv1" if lossless else "libx264", rate=fps)
         stream.width, stream.height = w, h
         stream.pix_fmt = "yuv420p"
         stream.codec_context.colorspace = space
         stream.codec_context.color_range = color_range
-        stream.options = {"crf": "13", "preset": "fast", "threads": "4"}
+        if not lossless:
+            stream.options = {"crf": "13", "preset": "fast", "threads": "4"}
         for i, pixels in enumerate(_stabilized(source, w, h, fps, curves, cuts)):
             frame = av.VideoFrame.from_ndarray(pixels, format="yuv420p")
             frame.pts = i

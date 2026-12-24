@@ -8,6 +8,32 @@ function shot(scene: string, description = '', seconds = 3, camera = '固定'): 
 }
 
 const tea = '天台旧茶室'
+test('奔跑蹄声分组，有腾空停顿，不叠加人物步伐', () => {
+  const p = planAmbience({ body: '', shots: [shot('坡道', '驯鹿疾驰，四蹄刨起粉雪，急促蹄声。')] }, 0)
+  assert.ok(!p.labels.includes('脚步'))
+  const hoof = p.events.filter((e) => e.kind === 'hoof')
+  assert.ok(hoof.length > 15)
+  assert.ok(hoof[4].time - hoof[3].time > hoof[1].time - hoof[0].time)
+})
+test('动作拟音只在对应镜头出现，不提前触发场景注释中的断绳和撞击', async () => {
+  const ep = {
+    body: '场1-1 日 外 坡道\n环境音：铜铃铛声、麻绳崩断声、沉重撞击。',
+    shots: [
+      shot('坡道', '坐进雪橇，木板发出吱呀声。'),
+      shot('坡道', '粗麻缰绳应声崩断。'),
+      shot('坡道', '失去牵引的雪橇倒滑，重重摔落。'),
+      shot('屋里', '小狗呼呼大睡，突然汪汪大叫。'),
+      shot('屋里', '没有犬吠声。'),
+    ],
+  }
+  const plans = ep.shots.map((_, i) => planAmbience(ep, i))
+  assert.deepEqual(plans[0].labels, ['户外底声', '铜铃轻响', '受力吱呀'])
+  assert.deepEqual(plans[1].labels, ['户外底声', '绳索断裂'])
+  assert.deepEqual(plans[2].labels, ['户外底声', '雪板擦雪', '落地撞击'])
+  assert.ok(plans[3].labels.includes('呼噜声') && plans[3].labels.includes('犬吠'))
+  assert.ok(!plans[4].labels.includes('犬吠'))
+  for (const plan of plans) assert.ok((await renderAmbience(plan)).size > 1000)
+})
 const episode = {
   body: '场1-1 黄昏 内 天台旧茶室\n环境音：茶壶微弱的余温轻响，窗外楼下老街市集、叫卖声与车铃声隐约传来。\n△ 她开门走向雨中。',
   shots: [

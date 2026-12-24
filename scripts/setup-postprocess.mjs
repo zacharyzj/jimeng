@@ -15,7 +15,13 @@ if (!existsSync(python)) {
   if (mode === 'setup') run(process.execPath, join(root, 'scripts', 'setup-comfy.mjs'), 'runtime')
   else {
     const detail = '未安装后处理运行环境，请运行 npm run local:postprocess。'
-    const missing = { ready: false, upscale: false, interpolate: false, deflicker: false }
+    const missing = {
+      ready: false,
+      upscale: false,
+      interpolate: false,
+      deflicker: false,
+      restoreFaces: false,
+    }
     console.log(JSON.stringify({ ...(mode === 'status' ? missing : { ok: false }), detail }))
     process.exit(mode === 'status' ? 0 : 1)
   }

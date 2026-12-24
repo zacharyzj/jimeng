@@ -19,6 +19,15 @@ const lines = parseDialogue('林夏：再见。 Evan: Bye!', ['林夏', 'Evan'])
 const signal = new AbortController().signal
 const noop = () => {}
 
+test('英文对白中的情绪提示和双语字幕不进入配音，不丢失画外角色', () => {
+  const dialogue =
+    '胖橘Ginger（兴奋，英文配音）：Let’s go!【中文字幕：出发！】\n驯鹿甲（画外，气喘）：Wait!【中文字幕：等等！】'
+  assert.deepEqual(parseDialogue(dialogue, ['胖橘Ginger', '驯鹿甲']), [
+    { name: '胖橘Ginger', text: 'Let’s go!', offscreen: false },
+    { name: '驯鹿甲', text: 'Wait!', offscreen: true },
+  ])
+})
+
 test('同一行交替对白按角色拆分，画外音保留角色，音效、动作与无对白不朗读', () => {
   const text = [
     '林 夏（低声）：「别走。」eVAN (V.O.): I have to.',

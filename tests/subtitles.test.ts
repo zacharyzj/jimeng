@@ -37,6 +37,21 @@ test('字幕优先使用实际配音，默认不显示占位、音效、动作�
   assert.deepEqual(subtitleCues(dubbed, settings), [])
 })
 
+test('双语标注只进字幕，分页时原文与译文同行显示，编辑优先', () => {
+  const en = "Let's go! I'm giving Buddy the best Christmas surprise ever!"
+  const zh = '出发！今天一定给Buddy一个最完美的圣诞惊喜！'
+  const dubbed = { ...shot, dialogue: '橘猫（兴奋，英文配音）：' + en + '【中文字幕：' + zh + '】' }
+  assert.equal(subtitleFor(dubbed).text, en)
+  const pages = subtitleCues(dubbed)
+  assert.ok(pages.length > 1)
+  assert.equal(pages.map((c) => c.text.split('\n')[0]).join(' '), en)
+  assert.equal(pages.map((c) => c.text.split('\n')[1]).join(''), zh)
+  assert.equal(pages.at(-1)?.end, shot.seconds)
+  assert.deepEqual(subtitleCues(dubbed, { enabled: true, shots: { '1': { text: 'Already edited.' } } }), [
+    { text: 'Already edited.', start: 0, end: 3 },
+  ])
+})
+
 test('字幕最多双行，长句顺序分页，时间窗外不显示', () => {
   const text = '这是很长的一句对白。'.repeat(8)
   const cues = subtitleCues(shot, { enabled: true, shots: { '1': { text, start: 0.4, end: 2.6 } } })

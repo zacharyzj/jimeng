@@ -440,22 +440,22 @@ dialog::backdrop {
   font-size: 12px;
   padding: 8px;
 }
-.tabbar .project-folder {
+.tabbar :is(.project-folder, .cut-entry) {
   flex-shrink: 0;
   height: 32px;
   padding: 0 10px;
   font-size: 12px;
   color: #c4c6cd;
 }
-.tabbar .project-folder:hover svg {
+.tabbar :is(.project-folder, .cut-entry):hover svg {
   color: var(--accent);
 }
 @media (max-width: 900px) {
-  .tabbar .project-folder {
+  .tabbar :is(.project-folder, .cut-entry) {
     width: 32px;
     padding: 0;
   }
-  .project-folder span {
+  :is(.project-folder, .cut-entry) span {
     display: none;
   }
 }

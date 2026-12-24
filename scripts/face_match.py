@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -11,10 +12,23 @@ os.environ["OPENCV_IO_MAX_IMAGE_PIXELS"] = str(1280 * 1280)
 os.environ["OPENCV_IO_MAX_IMAGE_WIDTH"] = "1280"
 os.environ["OPENCV_IO_MAX_IMAGE_HEIGHT"] = "1280"
 os.environ["OPENCV_OPENCL_RUNTIME"] = "disabled"
-import cv2
-import numpy as np
+if __name__ == "__main__" and sys.argv[1:] == ["--keep-detector"]:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import keep_setup
+    sys.path.pop(0)
+    keep_setup.verify_detector()
+    # Import only the checked extension, not a system OpenCV installation
+    # or any of the restoration package and its GPU dependencies.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("cv2", keep_setup.SITE / "cv2.pyd")
+    cv2 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cv2)
+    MODEL = keep_setup.YUNET
+else:
+    import cv2
+    MODEL = Path(__file__).resolve().parents[1] / ".local/musetalk/models/face_detection_yunet_2023mar.onnx"
 
-MODEL = Path(__file__).resolve().parents[1] / ".local/musetalk/models/face_detection_yunet_2023mar.onnx"
+import numpy as np
 SHA256 = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
 
 
@@ -111,6 +125,104 @@ def distance(a, b):
     return float(score / total) if total >= .65 else 1.
 
 
+def inspect_candidates(detector, image):
+    """Find small distant faces too, but count each person once across scales."""
+    height, width = image.shape[:2]
+    rows, boxes, scores = [], [], []
+    for scale in (1, 2):
+        sample = image if scale == 1 else cv2.resize(image, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+        detector.setInputSize((width * scale, height * scale))
+        _, found = detector.detect(sample)
+        if found is None:
+            continue
+        for raw in found:
+            if raw[-1] < .78 or not np.isfinite(raw).all():
+                continue
+            row = raw.astype(np.float64)
+            row[:14] /= scale
+            x, y, w, h = row[:4]
+            left, top = max(0, x), max(0, y)
+            fw, fh = min(width, x+w) - left, min(height, y+h) - top
+            if min(fw, fh) < 18 or fw*fh < .7*w*h:
+                continue
+            rows.append(row)
+            boxes.append([left, top, fw, fh])
+            scores.append(float(row[-1]) + (.02 if scale == 2 and fw < 60 else 0))
+    if not rows:
+        return []
+    keep = np.asarray(cv2.dnn.NMSBoxes(boxes, scores, .7, .35)).ravel()
+    order = sorted(keep, key=lambda i: boxes[i][2] * boxes[i][3], reverse=True)[:12]
+    return [(boxes[i], rows[i]) for i in order]
+
+
+def face_pose(row):
+    # Weak-perspective estimate using the nose tip relative to the eye and
+    # lip lines. It is a framing cue, not a camera-calibrated head pose.
+    left, right, nose, lip_l, lip_r = row[4:14].reshape(5, 2)
+    eyes, lips = (left + right) / 2, (lip_l + lip_r) / 2
+    span = np.linalg.norm(right - left)
+    axis = (right - left) / max(span, 1e-6)
+    down = np.array([-axis[1], axis[0]])
+    offset = nose - (eyes * .46 + lips * .54)
+    yaw = abs(math.degrees(math.atan2(offset @ axis, .34 * span)))
+    # Profile detections can place the far eye on top of the near one.
+    yaw = max(yaw, math.degrees(math.acos(min(1., span / (.32 * row[2])))))
+    pitch = abs(math.degrees(math.atan2(offset @ down, .35 * max(1., (lips - eyes) @ down))))
+    roll = abs(math.degrees(math.atan2(axis[1], axis[0])))
+    return yaw, pitch, roll
+
+
+def face_patch(gray, row, angles, contrast):
+    # Compare only well resolved, near-frontal faces in this one frame.
+    # Alignment removes changes in position and size. An inner oval excludes
+    # uniforms, hats, hair and background, which often match throughout a crowd.
+    if row[-1] < .80 or min(row[2:4]) < 20 or max(angles) > 32 or contrast < 12:
+        return None
+    left, right, _, lip_l, lip_r = row[4:14].reshape(5, 2)
+    src = np.float32([left, right, (lip_l + lip_r) / 2])
+    transform = cv2.getAffineTransform(src, np.float32([[9, 10], [23, 10], [16, 23]]))
+    patch = cv2.warpAffine(gray, transform, (33, 33), borderMode=cv2.BORDER_REPLICATE).astype(np.float32)
+    patch = cv2.GaussianBlur(patch, (5, 5), .65)
+    detail = patch - cv2.GaussianBlur(patch, (13, 13), 2.3)
+    y, x = np.ogrid[-16:17, -16:17]
+    oval = (x/13)**2 + (y/14)**2 < 1
+    channels = []
+    for plane in (patch, detail):
+        interior = plane[oval]
+        if interior.std() < 4:
+            return None
+        channels.append((interior - interior.mean()) / interior.std())
+    return np.stack(channels)
+
+
+def inspect_frame(detector, image):
+    height, width = image.shape[:2]
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    faces, patches, similar = [], [], []
+    for (x, y, w, h), row in inspect_candidates(detector, image):
+        cx, cy = x + w / 2, y + h / 2
+        # Measure in original pixels, not the upsampled image or a box of clothing.
+        region = gray[int(y):int(y+h), int(x):int(x+w)]
+        yy, xx = np.ogrid[:region.shape[0], :region.shape[1]]
+        pixels = region[((xx/w - .5)/.39)**2 + ((yy/h - .52)/.4)**2 < 1]
+        light, contrast = float(pixels.mean()), float(pixels.std())
+        yaw, pitch, roll = angles = face_pose(row)
+        face = dict(x=cx/width, y=cy/height, w=w/width, h=h/height, confidence=row[-1],
+                    yaw=yaw, pitch=pitch, roll=roll, light=light, contrast=contrast)
+        faces.append({key: round(float(value), 6) for key, value in face.items()})
+        patch = face_patch(gray, row, angles, contrast)
+        if patch is not None:
+            for i, other in enumerate(patches):
+                if other is None:
+                    continue
+                tone, detail = (patch * other).mean(axis=1)
+                score = float(np.clip(.35*tone + .65*detail, 0, 1))
+                similar.append(dict(a=i, b=len(patches), score=round(score, 5)))
+        patches.append(patch)
+    similar.sort(key=lambda pair: pair["score"], reverse=True)
+    return dict(width=width, height=height, faces=faces, similar=similar)
+
+
 def analyze(data):
     cv2.setNumThreads(2)
     cv2.ocl.setUseOpenCL(False)
@@ -119,6 +231,8 @@ def analyze(data):
     detector = cv2.FaceDetectorYN.create(str(MODEL), "", (320, 320), .70, .3, 5000,
                                         cv2.dnn.DNN_BACKEND_OPENCV, cv2.dnn.DNN_TARGET_CPU)
     image = decode(data["frame"])
+    if data.get("inspectFrame") is True:
+        return inspect_frame(detector, image)
     rows = sorted(detect(detector, image), key=lambda r: r[0] + .5*r[2])
     candidates = [(mouth(image, r), r) for r in rows]
     faces = [m for m, _ in candidates if m]

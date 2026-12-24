@@ -1,4 +1,5 @@
 import { simpleSceneRules } from './simpleScenes.ts'
+import { classifyStoryboard, tierRules } from './storyboardTier.ts'
 import type { Asset, Episode, Project, Shot, Task } from './types.ts'
 
 // Keep any synopsis or cast list before the first heading in episode one.
@@ -40,9 +41,12 @@ kind 只能用 character、scene 或 prop。episodes 是实际出现的集号（
 格式 {"assets":[{"kind":"character","name":"姓名","variant":"通勤装","description":"视觉设计","episodes":[1]}]}`,
   shots: `你是分镜导演。只拆解指定集的完整正文，按剧情顺序覆盖每一场，吸收已有分镜和修改意见。
 每个镜头写明景别、机位和运动，description 描述构图、人物服装动作、表情、环境、道具与转场，dialogue 保留说话人和原台词（无台词用空字符串）。相邻镜头动作和轴线连贯。单镜秒数为整数，最短 3 秒，不超过指定上限，长对白分镜。
+分清动作起势、受力变化、接触瞬间与余波，按先后写清触发动作和反应。高难度动作按阶段分镜，注明位移方向、支撑点、重复次数。受惊起身应从睡姿拍起，摔落保留接触地面和短促反弹。明确需要同步的拟音可以在动作前写镜内相对时间，例如「0.6 秒触地」「2.2 秒崩断」。动物按物种运动，优先用姿态、耳尾和眼神表演，不另加解释性对白，保留指定的简短叫声。区分角色心声与当面讲话，内心活动保留原台词并标注内心旁白，嘴部保持自然闭合。快动作与长对白冲突时用反应镜或画外音衔接，不随画面压缩口型。
 scene 和 characters 使用资产中的地点和角色原名（不要把造型写入姓名），空镜人物用空数组。
 多人同框时，在 description 写明首帧每人的画面位置，例如“林夏在画面左侧，陈屿在画面右侧”。dialogue 每次换人换行，用“角色名：原台词”，明确标注“角色名（画外音）：原台词”或“旁白：原台词”。不要把动作音效写入对白。按正常语速预留轮流说话和停顿时间，对话过长时拆镜。
-格式 {"shots":[{"scene":"地点","characters":["姓名"],"camera":"中景，平视缓推","description":"画面","dialogue":"","seconds":4}]}`,
+每镜都写 expectation，简短写出起始状态、能观察的动作结果、拟音触发时刻及镜尾如何接下镜。有对白时另写 voiceDirection，逐人标注语气、强弱、重读词、语速和停顿转折，多人按每人一行“角色名：语气与音调”填写。例：先惊叫，重读“断”，短停后连喊两次，第二次更急更重。intonation 填自然、上扬、下落、先扬后落、先降后扬之一。无台词这两项留空。叫声或惊叫需在 expectation 里写清可见的张口、发声持续、收口和收声后的反应。不可在 dialogue 中混入表演指令。
+${tierRules}
+用 cues 记录可定位的动作，kind 取 snap 断裂、impact 撞击、creak 拉紧、gallop 奔跑、wake 惊醒或 turn 转向，start 和可选 end 为镜内秒数。没有就填空数组。\n格式 {"shots":[{"cues":[{"kind":"impact","start":1.6}],"scene":"地点","characters":["姓名"],"camera":"中景，平视缓推","description":"画面","expectation":"预期效果与衔接","directorTier":"premium","tierReason":"撞击时需看清受力与反弹","voiceDirection":"","intonation":"","dialogue":"","seconds":4}]}`,
 }
 
 export function visualContext(p: Project, ratio = p.ratio) {
@@ -88,14 +92,29 @@ export function buildPrompt(p: Project, task: Task, index: number, instruction: 
         : undefined,
     已有分镜:
       task === 'shots'
-        ? p.episodes[index].shots.map(({ scene, characters, camera, description, dialogue, seconds }) => ({
-            scene,
-            characters,
-            camera,
-            description,
-            dialogue,
-            seconds,
-          }))
+        ? p.episodes[index].shots.map(
+            ({
+              scene,
+              characters,
+              camera,
+              description,
+              dialogue,
+              seconds,
+              expectation,
+              voiceDirection,
+              intonation,
+            }) => ({
+              scene,
+              characters,
+              camera,
+              description,
+              dialogue,
+              expectation,
+              voiceDirection,
+              intonation,
+              seconds,
+            }),
+          )
         : undefined,
   }
   return [
@@ -156,6 +175,7 @@ function parseAsset(a: Row, count: number): Asset {
   }
 }
 
+import { parseCues } from './localTake.ts'
 function parseShot(s: Row, limit: number): Shot {
   if (!Array.isArray(s.characters)) throw new Error('分镜缺少出场人物列表。')
   const seconds = s.seconds
@@ -165,12 +185,27 @@ function parseShot(s: Row, limit: number): Shot {
   return {
     id: crypto.randomUUID(),
     scene: string(s.scene, '分镜地点'),
+    ...(Array.isArray(s.cues) ? { cues: parseCues(s.cues, seconds, 'plan') } : {}),
     characters: [...new Set(s.characters.map((c) => string(c, '出场人物')))],
     camera: string(s.camera, '镜头调度'),
     description: string(s.description, '画面描述'),
+    ...(typeof s.expectation === 'string' && s.expectation.trim()
+      ? { expectation: s.expectation.trim().slice(0, 400) }
+      : {}),
+    ...(typeof s.voiceDirection === 'string' && s.voiceDirection.trim()
+      ? { voiceDirection: s.voiceDirection.trim().slice(0, 280) }
+      : {}),
+    ...(typeof s.intonation === 'string' &&
+    ['自然', '上扬', '下落', '先扬后落', '先降后扬'].includes(s.intonation)
+      ? { intonation: s.intonation }
+      : {}),
     dialogue: typeof s.dialogue === 'string' ? s.dialogue.trim() : '',
     seconds,
   }
+}
+
+export function parseImportedShots(clips: unknown, limit: number) {
+  return rows(clips, '分镜').map((s) => parseShot(s, limit))
 }
 
 // Whitelist generated fields. Models never control IDs, local media, history or settings.
@@ -195,11 +230,13 @@ export function parseResult(p: Project, task: Task, index: number, raw: string):
   }
   const episodes = [...p.episodes]
   if (!episodes[index]) throw new Error('未找到指定集。')
-  const change =
-    task === 'body'
-      ? { body: string(result.body, '剧本正文') }
-      : { shots: rows(result.shots, '分镜').map((s) => parseShot(s, p.shotLength)) }
-  episodes[index] = { ...episodes[index], ...change }
+  if (task === 'body') {
+    episodes[index] = { ...episodes[index], body: string(result.body, '剧本正文') }
+  } else {
+    const clips = rows(result.shots, '分镜')
+    const shots = clips.map((s) => parseShot(s, p.shotLength))
+    episodes[index] = { ...episodes[index], shots: classifyStoryboard(shots, episodes[index].shots, clips) }
+  }
   return { episodes }
 }
 
@@ -333,6 +370,9 @@ export function videoPrompt(p: Project, shot: Shot): string {
       人物: shot.characters,
       ...(custom ? { 画面与运镜: custom } : { 运镜: shot.camera, 画面: shot.description }),
       对白: shot.dialogue,
+      预期: shot.expectation,
+      表演: shot.voiceDirection,
+      音调: shot.intonation,
       视觉设定: assetsForShot(p, shot).map(design),
     }),
   ].join('\n')

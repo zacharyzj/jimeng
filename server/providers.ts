@@ -10,6 +10,8 @@ import { codexImage } from './codex-media.ts'
 import { comfyImage, comfyVideo } from './comfy.ts'
 import { customImage, type CustomImageConfig } from './custom-image.ts'
 import type { CustomVideoConfig } from './custom-video.ts'
+import { checkedSoundInput } from './wan-input.ts'
+import { wanSoundModel } from '../src/media.ts'
 import { antigravityImageCommand, codexImageCommand, checkedMedia, type MediaRequest } from './media.ts'
 import { geminiMediaModels, wan14Model } from '../src/media.ts'
 
@@ -358,7 +360,10 @@ export async function generateVideo(
   if (provider === 'comfyui') {
     if (!Number.isInteger(seconds) || seconds < 3 || seconds > 5) throw Error('ComfyUI 单镜支持 3 至 5 秒。')
     const frames = media(refs)
-    if (frames.length > 1 || frames.some((f) => f.type !== 'image'))
+    if (request.wanEnd) {
+      if (refs.length !== 2 || frames.length !== 2 || frames.some((f) => f.type !== 'image'))
+        throw Error('首尾帧模式需要依次提供首帧和尾帧两张图片。')
+    } else if (frames.length > 1 || frames.some((f) => f.type !== 'image'))
       throw Error('ComfyUI 仅接收一张首帧图片。')
     return comfyVideo(
       {
@@ -367,7 +372,11 @@ export async function generateVideo(
         ratio,
         seconds,
         resolution,
+        localRun: request.localRun,
+        h3Speech: typeof request.h3Speech === 'string' ? request.h3Speech : undefined,
+        s2v: model === wanSoundModel.id ? checkedSoundInput(request.s2v, seconds) : undefined,
         frame: frames[0],
+        endFrame: frames[1],
         lightx2v: model === wan14Model.id && request.lightx2v !== false,
       },
       signal,
