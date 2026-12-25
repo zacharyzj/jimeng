@@ -2,17 +2,17 @@
 
 在同一个本地工作区里写短剧、整理角色和场景、拆分镜头、预演和导出视频。项目可在顶部标签间切换。每个项目分别指定编剧、美术统筹和分镜导演使用的模型，独立保存对话、剧本历史和全局提示词。
 
-> [下载 Windows x64 v0.5.21](https://github.com/zacharyzj/jimeng/releases/download/v0.5.21/MuxuStudio-0.5.21-win-x64.exe) · [可选本机组件安装工具包](https://github.com/zacharyzj/jimeng/releases/download/v0.5.21/MuxuStudio-0.5.21-local-tools.zip) · [版本说明及 SHA-256 校验文件](https://github.com/zacharyzj/jimeng/releases/tag/v0.5.21)
+> [下载 Windows x64 v0.5.22](https://github.com/zacharyzj/jimeng/releases/download/v0.5.22/MuxuStudio-0.5.22-win-x64.exe) · [可选本机组件安装工具包](https://github.com/zacharyzj/jimeng/releases/download/v0.5.22/MuxuStudio-0.5.22-local-tools.zip) · [版本说明及 SHA-256 校验文件](https://github.com/zacharyzj/jimeng/releases/tag/v0.5.22)
 
-本版支持千问 1.7B 角色声线设计和同角色跨镜连续配音。导演逐句指导表演，按实际录音调整分镜节奏。新增赛博霓虹动漫风格，也可以交给 Agent 从提示词生成自定义风格。已安装本机组件的用户请同步更新[组件脚本](docs/local-tools.md)，保留原有 `.local` 目录。
+本版新增本机 MCP、自动导演工作流与可续作的制作队列。在桌面端顶部「Agent 任务」中按范围和权限开启后，可连接 Codex 等 MCP 客户端查看制片计划、按集或单镜自动制片、审片返工、后期处理并导出成片，附带[导演 Skill](skills/muxu-director/SKILL.md)。本机组件脚本较 v0.5.21 无变动，已有组件的用户直接替换桌面 EXE 即可。
 
 ## Windows 桌面版
 
 从 v0.5.7 起，点击右上角「本地工作区」旁的「打开本地路径」，即可在 Windows 资源管理器中定位到当前工作区的 `IndexedDB` 目录。窄窗口下按钮只显示文件夹图标。剧本、分镜和素材由所有项目共用的数据库管理，没有按项目命名的独立文件夹。请勿直接修改数据库文件。
 
-先退出旧版窗口，再双击 `MuxuStudio-0.5.21-win-x64.exe` 打开工作室。重复双击会唤回已打开的窗口。关闭窗口会同时停止内置服务。正常启动不会打开浏览器或控制台。只有主动选择 CLI 登录时，第三方登录流程可能需要浏览器或终端。
+先退出旧版窗口，再双击 `MuxuStudio-0.5.22-win-x64.exe` 打开工作室。重复双击会唤回已打开的窗口。关闭窗口会同时停止内置服务。正常启动不会打开浏览器或控制台。只有主动选择 CLI 登录时，第三方登录流程可能需要浏览器或终端。
 
-### 本机 MCP 与自动导演（0.5.22 源码）
+### 本机 MCP 与自动导演（v0.5.22）
 
 1. 新版桌面窗口顶部打开「Agent 任务」，选择一个工程、仅 Agent 新建的工程或全部工程，开启本机 MCP。默认只读，分别控制提交任务、联网模型与返工替换。联网模型包含已登录的 CLI，可能消耗额度。自动视频限本机 ComfyUI 或工程已选的离线预演。
 2. 展开「连接 Codex 或其他 MCP 客户端」，复制 TOML 到用户目录下的 `.codex/config.toml` 或合并 JSON 配置。重新连接客户端。可将 [导演 Skill](skills/muxu-director/SKILL.md) 所在文件夹复制到 `~/.codex/skills/`。启动命令随本地构建路径变化，升级后可重新复制。
