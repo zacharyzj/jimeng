@@ -26,6 +26,7 @@ type Props = {
   connections?: Connections
   configure: (section?: ApiSection) => void
   imageOnly?: boolean
+  stylePreview?: boolean
 }
 
 const names = { image: '图片生成', video: '视频生成' }
@@ -33,11 +34,13 @@ const names = { image: '图片生成', video: '视频生成' }
 function MediaRow({
   kind,
   premium,
+  stylePreview,
   value,
   change,
   connections,
   configure,
 }: Props & { kind: MediaKind; premium?: boolean }) {
+  const style = stylePreview && kind === 'image'
   const title = premium ? '精品镜头' : names[kind]
   const split = kind === 'video' && !!value.premiumVideo
   const Icon = kind === 'image' ? Image : premium ? Diamond : Film
@@ -74,7 +77,9 @@ function MediaRow({
           : labels[provider]
   const fallbackLabel = offline
     ? kind === 'image'
-      ? '示意图'
+      ? style
+        ? '选择服务后可选'
+        : '示意图'
       : '动态分镜'
     : provider === 'gemini'
       ? '跟随服务默认'
@@ -111,6 +116,8 @@ function MediaRow({
               </small>
             )}
           </span>
+        ) : style ? (
+          '图片 Agent'
         ) : (
           title
         )}
@@ -133,12 +140,19 @@ function MediaRow({
             {providerName} · 已保存
           </option>
         )}
-        {choices.map((choice) => (
-          <option key={choice.provider} value={choice.provider}>
-            {choice.label}
-            {!choice.ready && (connections ? ' · 待接入' : ' · 检测中')}
+        {style && (
+          <option value="demo" disabled>
+            选择生图服务
           </option>
-        ))}
+        )}
+        {choices
+          .filter((choice) => !style || choice.provider !== 'demo')
+          .map((choice) => (
+            <option key={choice.provider} value={choice.provider}>
+              {choice.label}
+              {!choice.ready && (connections ? ' · 待接入' : ' · 检测中')}
+            </option>
+          ))}
       </select>
       <label>
         <small>模型</small>
@@ -194,7 +208,9 @@ function MediaRow({
                 : localImage
                   ? '按画幅'
                   : offline
-                    ? '离线预设'
+                    ? style
+                      ? '按画幅'
+                      : '离线预设'
                     : !model && !sizes.length && models.some((m) => m.resolutions.length)
                       ? '先选模型'
                       : '默认'}
@@ -269,7 +285,7 @@ function MediaRow({
             : connections && !unavailable && 'FLUX.2 Klein 4B 未就绪，请补齐模型或手动指定首帧。'}
         </small>
       )}
-      {localImage && !unavailable && (
+      {localImage && !unavailable && !style && (
         <small className="agent-note">
           {model === 'flux-2-klein-4b'
             ? '本机生图，可使用一张风格图和一张同名角色参考图。'
@@ -286,7 +302,7 @@ function MediaRow({
         <small className={'agent-note' + (unavailable ? ' warn' : '')}>
           {unavailable
             ? connections?.media?.customImage?.detail || '请先配置自定义图片 API。'
-            : connections?.media?.customImage?.references === true
+            : !style && connections?.media?.customImage?.references === true
               ? '将发送图片提示词和最多两张参考图（风格图、同名角色图）。'
               : '只发送图片提示词，不发送参考图。'}
           <button type="button" className="media-connect" onClick={() => configure('imageApi')}>

@@ -92,6 +92,9 @@ export function voiceIssue(p: Project, s: Shot): string {
       : ''
   }
   if (scriptChanged(s)) return '本镜对白或角色已修改，请先重新生成配音，旧配音已保留。'
+  if (dub.performance && performanceChanged(s)) return '表演要求已修改，请先重新生成逐句配音，旧配音已保留。'
+  if (dub.performance && dub.performance.lines.some((line) => line.end > s.seconds + 0.01))
+    return '本镜已有台词超出新时长，请调整时长或重新配音。'
   const cast = castVoices({ ...p, assets: p.assets ?? [] })
   const speaker = parseDialogue(s.dialogue, s.characters)
   for (const line of dub.dialogue?.turns ?? [dub]) {
@@ -151,6 +154,9 @@ export function shotTimeline(s: Shot) {
     seconds: s.seconds,
     speech: s.dubbing?.timeline ?? (s.dubbing ? linesFor(s, s.dubbing) : []),
     actions: actionTimeline(s),
+    ...(s.dubbing?.performance
+      ? { performance: s.dubbing.performance.lines.map(({ recording: _recording, ...line }) => line) }
+      : {}),
   }
 }
 export const wordKey = (text: string) =>

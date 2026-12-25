@@ -26,10 +26,12 @@ if (
     mode === 'setup' &&
     options.length === 2 &&
     options[0] === '--part' &&
-    ['runtime', 'model', 'clone', 'instructed', 'align', 'all'].includes(options[1])
+    ['runtime', 'model', 'clone', 'instructed', 'design', 'align', 'all'].includes(options[1])
   )
 )
-  throw Error('语音分项安装可用 npm run local:speech -- setup --part runtime|model|clone|instructed|align。')
+  throw Error(
+    '语音分项安装可用 npm run local:speech -- setup --part runtime|model|clone|instructed|design|align。',
+  )
 const env = {
   ...process.env,
   UV_CACHE_DIR: join(local, 'uv-cache'),
@@ -76,7 +78,9 @@ if (mode === 'setup') {
   const missing = { ready: false, detail: '尚未安装本地 Python。' }
   console.log(
     JSON.stringify(
-      target === 'speech' ? { ...missing, clone: missing, instructed: missing, align: missing } : missing,
+      target === 'speech'
+        ? { ...missing, clone: missing, instructed: missing, design: missing, align: missing }
+        : missing,
     ),
   )
   process.exit(0)

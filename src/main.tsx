@@ -24,6 +24,7 @@ import { Canvas } from './Canvas.tsx'
 import { Library } from './Library.tsx'
 import { api, message } from './api.ts'
 import { loadAgentDefaults, loadModelDefaults } from './agentSettings.ts'
+import { presets } from './project.ts'
 import { readCut } from './cutImport.ts'
 import type { ApiSection, Connections } from './api.ts'
 import { Conflict, loadLocal, removeProject, removeStyle, saveProject, saveStyle } from './store.ts'
@@ -109,7 +110,8 @@ function App() {
     loadLocal()
       .then(([ps, ss]) => {
         setProjects(ps)
-        setStyles(ss)
+        // Some desktop workspaces already have a bundled style saved as a custom one.
+        setStyles(ss.filter((s) => !presets.some((p) => p.name === s.name && p.prompt === s.prompt)))
         const last = sessionStorage.getItem('lastProject')
         if (last && ps.some((p) => p.id === last)) {
           setOpened([last])
@@ -406,9 +408,9 @@ function App() {
                   create={create}
                   remove={setDeleting}
                   library={() => setPage('projects')}
-                  addStyle={(s) => {
+                  addStyle={async (s) => {
+                    await saveStyle(s)
                     setStyles((ss) => [s, ...ss])
-                    void saveStyle(s).catch(() => notify('风格保存失败。'))
                   }}
                 />
               </div>

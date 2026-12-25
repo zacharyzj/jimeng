@@ -1,0 +1,3548 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#101e44" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"
+    />
+    <title>胖橘圣诞送礼记 · 第 1 集 胖橘送礼翻车记</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+        background: #101e44;
+        color: #fff;
+        font-family: 'Microsoft YaHei', 'PingFang SC', system-ui, sans-serif;
+      }
+      #theater {
+        width: 100%;
+        height: 100%;
+        height: 100dvh;
+        display: grid;
+        place-items: center;
+        isolation: isolate;
+        position: relative;
+        background: #101e44;
+      }
+      #night,
+      #veil {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        z-index: -1;
+      }
+      #veil {
+        background: #041126;
+        opacity: 0.08;
+        transition: opacity 1.2s;
+      }
+      #theater.active #veil {
+        opacity: 0.57;
+      }
+      #theater:fullscreen #veil {
+        opacity: 1;
+        background: #020712;
+      }
+      #screen {
+        position: relative;
+        isolation: isolate;
+        overflow: hidden;
+        container-type: inline-size;
+        width: min(calc((100dvh - 4.6vh) * 9 / 16), 100vw);
+        aspect-ratio: 9/16;
+        border-radius: 2.55vh;
+        box-shadow:
+          0 0 0 1.5px #d9f5ff80,
+          0 20px 62px #040726ad,
+          0 0 100px #638ed033;
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-tap-highlight-color: transparent;
+        touch-action: manipulation;
+      }
+      #theater:fullscreen #screen {
+        width: min(56.25dvh, 100vw);
+        border-radius: 0;
+        box-shadow: none;
+      }
+      @media (max-aspect-ratio: 2/3), (max-height: 540px) {
+        #screen {
+          width: min(56.25dvh, 100vw);
+          border-radius: 0;
+          box-shadow: none;
+        }
+      }
+      #film {
+        display: block;
+        width: 100%;
+        height: 100%;
+        cursor: pointer;
+      }
+      button,
+      input {
+        font: inherit;
+        color: inherit;
+        cursor: pointer;
+        border: none;
+        background: transparent;
+        padding: 0;
+        touch-action: manipulation;
+      }
+      button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: none;
+        transition:
+          background 0.18s,
+          transform 0.18s;
+        gap: 1.4cqw;
+      }
+      button:focus-visible,
+      input:focus-visible,
+      canvas:focus-visible {
+        outline: 2px solid #fff7b2;
+        outline-offset: -2px;
+      }
+      button:hover {
+        transform: scale(1.06);
+      }
+      button:active {
+        transform: scale(0.95);
+      }
+      button svg {
+        width: 5.6cqw;
+        height: 5.6cqw;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.9;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      #cover,
+      #bar {
+        position: absolute;
+        inset: auto 0 0;
+        display: flex;
+        align-items: center;
+        flex-direction: column;
+      }
+      #cover {
+        padding: 9cqw 0 4.5cqw;
+        background: linear-gradient(transparent, #17346750 43%, #0a2454b3);
+        pointer-events: none;
+      }
+      #cover button,
+      #bar button {
+        pointer-events: auto;
+      }
+      #start {
+        font-size: 5.1cqw;
+        font-weight: 900;
+        letter-spacing: 0.25cqw;
+        color: #fff9e9;
+        border-radius: 100px;
+        padding: 0 8cqw;
+        height: 14.5cqw;
+        background: linear-gradient(#ff6852, #e63330 50%, #c91929);
+        border: 0.67cqw solid #ffecb0;
+        box-shadow:
+          inset 0 2px 2px #ffffff80,
+          0 1cqw 0 #921329,
+          0 1.9cqw 3.2cqw #34122b55;
+        text-shadow: 0 0.4cqw 0.5cqw #a62222;
+        gap: 2cqw;
+      }
+      #start svg {
+        width: 5cqw;
+        height: 5cqw;
+        filter: drop-shadow(0 1px 1px #88242b);
+      }
+      #actions {
+        display: flex;
+        gap: 2cqw;
+        margin-top: 4.3cqw;
+        justify-content: center;
+        align-items: center;
+      }
+      #actions button {
+        border-radius: 40px;
+        padding: 1.4cqw 3cqw;
+        font-weight: 600;
+        font-size: 3.6cqw;
+        line-height: 1.35;
+        text-shadow: 0 1px 4px #011c45;
+      }
+      #actions button svg {
+        width: 4.35cqw;
+        height: 4.35cqw;
+      }
+      #actions button:hover,
+      #bar button:hover,
+      #chapters button:hover {
+        background: #fff2;
+      }
+      #bar {
+        padding: 8cqw 4cqw 2.4cqw;
+        background: linear-gradient(transparent, #071427c9);
+        transition: opacity 0.22s;
+      }
+      #bar.hide {
+        pointer-events: none;
+        opacity: 0;
+      }
+      #bar.hide button {
+        pointer-events: none;
+      }
+      #row {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        gap: 0.45cqw;
+      }
+      #row button,
+      #close {
+        width: 10cqw;
+        height: 10cqw;
+        border-radius: 50%;
+      }
+      #time {
+        margin-left: 0.8cqw;
+        font-size: 3.5cqw;
+        flex: 1;
+        letter-spacing: 0.1px;
+        font-variant-numeric: tabular-nums;
+        text-shadow: 0 1px 3px #122343;
+        font-family: Arial, sans-serif;
+      }
+      #progress {
+        position: relative;
+        width: 96%;
+        height: 5cqw;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      #track,
+      #played {
+        position: absolute;
+        left: 0;
+        height: 1cqw;
+        border-radius: 1cqw;
+        width: 100%;
+        background: #fff5;
+        pointer-events: none;
+      }
+      #played {
+        background: #ffd284;
+        width: 0;
+      }
+      #played:after {
+        content: '';
+        width: 3cqw;
+        height: 3cqw;
+        background: white;
+        border-radius: 100%;
+        position: absolute;
+        right: -1.5cqw;
+        top: -1cqw;
+        box-shadow: 0 1px 3px #10224666;
+      }
+      #track i {
+        background: #fffc;
+        height: 100%;
+        width: 2px;
+        position: absolute;
+      }
+      #seek {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        position: absolute;
+        opacity: 0;
+        touch-action: none;
+        appearance: none;
+      }
+      #seek::-webkit-slider-thumb {
+        appearance: none;
+        width: 1px;
+        height: 5cqw;
+      }
+      #seek::-moz-range-thumb {
+        width: 1px;
+        height: 5cqw;
+        border: none;
+      }
+      #progress:focus-within {
+        outline: 1px dotted white;
+      }
+      #chapters {
+        position: absolute;
+        inset: auto 3cqw 3cqw;
+        box-shadow: 0 3px 30px #12214666;
+        border: 1px solid #bddffe44;
+        border-radius: 5cqw;
+        padding: 3cqw 4cqw 4cqw;
+        background: #0b2047f5;
+      }
+      #chapters h2 {
+        margin: 0;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 4.8cqw;
+        padding: 0 1.3cqw 2cqw 2.5cqw;
+      }
+      .chapter {
+        width: 100%;
+        padding: 2.8cqw 2.5cqw;
+        border-radius: 2.5cqw;
+        justify-content: flex-start;
+        gap: 3cqw;
+        font-weight: bold;
+        font-size: 4.2cqw;
+      }
+      .chapter b {
+        font:
+          italic bold 5cqw Georgia,
+          serif;
+        color: #ffd68f;
+      }
+      .chapter span {
+        margin-left: auto;
+        font-size: 3.5cqw;
+        font-weight: 400;
+        color: #c0d8f8;
+        font-variant-numeric: tabular-nums;
+      }
+      .chapter.current {
+        color: #ffdb8d;
+        background: #ffffff17;
+      }
+      #notice {
+        position: absolute;
+        top: 5%;
+        left: 50%;
+        transform: translateX(-50%);
+        white-space: nowrap;
+        border-radius: 20px;
+        background: #071e43d9;
+        text-align: center;
+        font-size: 3.6cqw;
+        padding: 1.8cqw 4cqw;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <main id="theater">
+      <canvas id="night" aria-hidden="true"></canvas>
+      <div id="veil"></div>
+      <section id="screen" aria-label="胖橘圣诞送礼记 · 第 1 集 胖橘送礼翻车记">
+        <canvas
+          id="film"
+          width="1080"
+          height="1920"
+          role="img"
+          aria-label="穿着圣诞装的胖橘抱着礼物，坐在雪橇上。"
+        ></canvas>
+        <div id="cover">
+          <button id="start"></button>
+          <div id="actions">
+            <button id="pick"></button><button id="sound"></button><button id="expand"></button>
+          </div>
+        </div>
+        <div id="bar" hidden>
+          <div id="progress">
+            <div id="track"></div>
+            <div id="played"></div>
+            <input id="seek" type="range" min="0" max="100" value="0" step=".01" aria-label="播放进度" />
+          </div>
+          <div id="row">
+            <button id="toggle"></button><span id="time"></span> <button id="list"></button
+            ><button id="cc"></button><button id="speaker"></button><button id="full"></button>
+          </div>
+        </div>
+        <nav id="chapters" aria-label="场景" hidden>
+          <h2>选择场景<button id="close"></button></h2>
+        </nav>
+        <output id="notice" hidden></output>
+      </section>
+    </main>
+    <script>
+      'use strict'
+      // 所有舞台坐标以 540 × 960 为基准。图层只缓存运行时计算的笔触。
+      const $ = (id) => document.getElementById(id),
+        film = $('film'),
+        ctx = film.getContext('2d', { alpha: false })
+      const { sin, cos, abs, floor, min, max, sqrt, PI, pow, exp, round } = Math,
+        TAU = PI * 2
+      const bound = (x, a = 0, b = 1) => max(a, min(b, x)),
+        lerp = (a, b, t) => a + (b - a) * t
+      const span = (t, a, b) => bound((t - a) / (b - a)),
+        ease = (x) => x * x * (3 - 2 * x),
+        step = (t, a, b) => ease(span(t, a, b))
+      const bell = (t, at, width) => exp(-((t - at) ** 2) / (width * width)),
+        sq = (t) => t * t
+      function rng(seed) {
+        let n = seed | 0
+        return () => ((n = (Math.imul(n, 1664525) + 1013904223) | 0) >>> 0) / 4294967296
+      }
+      let c = ctx,
+        T = 0
+      function at(x, y, s = 1, angle = 0, sy = s) {
+        c.save()
+        c.translate(x, y)
+        if (angle) c.rotate(angle)
+        c.scale(s, sy)
+      }
+      function end() {
+        c.restore()
+      }
+      function fade(a) {
+        c.save()
+        c.globalAlpha *= bound(a)
+      }
+      function stops(g, colors) {
+        colors.forEach((v, i) => g.addColorStop(i / (colors.length - 1), v))
+        return g
+      }
+      function grad(x, y, u, v, ...colors) {
+        return stops(c.createLinearGradient(x, y, u, v), colors)
+      }
+      function vert(y, h, ...colors) {
+        return grad(0, y, 0, y + h, ...colors)
+      }
+      function rad(x, y, r, ...colors) {
+        return stops(c.createRadialGradient(x, y, 0, x, y, r), colors)
+      }
+      function paint(p, f, l, w = 1) {
+        if (f) {
+          c.fillStyle = f
+          c.fill(p)
+        }
+        if (l && w > 0) {
+          c.strokeStyle = l
+          c.lineWidth = w
+          c.stroke(p)
+        }
+      }
+      function path(d, f, l, w = 1) {
+        const p = new Path2D(d)
+        paint(p, f, l, w)
+        return p
+      }
+      function line(d, l, w = 1) {
+        return path(d, null, l, w)
+      }
+      function box(x, y, w, h, f, r = 0, l, b = 1) {
+        const p = new Path2D()
+        p.roundRect(x, y, w, h, r)
+        paint(p, f, l, b)
+        return p
+      }
+      function oval(x, y, rx, ry, f, l, b = 1, a = 0) {
+        const p = new Path2D()
+        p.ellipse(x, y, max(0.001, rx), max(0.001, ry), a, 0, TAU)
+        paint(p, f, l, b)
+        return p
+      }
+      function disk(x, y, r, f, l, b) {
+        return oval(x, y, r, r, f, l, b)
+      }
+      function orb(x, y, w, h, ...colors) {
+        at(x, y, w, 0, h)
+        disk(0, 0, 1, rad(0.33, -0.55, 1.6, ...colors))
+        end()
+      }
+      function glow(x, y, w, h, col) {
+        at(x, y, w, 0, h)
+        disk(0, 0, 1, rad(0, 0, 1, col, col.slice(0, 7) + '00'))
+        end()
+      }
+      function text(
+        str,
+        x,
+        y,
+        size,
+        color,
+        font = '900',
+        family = '"Microsoft YaHei","PingFang SC",sans-serif',
+        border = '',
+        bw = 1,
+      ) {
+        c.font = font + ' ' + size + 'px ' + family
+        c.textAlign = 'center'
+        c.textBaseline = 'middle'
+        if (border) {
+          c.strokeStyle = border
+          c.lineWidth = bw
+          c.strokeText(str, x, y)
+        }
+        c.fillStyle = color
+        c.fillText(str, x, y)
+      }
+      function clip(p) {
+        c.save()
+        c.clip(p)
+      }
+      function style() {
+        c.lineCap = 'round'
+        c.lineJoin = 'round'
+        c.imageSmoothingEnabled = true
+      }
+      const layers = new Map()
+      function cached(key, x, y, w, h, draw, density = 1.65) {
+        let img = layers.get(key)
+        if (!img) {
+          const prev = c
+          img = document.createElement('canvas')
+          img.width = Math.ceil(w * density)
+          img.height = Math.ceil(h * density)
+          c = img.getContext('2d')
+          c.scale(img.width / w, img.height / h)
+          c.translate(-x, -y)
+          style()
+          draw()
+          layers.set(key, img)
+          c = prev
+        }
+        c.drawImage(img, x, y, w, h)
+      }
+      function star(x, y, r, col, n = 4, rot = 0, inner = 0.3) {
+        at(x, y, 1, rot)
+        let p = new Path2D()
+        for (let j = 0; j < 2 * n; j++) {
+          let a = (PI * j) / n,
+            k = r * (j % 2 ? inner : 1)
+          p.lineTo(k * sin(a), -k * cos(a))
+        }
+        p.closePath()
+        paint(p, col)
+        end()
+      }
+      function twinkle(x, y, r) {
+        glow(x, y, 3 * r, 3 * r, '#ffdd8c91')
+        star(x, y, r, '#fff7c9', 4, 0, 0.19)
+      }
+      const ice = ['#fffefa', '#f6f9ff', '#b2c9eb', '#7e95c4'],
+        snowWhite = ['#fffef2', '#fffdfa', '#f3e3ce', '#b0b3c7']
+      const red = ['#ff6950', '#f52f2c', '#cb1628', '#760c2a'],
+        orange = ['#ffdc88', '#ffad3a', '#eb6a1c', '#a63215']
+      const gold = ['#fffbc7', '#ffc847', '#ec8720', '#9c3e17'],
+        blue = ['#d1f5ff', '#8dd9ff', '#479edc', '#3067a4']
+      const charcoal = ['#64677a', '#3c4055', '#272535', '#131323']
+      function shadow(x, y, w, h) {
+        glow(x, y, w, h, '#30316678')
+        glow(x, y, w * 0.64, h * 0.52, '#37244366')
+      }
+      // 笔触沿体表法线展开，亮面和暗面的绒毛分别上色。
+      function fur(x, y, w, h, len, colors, seed = 1, count = 530) {
+        const rnd = rng(seed)
+        for (let i = 0; i < count; i++) {
+          const a = rnd() * TAU,
+            u = cos(a),
+            v = sin(a),
+            z = i % 3 ? sqrt(rnd()) : 0.94 + rnd() * 0.06
+          const px = x + u * w * z,
+            py = y + v * h * z,
+            k = len * (0.28 + 0.72 * rnd()),
+            q = (rnd() - 0.5) * k
+          c.beginPath()
+          c.moveTo(px - u * k * 0.33, py - v * k * 0.33)
+          c.quadraticCurveTo(px, py, px + u * k + q * 0.5, py + v * k * 0.72 + k * 0.28)
+          c.strokeStyle = colors[floor(rnd() * colors.length)]
+          c.lineWidth = (0.3 + rnd() * 0.9) * bound(len * 0.21, 0.7, 1.7)
+          c.stroke()
+        }
+      }
+      function puff(x, y, w, h, palette = ice) {
+        orb(x, y, w, h, ...palette)
+        const rnd = rng(18)
+        for (let i = 0; i < 22; i++) {
+          let a = (i * TAU) / 22,
+            b = 1 + rnd() * 0.1
+          disk(
+            x + w * 0.86 * cos(a),
+            y + h * 0.83 * sin(a),
+            min(w, h) * 0.22 * b,
+            (sin(a) > 0.45 ? palette[2] : palette[0]) + '80',
+          )
+        }
+      }
+      function particle(x, y, life, size, seed, count = 36, soot = false, spread = 1, dir = 0) {
+        const r = rng(seed)
+        for (let i = 0; i < count; i++) {
+          let a = r() * 2 - 1,
+            t = life - r() * 0.18
+          const vx = a * size * spread,
+            vy = -(0.3 + r()) * size,
+            rr = (0.018 + r() * 0.116) * size
+          if (t < 0 || t >= 1) continue
+          fade((1 - t * t) * 0.92)
+          const px = x + (vx + dir * size) * t,
+            py = y + vy * t + (soot ? -0.18 : 1.43) * size * t * t
+          if (soot) {
+            disk(px, py, rr * (1 + t * 1.7), ['#2c2735b0', '#534958b3', '#312634c0'][i % 3])
+          } else {
+            disk(px, py, rr * (1 - t * 0.64), i % 3 ? '#fffefaed' : '#daeaffde')
+          }
+          end()
+        }
+      }
+      function powder(x, y, d, seed = 0) {
+        const r = rng(11 + seed)
+        for (let i = 0; i < 40; i++) {
+          let t = (T * 1.9 + r()) % 1
+          fade(1 - t)
+          disk(
+            x + (d * 180 + 110 * (r() - 0.5)) * t,
+            y - (60 + 270 * r()) * t * (1 - t),
+            2 + r() * 12,
+            '#fcffff',
+          )
+          end()
+        }
+      }
+      function flakes(time, amount = 65, width = 540, height = 960) {
+        const r = rng(917)
+        for (let i = 0; i < amount; i++) {
+          let z = 0.3 + r() * 0.95,
+            x = ((r() * (width + 80) + time * z * 17 + 15 * sin(i + time * 0.92)) % (width + 80)) - 40
+          let y = ((r() * (height + 30) + time * z * 45) % (height + 30)) - 15
+          disk(x, y, z * z * 2.9, i % 4 ? '#ffffffad' : '#ffffff67')
+        }
+      }
+
+      // 覆雪松林和远山。树分三层滚动，雪橇与地面共用同一个行程参数。
+      function pine(x, y, s, night = false, lit = false, kind = 0) {
+        at(x, y, s)
+        cached(
+          'fir' + night + lit + kind,
+          -108,
+          -326,
+          216,
+          331,
+          () => {
+            let rnd = rng(637 + kind),
+              shade = night ? '#101e46' : '#174458',
+              leaf = night ? '#183464' : '#337984'
+            box(-9, -142, 18, 142, shade, 5)
+            for (let j = 0; j < 6; j++) {
+              let w = 95 - j * 12,
+                h = 88 - j * 4
+              at(0, -31 - j * 42, 1, (rnd() - 0.5) * 0.085)
+              for (let k of [0, 1]) {
+                at(k * 2, k ? -13 : 0, k ? 0.98 : 1)
+                path(
+                  'M0 ' +
+                    -h +
+                    ' Q' +
+                    -w * 0.42 +
+                    ' -32 ' +
+                    -w +
+                    ' -3 Q' +
+                    -w * 1.01 +
+                    ' 13 ' +
+                    -w * 0.66 +
+                    ' 7 Q' +
+                    -w * 0.38 +
+                    ' 22 ' +
+                    -w * 0.1 +
+                    ' 11 Q' +
+                    w * 0.2 +
+                    ' 24 ' +
+                    w * 0.51 +
+                    ' 11 Q' +
+                    w * 1.1 +
+                    ' 21 ' +
+                    w +
+                    ' -1 Q' +
+                    w * 0.38 +
+                    ' -37 0 ' +
+                    -h +
+                    'Z',
+                  !k
+                    ? grad(0, -h, 0, 18, shade, leaf, shade)
+                    : night
+                      ? grad(-w, 5, w, -22, '#284683', '#5376af', '#94b9e4')
+                      : grad(-w, 16, w, -34, '#86acdf', '#d8edff', '#fffdf5', '#fff4cd'),
+                )
+                if (k)
+                  for (let b = 0; b < 6; b++) {
+                    let dx = w * (-0.74 + b * 0.29),
+                      dy = -14 - abs(dx) * 0.11
+                    oval(
+                      dx,
+                      dy,
+                      w * (0.12 + rnd() * 0.12),
+                      8 + rnd() * 7,
+                      night ? '#cadffd0e' : '#ffffff28',
+                      null,
+                      0,
+                      dx > 0 ? 0.27 : -0.27,
+                    )
+                  }
+                end()
+              }
+              if (lit) {
+                line('M-' + w * 0.91 + ' -9 Q0 24 ' + w * 0.91 + ' -8', '#955420', 1.8)
+                for (let k = 0; k < 7; k++) {
+                  let t = k / 6,
+                    x = (t * 2 - 1) * w * 0.88,
+                    y = -8 + 60 * t * (1 - t)
+                  glow(x, y, 17, 17, '#ffb329cf')
+                  disk(x, y, 3.3, k % 3 ? '#fff6a3' : '#ff775d')
+                }
+              }
+              end()
+            }
+          },
+          1.45,
+        )
+        end()
+      }
+      function mountains(y, night = false) {
+        const r = rng(302)
+        for (let j = 0; j < 2; j++)
+          for (let x = -190; x <= 750; x += 100 + r() * 100) {
+            let h = (100 + 180 * r()) * (j ? 0.64 : 1),
+              w = h * 0.84
+            at(x, y + 29 * j, w / 100, 0, h / 100)
+            path(
+              'M-137 0 L-65 -42 -50 -64 -38 -60 -7 -95 0 -100 16 -80 28 -77 66 -38 75 -39 126 0Z',
+              vert(
+                -91,
+                98,
+                ...(night ? ['#7394d4', '#304777', '#244177'] : ['#fbfdff', '#bad8f4', '#8fbce3']),
+              ),
+            )
+            path(
+              'M-135 0 L-65 -42 -50 -64 -38 -60 -7 -95 0 -100 -12 -68 -8 -72 -39 -27 -17 -40 -41 -5Z M17 -78 L7 -34 25 -54 36 -35 38 -60Z',
+              night ? '#263e75' : '#94bde1',
+            )
+            path(
+              'M0 -100 L16 -80 28 -77 62 -42 35 -56 21 -64 15 -54 8 -76 -4 -78 -22 -60Z',
+              night ? '#afc8fa87' : '#fffcf6',
+            )
+            end()
+          }
+      }
+      function sky() {
+        cached('sky', 0, 0, 540, 960, () => {
+          box(0, 0, 540, 960, vert(0, 532, '#267dd6', '#54b6ef', '#9addff', '#ffeac8'))
+          glow(472, 269, 238, 235, '#fff3cddd')
+          glow(471, 264, 130, 128, '#fffdecdf')
+          const r = rng(77)
+          for (let k = 0; k < 12; k++) {
+            let x = r() * 800 - 130,
+              y = 128 + r() * 280
+            for (let j = 0; j < 6; j++)
+              glow(x + r() * 160 - 80, y + r() * 22, 44 + r() * 88, r() * 17 + 8, '#fffeda77')
+          }
+          mountains(544)
+          for (let i = -20; i < 565; i += 8 + r() * 15)
+            pine(i, 527 + r() * 27, 0.14 + r() * 0.3, false, false, 0)
+          box(0, 410, 540, 153, vert(410, 153, '#d6edff00', '#d6eefcbd'))
+          path('M0 510 Q170 486 320 502 T540 470 V960 H0Z', vert(490, 340, '#fffef2', '#c8e3fc', '#eefbff'))
+          path('M0 547 Q187 580 540 519 V870 H0Z', vert(527, 250, '#a6c9eb', '#eaf8ff', '#fdf8f0'))
+        })
+      }
+      function outside(scroll = 0, slope = 0, close = false) {
+        sky()
+        const movement = (i, w) => ((i % w) + w) % w
+        for (let j = 0; j < 7; j++) {
+          const x = movement(j * 162 + 85 + scroll * 0.42, 1134) - 245
+          if (x > -130 && x < 690)
+            pine(x, 571 - x * slope * 0.62, 0.48 + ((j * 13) % 5) * 0.11, false, false, j % 3)
+        }
+        path(
+          'M-2 607 Q230 568 542 ' + (575 - slope * 540) + ' V960 H-2Z',
+          vert(568, 331, '#fffefa', '#f3fbff', '#cde6ff', '#8dbde9'),
+        )
+        for (let j = 0; j < 5; j++) {
+          let x = movement(218 + 465 * j + scroll * 0.83, 2325) - 188,
+            y = 644 - slope * x
+          if (x < -205 || x > 755) continue
+          let z = (close ? 1.2 : 0.92) + (j % 3) * 0.27
+          oval(x - 97, y - 2, 191, 18, '#92b9e256', null, 0, -0.055)
+          pine(x, y, z, false, false, j % 3)
+          oval(x, y, 66 * z, 19 * z, vert(y - 14, 30, '#ffffff', '#d8edff'))
+        }
+        path(
+          'M-10 715 Q267 ' + (657 - 230 * slope) + ' 557 ' + (668 - 520 * slope) + ' V980 H-10Z',
+          grad(151, 658, 209, 977, '#fffefa', '#ddf1ff', '#a6cff9'),
+        )
+        const r = rng(102)
+        for (let i = 0; i < 68; i++) {
+          let x = movement(r() * 620 + scroll * 1.4, 620) - 40,
+            y = 716 + r() * 251 - slope * x * 0.74
+          if (i % 14 === 0) star(x, y, 3 + sin(T * 4 + i) * 2, '#fff')
+          else oval(x, y, (i % 5) * 1.6 + 0.8, 1.7, i % 3 ? '#ffffffbf' : '#799bd82d')
+        }
+        glow(534, 378, 216, 330, '#fff5cf72')
+      }
+      function wood(x, y, w, h, seed = 0, light = false) {
+        let r = rng(15 + seed)
+        box(
+          x,
+          y,
+          w,
+          h,
+          vert(y, h, ...(light ? ['#ffc071', '#c36a31', '#9a4528'] : ['#a34f2e', '#73341f', '#522337'])),
+          4,
+          '#44212a',
+          2,
+        )
+        for (let i = 0; i < 6; i++) {
+          let a = y + 4 + r() * (h - 8),
+            b = x + w * r()
+          line(
+            'M' + b + ' ' + a + 'q' + w * 0.14 + ' -6 ' + w * r() * 0.5 + ' 0',
+            i % 3 ? '#71301f62' : '#ffcc8b50',
+            1.6,
+          )
+        }
+      }
+      function bulbs(x, y, w, n, dip = 24) {
+        at(x, y)
+        line('M0 0 Q' + w * 0.5 + ' ' + 2 * dip + ' ' + w + ' 0', '#21484d', 4)
+        for (let i = 0; i <= n; i++) {
+          let t = i / n,
+            a = w * t,
+            b = 4 * dip * t * (1 - t)
+          line('M' + a + ' ' + b + 'v8', '#1e434b', 3)
+          const col = ['#ffd15e', '#ed403d', '#55c7cb', '#ffb538'][i % 4]
+          glow(a, b + 9, 22, 25, col + 'a0')
+          orb(a, b + 9, 5, 7, '#fffbe6', col, col)
+        }
+        end()
+      }
+      function wreath(x, y, s) {
+        at(x, y, s)
+        disk(0, 0, 55, null, '#103f3c', 30)
+        const r = rng(4)
+        for (let i = 0; i < 84; i++) {
+          c.rotate(TAU / 84)
+          oval(0, -57 + r() * 16, 18, 8, i % 2 ? '#277354' : '#369863', null, 0, r() - 0.5)
+          if (i % 6 === 0) {
+            disk(0, -58, 6, i % 12 ? '#ffd762' : '#ee3641')
+            disk(2, -60, 2, '#fff7c4')
+          }
+        }
+        path(
+          'M0 -57 Q-38 -92 -36 -62 T0 -53 Q38 -91 36 -62 T0 -57 L22 -26 8 -29 0 -48 -9 -26 -22 -31Z',
+          '#df2235',
+        )
+        disk(0, -57, 10, '#ff4545')
+        end()
+      }
+      // 影院外景，同一套几何松树换成月光下的配色。
+      function backdrop() {
+        const canvas = $('night'),
+          W = innerWidth,
+          H = innerHeight,
+          k = min(1.55, devicePixelRatio, 2700 / max(W, H))
+        canvas.width = W * k
+        canvas.height = H * k
+        let prev = c
+        c = canvas.getContext('2d')
+        c.scale(canvas.width / W, canvas.height / H)
+        style()
+        const s = H / 900,
+          w = W / s
+        c.scale(s, s)
+        box(0, 0, w, 900, vert(0, 810, '#081432', '#17346b', '#3d6ba3', '#989fd4', '#ffc6a7'))
+        const r = rng(11)
+        glow(w * 0.25, 458, 540, 290, '#56b4e854')
+        for (let i = 0; i < w * 0.32; i++) {
+          let x = r() * w,
+            y = r() * 520
+          if (i % 23 === 0) twinkle(x, y, r() * 4 + 2)
+          else disk(x, y, r() * 1.7 + 0.17, i % 3 ? '#fff9dabe' : '#a3d9ff75')
+        }
+        const mx = max(75, (w - 495) * 0.25),
+          my = 173
+        glow(mx, my, 164, 164, '#91c7ff80')
+        glow(mx, my, 85, 85, '#ffdf9568')
+        at(mx, my, 1, -0.39)
+        path('M-7 -47 A47 47 0 1 0 46 7 A41 41 0 0 1 -7 -47', '#ffedb1')
+        end()
+        twinkle(mx + 30, my - 23, 9)
+        for (let i = 0; i < w; i += 525) {
+          at(i, 0)
+          mountains(618, true)
+          end()
+        }
+        for (let j = 0; j < 3; j++) {
+          for (let x = -20; x < w + 50; x += 14 + r() * 38)
+            pine(x, 650 + j * 56 + sin(x * 0.009 + j) * 55, 0.23 + r() * 0.45 + j * 0.22, true, false, j)
+          path(
+            'M0 ' +
+              (585 + j * 61) +
+              ' Q' +
+              w * 0.47 +
+              ' ' +
+              (697 + j * 57) +
+              ' ' +
+              w +
+              ' ' +
+              (568 + 82 * j) +
+              ' V900 H0Z',
+            vert(596 + j * 59, 200, '#658bca', '#27457a'),
+          )
+        }
+        at(w - max(178, (w - 420) * 0.265), 653, 0.83)
+        glow(0, -71, 273, 165, '#ffc78950')
+        box(-110, -113, 220, 128, '#422938')
+        path('M-110 -110 L0 -191 110 -110Z', '#422938')
+        box(46, -186, 24, 68, '#4f3845')
+        box(39, -193, 39, 12, '#c1d8ff', 6)
+        line('M-129 -101 L0 -195 129 -101', '#13264f', 32)
+        line('M-130 -115 L0 -207 130 -115', '#abc6f5', 21)
+        for (let x of [-69, 69, 0]) {
+          const y = x ? -60 : -141
+          glow(x, y, 68, 68, '#ff9245a0')
+          box(x - 18, y - 21, 36, 42, vert(y - 21, 42, '#ffb643', '#ffea96'), 3, '#201c39', 5)
+          box(x - 2, y - 20, 4, 40, '#613227')
+          box(x - 18, y - 3, 36, 4, '#613227')
+        }
+        box(-21, -71, 42, 80, '#241b3b', 5)
+        wreath(0, -50, 0.17)
+        bulbs(-114, -100, 228, 14, 14)
+        oval(0, 9, 212, 26, vert(-18, 58, '#9fbfef', '#5883be'))
+        glow(-66, 6, 89, 20, '#ffd38b80')
+        end()
+        for (let i = 0; i < 2; i++) {
+          at(i ? w : 0, 0, i ? -1 : 1, 0, 1)
+          pine(57, 762, 1.51, true, false, 1)
+          pine(i ? 99 : 151, 784, 0.86, true, i === 0, 2)
+          pine(-10, 871, 1.24, true, false, 1)
+          end()
+        }
+        path(
+          'M0 750 Q' + w * 0.28 + ' 869 ' + w * 0.5 + ' 790 T' + w + ' 767 V900 H0Z',
+          vert(748, 174, '#33558e', '#0a1d43'),
+        )
+        path('M0 821 Q' + w * 0.48 + ' 935 ' + w + ' 774 V900 H0Z', vert(795, 107, '#1a3566', '#071432'))
+        flakes(0, floor(w * 0.18), w, 900)
+        c = prev
+      }
+
+      // 角色的眼珠、眼睑、眉毛、耳朵、嘴和帽球都独立于躯干运动。
+      function eye(x, y, r, side, o, dog = false) {
+        let mood = o.mood || 'joy',
+          shock = ['scared', 'surprise'].includes(mood),
+          angry = mood === 'mad'
+        const blink = o.blink ?? max(bell((T + 0.4) % 3.73, 1.33, 0.057), bell(T % 5.41, 4, 0.05))
+        const lid = bound(1 - blink - (o.squint || 0) - (mood === 'strain' ? 0.64 : 0))
+        at(x, y, r / 32, mood === 'strain' ? -side * 0.14 : 0)
+        if (lid < 0.14 || mood === 'sleep' || mood === 'laugh') {
+          let k = mood === 'sleep' ? 1 : -1
+          line('M-27 0 Q0 ' + 22 * k + ' 26 -1', '#542f35', 7)
+          line('M-20 7 Q-6 ' + 19 * k + ' 21 6', '#ffffff90', 3)
+        } else {
+          at(0, 0, 1, 0, lid * (shock ? 1.05 : 1))
+          let p = oval(0, 0, 33, 39, rad(-9, -6, 47, '#ffffff', '#fffdfa', '#bacbe4'), '#47232c', 3.7)
+          clip(p)
+          const ix = bound(o.look ?? 0.07, -1, 1) * 11 - side * 3,
+            iy = bound(o.down || 0, -1, 1) * 10 + 1
+          at(ix, iy, shock ? 0.84 : 0.99)
+          oval(
+            0,
+            0,
+            27.7,
+            34,
+            vert(-33, 68, ...(dog ? ['#0e193e', '#0870af', '#55e1ff'] : ['#351128', '#8b3c0e', '#ffbc35'])),
+            '#1e1730',
+            3.5,
+          )
+          oval(0, -3, 21, 26.4, vert(-29, 55, '#1f1d2e', '#100e1c', '#331c26'))
+          for (let i = -7; i <= 7; i++) {
+            let a = i * 0.17
+            line(
+              'M' + sin(a) * 21 + ' ' + cos(a) * 26 + 'L' + sin(a) * 24 + ' ' + cos(a) * 30,
+              '#fff1b844',
+              1.8,
+            )
+          }
+          oval(-7, -17, 17, 10, '#91caff29', null, 0, -0.35)
+          disk(-9, -15, 8.5, 'white')
+          disk(10, -7, 3.8, '#fffeed')
+          disk(11, 18, 3.3, '#ffffffb0')
+          if (o.spark) star(3, 6, 10, '#fffabc')
+          end()
+          end()
+          line('M-33 -4 C-30 -55 28 -52 33 -7', '#34202d', 5)
+          end()
+        }
+        let sad = mood === 'sad' || mood === 'scared',
+          ang = side * (angry ? -0.52 : sad ? 0.42 : 0.075)
+        at(0, shock ? -51 : angry ? -32 : -44, 1, ang + (o.brow || 0) * side)
+        line('M-16 0 Q0 -9 16 -2', dog ? '#212136' : o.dirt ? '#282235' : '#8a341c', 7.5)
+        end()
+        if (mood === 'cry' || o.tear) {
+          at(26 * side, 24 + 16 * ((T * 2) % 1), 0.78)
+          path('M0 -11 Q21 12 0 15 Q-19 13 0 -11', vert(-12, 25, '#bfe9ff', '#4ba3ef'), '#fff', 2)
+          disk(-3, 5, 3, 'white')
+          end()
+        }
+        end()
+      }
+      function mouth(x, y, o, dog = false) {
+        const { mood = 'joy', talk = 0 } = o
+        const worried = ['scared', 'sad', 'strain', 'mad', 'cry'].includes(mood)
+        const h = talk ? talk.gap : (o.open ?? (mood === 'joy' ? 0.28 : 0))
+        const w = talk ? talk.width : (o.round ? 17 : worried ? 26 : 31) + h * 6
+        at(x, y)
+        if (h > 0.065) {
+          at(0, 3, w / 32, 0, 0.15 + h * 0.93)
+          const p = path(
+            worried
+              ? 'M-33 14 Q-30 -7 0 -6 Q30 -7 33 14 C38 48 -38 48 -33 14'
+              : 'M-33 0 Q0 -9 33 0 C28 56 -27 56 -33 0',
+            vert(0, 42, '#310f21', '#7b1e36'),
+            '#531b29',
+            3.5,
+          )
+          clip(p)
+          oval(0, 38, 23, 15, vert(23, 18, '#ff98a2', '#ed4564'))
+          if (mood === 'mad' || mood === 'strain') {
+            path('M-30 0 L-21 21 -14 4 H14 L21 21 30 0V-10H-30Z', '#fffdf3')
+          } else if (w > 23) path('M-24 0 Q0 10 24 0V-6H-24Z', '#fff8e9')
+          end()
+          end()
+        } else if (worried) line('M-19 10 Q0 -4 19 10', '#592733', 4.8)
+        else line('M-21 -1 Q-11 9 0 0 Q12 9 22 -1', '#612638', 4)
+        line('M0 -13V0', '#5d2831', 3)
+        at(0, -17, dog ? 1.45 : 1)
+        path(
+          'M-15 1 C-25 -15 23 -15 15 1 Q0 21 -15 1',
+          vert(-10, 21, ...(dog ? ['#676077', '#262136', '#0d1123'] : ['#ffaba3', '#fc7772', '#b73547'])),
+          dog ? '#131225' : '#a94437',
+          1.6,
+        )
+        oval(-4, -6, 6, 2.5, '#ffffff8c')
+        end()
+        end()
+      }
+      function ear(x, y, sg, dog, o) {
+        const flop = o.flop || 0
+        at(x, y, sg, -sg * 0.08 + sg * flop * 0.95, 1)
+        cached('ear' + dog, -51, -99, 125, 145, () => {
+          path(
+            'M-48 -6 Q-27 -53 24 -89 Q40 -101 47 -78 Q60 -20 42 25Z',
+            grad(
+              -44,
+              4,
+              43,
+              -50,
+              ...(dog ? ['#232638', '#424459', '#171628'] : ['#c95412', '#f98622', '#ffcb60']),
+            ),
+            '#ffdf9788',
+            2,
+          )
+          path('M-27 -17 Q15 -65 31 -64 Q43 -33 30 -1Z', vert(-73, 72, '#8f3b43', '#ff988b', '#ffdec2'))
+          path('M-24 -24 L-4 -21 3 -37 9 -22 22 -33 22 -14 41 -8 28 9 -32 7Z', '#fff1c9')
+          line('M30 -86 Q48 -88 50 -31', '#fff5c9a3', 3)
+        })
+        end()
+      }
+      function hat(dog, o) {
+        const sway = sin(T * 5.2) * 0.13 + (o.tilt || 0) * 0.6 + (o.flap || 0)
+        at(0, -88, 1, (dog ? 0.124 : -0.108) + (o.hatTilt || 0))
+        cached('cap' + dog, -178, -135, 313, 179, () => {
+          let p = path(
+            'M-112 9 Q-103 -79 -152 -67 Q-79 -157 22 -105 Q81 -84 110 6 Q0 40 -112 9Z',
+            rad(24, -98, 185, ...(dog ? blue : red)),
+            '#7c153421',
+            2,
+          )
+          clip(p)
+          if (dog)
+            for (let j = 0; j < 8; j++)
+              line(
+                'M-139 ' + (j * 22 - 152) + 'Q-25 ' + (j * 22 - 95) + ' 113 ' + (j * 22 - 166),
+                '#edfcff',
+                10,
+              )
+          line('M-115 -80 Q-15 -163 74 -47', '#fff7c450', 6)
+          path('M-80 -92 Q-30 -15 8 0 L-134 6Z', '#55092728')
+          let r = rng(4)
+          for (let i = 0; i < 2300; i++) disk(r() * 250 - 134, r() * 144 - 120, r() * 0.88, '#fff1c740')
+          end()
+        })
+        at(-106, -79, 1, sway)
+        path('M-9 -10 Q-54 -5 -60 74 L-28 75 Q-22 28 34 19Z', grad(-54, 0, 9, 40, ...(dog ? blue : red)))
+        if (dog) line('M-47 22l33 23M-55 49l26 15', '#f1faff', 8)
+        puff(-48, 74, 27, 27, snowWhite)
+        end()
+        cached('fluffy-band' + dog, -136, -36, 270, 99, () => {
+          line('M-108 27 Q-4 -13 107 18', '#64193845', 48)
+          let r = rng(70)
+          for (let i = 0; i < 29; i++) {
+            let x = -108 + i * 7.7,
+              y = 8 + 0.00177 * x * x - x * 0.012 - 13
+            disk(x, y, 22 + r() * 4, vert(y - 24, 49, ...(dog ? ice : snowWhite)))
+          }
+          for (let j = 0; j < 1300; j++) {
+            let x = r() * 235 - 118,
+              y = -6 + 0.00177 * x * x + (r() - 0.5) * 47
+            line('M' + x + ' ' + y + 'l-1 5', '#fffde576', 1.2)
+          }
+        })
+        end()
+      }
+      function grime(x, y, w, h, seed) {
+        const r = rng(seed)
+        for (let i = 0; i < 125; i++) {
+          let a = r() * TAU,
+            d = sqrt(r()),
+            u = cos(a) * d,
+            v = sin(a) * d
+          disk(x + u * w, y + v * h, 0.6 + pow(r(), 5) * 12, i % 3 ? '#28243895' : '#221b29ab')
+        }
+      }
+      function headBase(dog, dirt) {
+        cached(
+          'face' + dog + dirt,
+          -161,
+          -132,
+          322,
+          262,
+          () => {
+            const pal = dog
+              ? ['#697384', '#434252', '#242438', '#101524']
+              : dirt
+                ? ['#aa7344', '#6b4c41', '#3d3236', '#211d2b']
+                : ['#ffde83', '#ffab36', '#f47b1a', '#b64513']
+            orb(0, 0, 141, 111, ...pal)
+            fur(
+              0,
+              -1,
+              140,
+              110,
+              4.8,
+              dog || dirt ? ['#231a3b42', '#8992bf44', '#d7b88b49'] : ['#fff6a547', '#ffdf8a59', '#a5401929'],
+              174,
+              2850,
+            )
+            if (dog) {
+              path(
+                'M0 -86 Q-13 -76 -18 -33 Q-21 23 -58 29 Q-111 48 -134 -17 Q-156 58 -81 94 Q0 132 82 93 Q153 54 135 -17 Q115 43 63 31 Q25 24 18 -26 Q12 -74 0 -86Z',
+                vert(-65, 175, ...ice),
+              )
+              for (let s of [-1, 1]) {
+                at(s * 58, -50, s, -s * 0.16, 1)
+                oval(0, 0, 26, 13, '#f4f5fb')
+                end()
+              }
+            } else {
+              for (let s of [-1, 1]) {
+                at(0, 0, s, 0, 1)
+                const f = dirt ? '#261f2b' : '#b04414'
+                path(
+                  'M27 -91 Q36 -69 31 -51 Q51 -59 54 -88Z M129 -38 Q85 -35 98 -23 Q107 -20 137 -12Z M141 -1 Q112 -3 96 14 Q103 21 136 20Z M131 36 Q94 27 92 38 Q101 48 113 58Z',
+                  f,
+                )
+                end()
+              }
+              path('M-17 -98 Q-18 -56 0 -42 Q15 -57 17 -98Z', dirt ? '#231e2a' : '#af4114')
+              if (dirt) {
+                grime(-54, -40, 69, 46, 64)
+                grime(72, 27, 52, 37, 91)
+                grime(-93, 43, 29, 32, 7)
+              }
+              path(
+                'M-128 36 Q-110 68 -80 55 Q0 8 89 54 Q111 68 127 35 Q104 110 0 112 Q-89 109 -128 36Z',
+                dirt ? '#735953' : vert(43, 74, '#fffdfa', '#ffe5af', '#ed9e62'),
+              )
+            }
+            line('M71 -94 Q133 -66 140 -5', '#ffe0a2be', 4)
+            line('M95 -78 Q136 -46 139 -13', '#fff8cfc0', 2)
+            for (let s of [-1, 1]) {
+              glow(s * 88, 40, 34, 23, dog ? '#ff9f9a73' : '#ec494491')
+              oval(s * 86, 41, 12, 4, '#ffffff52')
+            }
+          },
+          1.85,
+        )
+      }
+      function face(o) {
+        const dog = o.dog,
+          dirt = o.dirt
+        at(0, 0, 1, o.tilt || 0, o.squash || 1)
+        if (o.bristle) {
+          for (let i = 0; i < 45; i++) {
+            let a = (i * TAU) / 45
+            at(cos(a) * 125, sin(a) * 94, 1, a)
+            path('M0 -15 L' + (22 + 23 * o.bristle) + ' -7 L3 21Z', i % 3 ? '#513931' : '#b46421')
+            end()
+          }
+        }
+        for (let s of [-1, 1]) ear(s * 87, -54, s, dog, o)
+        headBase(!!dog, !!dirt)
+        if (!o.bare) hat(dog, o)
+        if (o.snow) {
+          for (let [x, y, r] of [
+            [-107, -44, 10],
+            [-83, -58, 6],
+            [93, -73, 13],
+            [106, -68, 7],
+            [118, 34, 6],
+            [-116, 49, 7],
+            [-83, 77, 4],
+          ])
+            puff(x, y, r, r * 0.72)
+        }
+        if (dirt && !o.bare) {
+          at(0, -88, 1, (o.hatTilt || 0) - 0.108)
+          cached('dirtyhat', -146, -112, 285, 149, () => {
+            grime(-44, -16, 66, 31, 76)
+            grime(70, -19, 25, 40, 56)
+          })
+          end()
+        }
+        let turn = o.turn ?? (o.look || 0) * 0.47
+        at(turn * 27, (o.down || 0) * 6, 1 - abs(turn) * 0.06)
+        for (let s of [-1, 1]) eye(s * 53, -4, 32 * (1 - s * turn * 0.09), s, o, dog)
+        let muzzle = dirt
+          ? ['#dbb689', '#a27e62', '#72504a']
+          : dog
+            ? ['#ffffff', '#f5faff', '#c9d4e5']
+            : ['#fffefa', '#fff5d8', '#f6c282']
+        at(turn * 7, 0)
+        for (let s of [-1, 1]) {
+          orb(s * 25, 49, 36, 22, ...muzzle)
+          for (let k = 0; k < 3; k++)
+            disk(s * (32 + (k % 2) * 9), 43 + k * 5, 1.65, dog ? '#657288' : '#8e553d')
+          if (!dog) {
+            at(0, 0, s, 0, 1)
+            line('M51 49 Q109 39 154 48 M55 54 Q113 52 153 70 M52 59 Q106 62 131 86', '#fff6d5dd', 2)
+            end()
+          }
+        }
+        mouth(0, 51, o, dog)
+        end()
+        end()
+        end()
+      }
+
+      // 礼盒有独立的旋转中心，可以从爪中脱手，也可以被抱在胸前。
+      function gift(x, y, s = 1, a = 0, card = false) {
+        at(x, y, s, a)
+        cached(
+          'parcel',
+          -125,
+          -132,
+          250,
+          224,
+          () => {
+            box(
+              -105,
+              -48,
+              210,
+              127,
+              grad(-105, 12, 99, -1, '#075046', '#108669', '#32bc76', '#148357'),
+              10,
+              '#084734',
+              2,
+            )
+            box(63, -48, 42, 126, '#004d437f', 6)
+            for (let i = 0; i < 5; i++)
+              for (let j = 0; j < 3; j++) {
+                let x = -86 + i * 38 + (j % 2) * 13,
+                  y = -13 + j * 34
+                star(x, y, 5, '#ffefa848', 5, 0.25, 0.45)
+                disk(x + 10, y + 11, 2, '#fff9bf65')
+              }
+            box(-105, -48, 210, 27, vert(-48, 25, '#00282cbb', '#00362900'))
+            box(-111, -69, 222, 34, vert(-71, 38, '#ff8262', '#f73e2f', '#b81125'), 7, '#941c23', 2)
+            box(65, -68, 46, 32, '#92082755', 5)
+            line('M-101 -64H99', '#ffaf7e', 2.5)
+            box(
+              -33,
+              -69,
+              33,
+              148,
+              grad(-34, 0, 2, 0, '#a5490c', '#ffcb3c', '#fff3a0', '#ffad1f', '#a64009'),
+              2,
+            )
+            box(-105, 2, 210, 20, vert(1, 21, '#fff3a1', '#ffb829', '#c15a08'), 2)
+            box(-32, -66, 31, 142, grad(-33, 0, 0, 0, '#d97404', '#fff19a', '#ffc532', '#cb660c'), 2)
+            for (let k of [1, -1]) {
+              at(-16, -58, k, 0, 1)
+              path('M0 3 Q24 9 43 56 L51 38 68 45 Q45 4 9 -3Z', grad(11, 5, 56, 42, ...gold), '#bf5c11', 1)
+              path(
+                'M-8 2 C35 -86 89 -46 66 -13 Q52 15 -8 6Z',
+                grad(8, -18, 57, 10, '#ee8616', '#fff59c', '#ffbe2a', '#ffed70'),
+                '#ce6d14',
+                2,
+              )
+              path('M8 -1 Q59 -46 62 -22 Q59 -4 8 -1', vert(-28, 31, '#88360b', '#ce7313', '#ffda5d'))
+              line('M8 -19 Q34 -49 53 -42', '#fff4b9', 4)
+              end()
+            }
+            orb(-16, -58, 19, 16, ...gold)
+            line('M-104 68 Q-104 79 -95 78H92', '#002f3555', 4)
+          },
+          2,
+        )
+        if (card) {
+          line('M-9 -58 Q69 -64 54 -12', '#fff3b1', 3)
+          at(55, 12, 1, 0.25 + sin(T * 3) * 0.07)
+          box(-23, -34, 46, 68, '#cb1e2b', 5, '#ffdb92', 2)
+          disk(0, -25, 4, '#662030')
+          star(0, 5, 14, '#ffde88', 5, 0, 0.5)
+          end()
+        }
+        end()
+      }
+      function paw(x, y, s, dog, dirt, a = 0, pads = false) {
+        at(x, y, s, a)
+        orb(0, 0, 32, 29, ...(dog ? ice : dirt ? ['#ac7157', '#635052', '#3b3036'] : orange))
+        if (pads) {
+          for (let j = -1; j <= 1; j++) oval(j * 13, -12 + abs(j) * 4, 5.5, 6, dog ? '#483847' : '#f7958b')
+          oval(0, 7, 14, 10, dog ? '#483847' : '#fa9f94')
+        } else line('M-12 14l-2 7 M0 16l-1 7', dog ? '#687b9a7d' : '#80352864', 2.7)
+        end()
+      }
+      function tail(o) {
+        at(-61, 205, o.tailSide || 1, sin(T * 3.2) * 0.18 + 0.13 * (o.stride || 0), 1)
+        cached('tail' + !!o.dog + !!o.dirt, -179, -139, 222, 227, () => {
+          const pathD = 'M8 30 C-78 89 -110 1 -127 -52 Q-136 -76 -153 -91'
+          const p = path(
+            'M24 45 C-90 122 -134 19 -153 -39 Q-158 -59 -171 -79 C-184 -101 -155 -127 -131 -111 C-88 -88 -98 -44 -67 -8 Q-42 24 -7 4Z',
+            grad(
+              -161,
+              48,
+              -80,
+              10,
+              ...(o.dog
+                ? charcoal
+                : o.dirt
+                  ? ['#432838', '#89503c', '#543636']
+                  : ['#bd4619', '#f4721e', '#ffb83e']),
+            ),
+          )
+          clip(p)
+          if (o.dog)
+            path(
+              'M-188 -128H-72V-38L-100 -47L-97 -32L-111 -43L-117 -29L-132 -36L-144 -21L-180 -24Z',
+              grad(-142, -105, -99, -46, ...ice),
+            )
+          else {
+            for (let [x, y, a] of [
+              [-143, -84, -0.62],
+              [-122, -36, -0.32],
+              [-104, 13, -0.64],
+              [-59, 49, -1.16],
+            ]) {
+              at(x, y, 1, a)
+              path('M-46 -18Q-6 -35 35 -7L37 10Q3 -11 -46 6Z', o.dirt ? '#2e24328c' : '#a0361d9e')
+              end()
+            }
+          }
+          let r = rng(244)
+          for (let i = 0; i < 1400; i++) {
+            const x = -176 + r() * 197,
+              y = -127 + r() * 218
+            line('M' + x + ' ' + y + 'l-3 -5', i % 4 ? '#fff1b935' : '#43273a33', 1.2)
+          }
+          line(pathD, '#fff2bc21', 11)
+          end()
+        })
+        end()
+      }
+      function coat(o) {
+        const dog = !!o.dog
+        cached('coat' + dog + !!o.dirt, -145, 50, 290, 252, () => {
+          let p = oval(0, 176, 128, 111, rad(48, 144, 183, ...(dog ? blue : red)))
+          clip(p)
+          const r = rng(936)
+          if (dog)
+            for (let i = -142; i <= 141; i += 8)
+              line('M' + i + ' 68q' + i * 0.32 + ' 99 0 208', '#fbfeff26', 2)
+          for (let i = 0; i < 2100; i++) disk(r() * 268 - 134, 70 + r() * 220, 0.4 + r() * 0.75, '#fff3c225')
+          if (o.dirt) {
+            grime(-61, 166, 62, 62, 6)
+            grime(60, 222, 80, 59, 22)
+            box(-129, 55, 270, 248, '#33153343')
+          }
+          line('M-129 214 Q0 267 129 214', '#4a2532', 24)
+          box(-23, 225, 46, 31, '#443142', 5, '#f3b435', 7)
+          if (dog) {
+            box(-135, 208, 270, 53, '#70caff')
+            line('M0 82V275', '#2f7eae', 5)
+          }
+          for (let j = 0; j < 2; j++) orb(0, 153 + 43 * j, 11, 11, ...(dog ? ice : gold))
+          end()
+          for (let j = 0; j < 19; j++) {
+            let x = (j - 9) * 11.4
+            puff(
+              x,
+              265 - 0.0035 * x * x,
+              15,
+              14,
+              dog ? blue : o.dirt ? ['#a4988b', '#7d7077', '#615858'] : ice,
+            )
+          }
+          for (let j = 0; j < 15; j++) {
+            let x = (j - 7) * 13.6
+            puff(
+              x,
+              113 - x * x * 0.0026,
+              22,
+              20,
+              dog ? blue : o.dirt ? ['#ac9883', '#766664', '#574747'] : snowWhite,
+            )
+          }
+          glow(0, 90, 129, 53, '#5d142686')
+        })
+      }
+      function arm(s, x, y, o, pads = false) {
+        const color = o.dog ? blue : red,
+          ax = s * 85,
+          ay = 142
+        let ex = lerp(ax, x, 0.51) + s * (o.hips ? 45 : 22),
+          ey = lerp(ay, y, 0.5) + (o.hips ? 38 : 12)
+        let d = 'M' + ax + ' ' + ay + ' Q' + ex + ' ' + ey + ' ' + x + ' ' + y
+        line(d, '#41182838', 64)
+        line(d, grad(ax - 20, ay - 32, ax + 8, max(ay, y) + 27, ...color), 57)
+        let angle = Math.atan2(y - ey, x - ex)
+        at(x - 20 * cos(angle), y - 20 * sin(angle), 1, angle)
+        puff(0, 0, 18, 34, o.dog ? blue : o.dirt ? ['#aba197', '#938077', '#514748'] : snowWhite)
+        end()
+        paw(x, y, 1, o.dog, o.dirt, angle - PI * 0.5, pads)
+      }
+      function fleeing(x, y, scale, t) {
+        const phase = t * 18,
+          kick = sin(phase)
+        at(x, y, scale, 0.07 * kick)
+        for (let s of [-1, 1]) {
+          const a = s * kick
+          at(s * 71, 220, 1, s * 0.13 + 0.32 * a)
+          orb(0, 36, 38, 53, ...red)
+          puff(0, 76, 36, 12)
+          paw(s * 6, 90 - a * 42, 1.12, false, true, 0, a > 0.1)
+          end()
+          arm(s, s * (131 + a * 22), 168 - 72 * a, { dirt: true })
+        }
+        coat({ dirt: true })
+        orb(0, 174, 107, 89, '#e04d35', '#bc2331', '#8f2031')
+        grime(23, 179, 73, 61, 272)
+        at(39, 26, 1, 0.41 * kick)
+        tail({ stride: kick })
+        end()
+        at(0, -4, 1, -0.13 * kick)
+        for (let s of [-1, 1]) ear(s * 83, -51, s, false, {})
+        orb(0, 0, 139, 113, '#bf7136', '#985b31', '#52363a', '#382331')
+        for (let j = -2; j <= 2; j++) line('M' + j * 46 + ' -67 q-8 65 2 88', '#4a2a27', 17)
+        grime(-30, 13, 87, 78, 472)
+        hat(false, { hatTilt: 0.27, flap: 0.44 * kick })
+        end()
+        end()
+      }
+      function actor(x, y, scale, o = {}) {
+        at(x, y, scale * (o.flip ? -1 : 1), o.angle || 0, scale)
+        const run = o.run || 0,
+          stride = o.stride ?? sin(T * 15) * run
+        if (!o.hideTail) tail({ ...o, stride })
+        if (!o.hideFeet)
+          for (let s of [-1, 1]) {
+            let a = stride * s
+            at(s * 57, 228, 1, o.sit ? -s * 0.54 : -a * 0.75)
+            let lift = o.sit ? 45 : max(0, cos(o.phase ?? T * 15) * s) * run * 37
+            orb(0, 41 - lift * 0.46, 36, 60 - lift * 0.43, ...(o.dog ? blue : red))
+            puff(0, 72 - lift, 37, 17, o.dog ? ice : snowWhite)
+            paw(s * 5, 91 - lift, 1.22, o.dog, o.dirt, -s * 0.16, !!o.sit || (run > 0.3 && a > 0.5))
+            end()
+          }
+        coat(o)
+        if (o.snow) for (let i = 0; i < 6; i++) puff(sin(i * 2.36) * 108, 139 + i * 25, 8, 5)
+        let px = o.gx ?? 6,
+          py = o.gy ?? 185
+        if (o.gift) gift(px, py, o.gs || 0.91, o.ga || 0, o.card)
+        function arms() {
+          for (let s of [-1, 1]) {
+            const hand =
+              (s === -1 ? o.left : o.right) ||
+              (o.gift
+                ? [px + s * (o.gs || 0.91) * 106, py - 4 + s * (o.ga || 0) * 77]
+                : o.hips
+                  ? [s * 112, 181]
+                  : [s * (123 + abs(stride) * 26), 196 + s * stride * 91])
+            arm(s, hand[0], hand[1], o, hand[2])
+          }
+        }
+        if (!o.front) arms()
+        at(o.hx || 0, o.hy || 0, o.headScale || 1)
+        face(o)
+        end()
+        if (o.front) arms()
+        end()
+      }
+      function sled(x, y, s, o) {
+        at(x, y, s, o.slope || 0)
+        cached('sleighback', -239, -235, 485, 363, () => {
+          line('M-196 -183 Q-183 -58 -116 -36 H141', '#783524', 30)
+          for (let i = 0; i < 5; i++) wood(-195 + i * 5, -182 + i * 27, 144, 27, i, true)
+          line('M-195 -184L-160 -37', '#884020', 19)
+          line('M-191 -178L-158 -47', '#ffb868', 4)
+          line('M-204 76H122 Q201 76 177 10', '#793527', 16)
+          line('M-154 -61L-126 77 M108 -47L83 78', '#98472b', 18)
+          box(-172, -78, 335, 57, vert(-78, 57, '#ffb75e', '#bc6532', '#75311e'), 17)
+          box(-166, -88, 303, 21, '#aa1527', 11)
+        })
+        actor(o.dx || 0, -349 + (o.dy || 0), o.scale || 1, { sit: true, gift: true, hideTail: true, ...o })
+        cached('sleighfront', -242, -152, 491, 313, () => {
+          for (let x of [-135, 110]) {
+            line('M' + x + ' -43 l-16 151', '#743521', 27)
+            line('M' + x + ' -43 l-16 151', '#d6803d', 17)
+            disk(x, -14, 7, '#ffca65')
+          }
+          line('M-215 97 Q-175 117 -133 117 H121 Q230 116 213 14 Q208 -9 185 4', '#68332b', 26)
+          line(
+            'M-215 94 Q-175 114 -133 114 H121 Q230 113 213 11 Q208 -12 185 1',
+            vert(-6, 126, '#fff0ac', '#e48f42', '#a3461c', '#fcb558'),
+            16,
+          )
+          path(
+            'M-216 -129 Q-181 -51 -112 -63 L137 -63 Q181 -65 186 -103 Q199 -141 218 -116 Q196 -89 192 -40 Q175 24 103 18 L-127 18 Q-200 17 -216 -129Z',
+            vert(-92, 111, '#ffcc76', '#d16431', '#92341e'),
+            '#723422',
+            5,
+          )
+          line('M-216 -129 Q-181 -51 -112 -63 H137 Q181 -65 186 -103 Q199 -141 218 -116', '#ffe496', 9)
+          line('M-174 -25 Q-138 -6 40 -14 M-120 3H96', '#8835248a', 3)
+          for (let x of [-148, -103, 89, 146]) orb(x, -30, 7, 7, ...gold)
+          star(0, -21, 27, '#ffdb73', 6, 0, 0.38)
+          disk(0, -21, 7, '#ffe9a5')
+        })
+        if (!o.broken) line('M169 -50 Q255 -55 570 -162', '#a3582a', 11)
+        else {
+          line('M169 -50 q109 ' + (13 + 16 * sin(T * 17)) + ' 140 64', '#ae6432', 10)
+        }
+        end()
+      }
+
+      // 片头字样和冬青装饰也由路径与系统字形绘制。
+      function holly(x, y, s, a) {
+        at(x, y, s, a)
+        for (let k of [-1, 1]) {
+          at(0, 0, k, -k * 0.54, 1)
+          path(
+            'M0 0 Q0 -15 -9 -19 Q-2 -23 -3 -36 Q3 -46 7 -58 Q9 -43 22 -40 Q19 -27 26 -22 Q13 -16 0 0',
+            grad(-5, -8, 9, -40, '#06604b', '#13925e', '#57c668'),
+            '#fff5c4',
+            3,
+          )
+          line('M1 -6L8 -45', '#a3e976', 2)
+          end()
+        }
+        for (let [u, v] of [
+          [-8, -5],
+          [8, -7],
+          [3, 6],
+        ])
+          orb(u, v, 9, 9, ...red)
+        end()
+      }
+      function poster(t) {
+        outside(0, 0, true)
+        glow(270, 174, 287, 226, '#1669bda6')
+        for (let [x, y, s] of [
+          [77, 77, 8],
+          [440, 88, 12],
+          [32, 180, 8],
+          [505, 163, 9],
+          [410, 310, 7],
+        ])
+          twinkle(x, y, s + sin(t * 3 + x) * 2)
+        shadow(263, 769, 271, 57)
+        sled(256, 656, 0.918, {
+          dy: 8 + 3 * sin(t * 2.8),
+          look: 0.23,
+          down: -0.07,
+          tilt: -0.075 + sin(t * 2) * 0.047,
+          open: 0.52 + 0.07 * sin(t * 3),
+          spark: true,
+          gx: 14,
+          gy: 189,
+          ga: -0.06,
+        })
+        flakes(t, 53)
+        const font = '"Microsoft YaHei","PingFang SC",sans-serif'
+        function letters(str, y, size, color, spacing) {
+          for (let j = 0; j < str.length; j++) {
+            let i = j - (str.length - 1) / 2
+            at(270 + i * spacing, y + 2.7 * i * i, 1, i * 0.052)
+            const ink = vert(-30, 61, '#ff7843', '#f03627', '#be1328')
+            text(str[j], 0, 8, size, '#144985', 'bold', font, '#174177', 13)
+            text(str[j], 0, 1, size, '#ffe3ae', 'bold', font, '#fff7d4', 11)
+            text(str[j], 0, -1, size, ink, 'bold', font, ink, 1.4)
+            end()
+          }
+        }
+        at(270, 44)
+        for (let j of [-1, 1]) {
+          line('M' + j * 117 + ' 0h' + j * 49, '#ffe9ac', 2)
+          star(j * 175, 0, 6, '#ffe39b')
+        }
+        text('第 1 集  ·  胖橘送礼翻车记', 0, 0, 18, '#fff8df', 'bold', undefined, '#1c5a9c', 3)
+        end()
+        letters('胖橘圣诞送礼记', 111, 61, null, 64)
+        holly(497, 109, 0.59, 0.71)
+        twinkle(114, 150, 6 + 2 * sin(t * 3))
+        twinkle(339, 75, 7 + 2 * cos(t * 3))
+        twinkle(304, 465, 5 + 2 * sin(t * 4))
+      }
+
+      function deer(x, y, scale, o) {
+        at(x, y, scale, o.angle || 0)
+        const coat = ['#efb36f', '#b76632', '#85381d', '#4c2423'],
+          f = o.phase
+        function legs(d) {
+          for (let s of [-1, 1]) {
+            let ph = f + (d < 0 ? PI : 0) + (s > 0 ? 0.91 : 0),
+              lift = max(0, sin(ph))
+            let dx = s * 71 - 10 * d,
+              ex = dx + cos(ph) * 56 * o.stride,
+              ey = (o.ground ?? 166) - lift * 52 * o.stride
+            let kx = lerp(dx, ex, 0.5) - s * lift * 26
+            let p = 'M' + dx + ' 0Q' + (kx + s * 9) + ' 57 ' + kx + ' 91 L' + ex + ' ' + (ey - 15)
+            line(p, vert(31, 122, ...(d < 0 ? ['#812e1b', '#552722'] : coat)), 33)
+            orb(ex + 5, ey - 13, 23, 18, '#694239', '#39202c', '#2b1d2b')
+          }
+        }
+        legs(-1)
+        at(-99, -9, 1, sin(f) * 0.42)
+        oval(-14, -15, 34, 17, '#ffefca', null, 0, 0.53)
+        end()
+        orb(0, 0, 115, 77, ...coat)
+        oval(4, 51, 73, 25, '#ffdfac')
+        for (let j = 0; j < 7; j++) disk(-84 + (j % 4) * 21, -20 + floor(j / 4) * 20, 5, '#ffe1a6')
+        orb(65, -47, 60, 104, ...coat)
+        line('M-10 -66Q-44 5 -12 70 M-23 11L91 -20', '#482328', 20)
+        line('M-10 -66Q-44 5 -12 70 M-23 11L91 -20', '#9e522c', 11)
+        if (!o.free) line('M-26 2 L-550 113', '#b16c37', 11)
+        orb(-26, 3, 16, 16, ...gold)
+        legs(1)
+        at(72, -124 + 6 * sin(f), 1, o.nod || 0)
+        for (let s of [-1, 1]) {
+          at(59 * s, -74, s, s * sin(T * 3.4) * 0.04, 1)
+          const d = 'M-7 17 Q64 -48 36 -108 M26 -28 Q75 -37 86 -70 M45 -68 Q11 -76 4 -116'
+          line(d, '#572d28', 27)
+          line(d, grad(24, 0, 59, -114, '#763822', '#ae5d2c', '#d8894d'), 22)
+          line('M41 -104L45 -84M7 -111Q10 -96 15 -94M84 -66L79 -57', '#ffda8d', 5)
+          end()
+          at(83 * s, -38, s, -s * (0.34 + 0.1 * sin(f)), 1)
+          orb(24, -4, 46, 24, ...coat)
+          oval(29, 0, 32, 14, '#fda581')
+          end()
+        }
+        line('M-61 74 Q-177 ' + (36 + sin(f) * 20) + ' -201 72', '#ac142e', 31)
+        line('M-183 64l-2 22', '#ffe6a4', 7)
+        orb(-12, 84, 92, 34, ...red)
+        for (let i = -5; i <= 5; i++) line('M' + (i * 15 - 9) + ' 79l-5 20', '#ffba823b', 4)
+        for (let i = -1; i <= 1; i++) {
+          at(i * 50 - 9, 113 + 8 * cos(i * 2), 1, sin(f + i) * 0.5)
+          orb(0, 13, 13, 13, ...gold)
+          line('M0 13v11', '#793810', 2)
+          disk(0, 15, 3, '#723014')
+          end()
+        }
+        orb(0, -4, 107, 98, ...coat)
+        for (let j = -1; j <= 1; j++) oval(j * 18, -71 - abs(j) * 6, 4, 8, '#fff1c4', null, 0, j * 0.47)
+        for (let s of [-1, 1]) eye(s * 41 + 12, -14, 25, s, { ...o, look: 0.76 })
+        orb(23, 39, 72, 45, '#ffefd1', '#ffe0a6', '#d79864')
+        at(25, 40, 0.87)
+        mouth(0, 4, { ...o, round: true }, true)
+        end()
+        orb(27, 23, 33, 23, '#6e4142', '#442632', '#251928')
+        oval(17, 12, 9, 4, '#ffebc988', null, 0, -0.19)
+        end()
+        end()
+      }
+      function cord(x0, y0, x1, y1, pull, seed) {
+        let r = rng(seed),
+          L = Math.hypot(x1 - x0, y1 - y0)
+        at(x0, y0, 1, Math.atan2(y1 - y0, x1 - x0))
+        let d = 'M0 0L' + L + ' 0'
+        line(d, '#693422', 44)
+        line(d, vert(-20, 39, '#f9c27f', '#b36336', '#75321e'), 40)
+        for (let i = 3; i < L - 4; i += 24) {
+          let s = 'M' + i + ' -17q25 1 3 34'
+          line(s, '#87411e', 12)
+          line(s, vert(-14, 28, '#ffe5a5', '#df9552', '#ad592e'), 9)
+          if (r() < pull) line('M' + i + ' -14q8 -32 21 -33', '#ffdc96', 3)
+          if (r() < pull * 0.65) line('M' + i + ' 15q9 16 23 22', '#88401d', 2)
+        }
+        for (let i = 0; i < 9; i++)
+          line(
+            'M' + (L - 6) + ' ' + (r() * 28 - 14) + 'l' + r() * 41 + ' ' + (r() * 56 - 28),
+            i % 2 ? '#82401f' : '#f9ca78',
+            3 + r() * 3,
+          )
+        end()
+      }
+      function cabin(x, y, s) {
+        at(x, y, s)
+        cached('cabin', -293, -435, 586, 466, () => {
+          for (let i = 0; i < 9; i++) wood(-216, -256 + 29 * i, 432, 29, i, true)
+          box(94, -387, 60, 138, '#904437', 1)
+          box(82, -389, 81, 24, '#f5feff', 11)
+          path('M-233 -246L0 -401 233 -246Z', '#7e3623')
+          line('M-259 -221L0 -397 259 -221', '#763323', 38)
+          line('M-265 -239L0 -414 265 -239', '#fbfeff', 37)
+          box(-51, -189, 102, 190, '#78311e', 7, '#431d18', 7)
+          wreath(0, -132, 0.55)
+          for (let s of [-1, 1]) {
+            let x = 133 * s
+            box(x - 49, -189, 98, 105, '#ffda74', 6, '#76362b', 9)
+            line('M' + x + ' -188v103m-49 -57h92', '#783421', 8)
+            box(x - 62, -88, 125, 16, '#fff', 7)
+            glow(x, -130, 93, 96, '#ffbf4f8a')
+          }
+          bulbs(-210, -238, 210, 9)
+          bulbs(0, -238, 210, 9)
+          oval(0, 0, 259, 22, vert(-22, 43, '#fff', '#cbdefa'))
+        })
+        end()
+      }
+      function climbing() {
+        cached('window', 0, 0, 540, 960, () => {
+          sky()
+          for (let j = 0; j < 12; j++) wood(59, 146 + 53 * j, 539, 53, j, true)
+          line('M-42 181 L601 63', '#7a311c', 66)
+          line('M-42 150 L601 32', '#ffffff', 54)
+          for (let j = 0; j < 9; j++) {
+            at(j * 65, 174 - j * 12)
+            path('M-10 0L0 ' + (32 + 17 * sin(j)) + ' 10 0Z', '#f7fdffdf')
+            end()
+          }
+          box(242, 223, 316, 322, vert(219, 349, '#653534', '#f69951', '#ffdf84'), 10, '#5e2920', 21)
+          box(264, 243, 250, 277, '#ffac461c', 3, '#ffe09d', 8)
+          wreath(133, 323, 0.92)
+          bulbs(51, 175, 464, 18, 34)
+          box(45, 724, 531, 270, vert(723, 219, '#fcfaff', '#b1d2f0'))
+          oval(77, 763, 155, 110, '#f3faff')
+          oval(485, 770, 156, 54, '#fffefb')
+        })
+        actor(415, 440, 0.6, { dog: true, mood: 'sleep', angle: 1.21, hideTail: true, hy: sin(T * 3) * 5 })
+        box(242, 226, 300, 313, '#ffd28530', 9, '#77341e', 17)
+        line('M244 337H560M318 227V530', '#803726', 14)
+        path('M261 309L311 254V287L261 338Z M325 383L442 252H481L325 431Z', '#fffbe636')
+        box(216, 530, 364, 37, '#843925', 9)
+        box(215, 519, 357, 25, '#f3fcff', 12)
+      }
+      function roof() {
+        cached('roof', 0, 0, 540, 960, () => {
+          sky()
+          path('M-15 606L540 445V978H-15Z', vert(518, 410, '#fcffff', '#b1d3f3', '#789cdc'))
+          for (let j = 0; j < 18; j++) {
+            at(j * 53 - 175, 610 - (j * 53 - 175) * 0.28, 1, 0.36)
+            box(0, 0, 65, 566, grad(0, 0, 64, 0, '#9b4326', '#ca6e45', '#9f422f'), 20)
+            box(0, -25, 65, 420 + 83 * sin(j * 3.54), grad(0, 0, 63, 0, '#93b2da', '#fff', '#e4f3ff'), 29)
+            end()
+          }
+          line('M-24 601L575 436', '#f9fdff', 54)
+        })
+      }
+      function chimney(front) {
+        cached('chim' + front, 32, 433, 478, 545, () => {
+          if (!front) {
+            box(75, 451, 390, 134, vert(447, 124, '#401929', '#110e20'), 18, '#7b3b31', 27)
+            line('M66 546V464Q66 449 85 449H455Q475 449 475 476V548', '#fffefa', 28)
+            return
+          }
+          box(96, 555, 348, 410, '#ead2bf')
+          for (let j = 0; j < 8; j++) {
+            for (let k = 0; k < (j % 2 ? 4 : 3); k++) {
+              let x = k * 116 - (j % 2 ? 58 : 0),
+                w = 116
+              if (x < 0) {
+                x = 0
+                w = 58
+              }
+              if (x > 286) w = 58
+              box(
+                99 + x,
+                563 + j * 56,
+                w - 4,
+                52,
+                vert(
+                  562 + j * 56,
+                  52,
+                  ...((k + j) % 3 ? ['#d97c52', '#b85335', '#953835'] : ['#c15a3d', '#a33b2c', '#863038']),
+                ),
+                4,
+              )
+            }
+          }
+          box(58, 527, 424, 76, vert(526, 78, '#d67c53', '#bd5539', '#732532'), 12)
+          for (let j = 0; j < 4; j++) line('M' + (143 + 85 * j) + ' 535v60', '#f3cfaa', 5)
+          box(49, 512, 442, 43, vert(513, 48, '#ffffff', '#ebf6ff', '#a7c4e4'), 18)
+          for (let j = 0; j < 15; j++) oval(66 + j * 29, 529, 18, 10 + ((j * 17) % 26), '#f4fbff')
+        })
+      }
+
+      function floorboards() {
+        box(0, 560, 540, 430, vert(548, 443, '#bc6838', '#fbac61', '#a55437'))
+        for (let i = 0; i < 9; i++)
+          line('M' + (i * 75 - 30) + ' 548L' + (i * 173 - 421) + ' 960', '#85362291', 4)
+        for (let i = 1; i < 6; i++) line('M0 ' + (550 + i * i * 15) + 'h540', '#71352477', 3)
+        for (let i = 0; i < 21; i++)
+          oval(
+            (i * 239) % 540,
+            570 + ((i * 443) % 381),
+            3,
+            12 + (i % 10),
+            '#67201e30',
+            null,
+            0,
+            0.5 - ((i * 239) % 540) / 540,
+          )
+      }
+      function room() {
+        cached('room', 0, 0, 540, 960, () => {
+          for (let i = 0; i < 14; i++) wood(-8, i * 46, 560, 46, i)
+          floorboards()
+          box(107, -28, 322, 558, '#f0bc95')
+          for (let j = 0; j < 13; j++) {
+            for (let i = 0; i < 4; i++) {
+              let x = 109 + (j % 2 ? -49 : 0) + 105 * i
+              box(
+                max(x, 109),
+                j * 41,
+                min(427, x + 102) - max(x, 109),
+                38,
+                vert(j * 41, 37, '#c46748', '#904031'),
+                4,
+              )
+            }
+          }
+          box(60, 233, 418, 350, '#713129', 12, '#4e2431', 5)
+          box(93, 270, 350, 303, '#b96642', 12)
+          path(
+            'M119 565V377 C119 245 415 245 415 377V565Z',
+            vert(302, 251, '#281629', '#4e2527', '#1e1825'),
+            '#efaa66',
+            13,
+          )
+          box(35, 193, 470, 64, vert(192, 66, '#f9bc70', '#9a442a', '#682331'), 8)
+          box(24, 186, 492, 21, '#ffd18e', 6)
+          box(65, 547, 401, 51, vert(547, 54, '#eea562', '#873a2b'), 5)
+          box(-5, 593, 548, 28, '#ffb14e1c')
+          wreath(265, 106, 0.94)
+          for (let i = 0; i < 5; i++) {
+            at(92 + i * 88, 240, 0.53, i % 2 ? 0.2 : -0.18)
+            path('M-24 0H24V69 Q76 81 43 112 Q-26 134 -24 80Z', i % 2 ? '#14775e' : '#de2532')
+            box(-32, -8, 63, 28, '#fff4db', 8)
+            star(0, 47, 11, '#ffdb5d', 5)
+            end()
+          }
+          bulbs(40, 189, 451, 17, 24)
+          pine(-33, 627, 1.64, false, true, 0)
+          glow(96, 335, 175, 326, '#ffa55150')
+          glow(475, 600, 235, 279, '#ffc66a5c')
+          oval(230, 712, 384, 116, '#74272d')
+          oval(230, 704, 366, 110, '#e2643d', '#ffc46f', 7)
+          for (let i = 0; i < 20; i++)
+            oval(230, 704, 355 - i * 3, 104 - i * 2, null, i % 3 ? '#ffa57061' : '#aa2f32a8', 1.9)
+          for (let x of [458, 537]) box(x, 537, 20, 128, '#592630', 6)
+          box(435, 494, 135, 54, vert(494, 54, '#cf7948', '#5c2b2c'), 10)
+          orb(493, 467, 29, 31, '#ff9767', '#f44a34', '#8b1231')
+          glow(525, 181, 233, 154, '#ffd06b43')
+        })
+      }
+      function door(open) {
+        cached('frontroom', 0, 0, 540, 960, () => {
+          for (let i = 0; i < 14; i++) wood(-20, i * 46, 579, 46, i)
+          floorboards()
+          box(84, 74, 427, 570, '#663327', 12, '#e59b5d', 14)
+          bulbs(5, 41, 537, 17)
+        })
+        clip(box(104, 101, 387, 517, '#fff'))
+        at(96, 83, 0.73, 0, 0.563)
+        outside()
+        flakes(T)
+        end()
+        end()
+        let w = max(0.035, 1 - open)
+        at(102, 95, w, 0, 1)
+        for (let j = 0; j < 10; j++) wood(0, j * 52, 390, 53, j, true)
+        box(16, 13, 359, 495, null, 4, '#71352b', 20)
+        wreath(197, 180, 1.26)
+        orb(337, 315, 23, 23, ...gold)
+        end()
+        path(
+          'M' + (102 + 390 * w) + ' 616L494 616 540 960 ' + (390 * w - 240) + ' 960Z',
+          vert(615, 365, '#fff7d2bb', '#fffcec20'),
+        )
+        glow(472, 419, 237 * open, 347, '#d3efff84')
+      }
+      function porch() {
+        cached('porch', 0, 0, 540, 960, () => {
+          sky()
+          for (let i = 0; i < 12; i++) wood(-35, 90 + 49 * i, 586, 49, i, true)
+          line('M-32 102H572', '#65342b', 65)
+          line('M-24 68H557', '#fff', 44)
+          box(33, 134, 373, 517, '#6c3227', 8, '#5b2c24', 13)
+          box(49, 157, 334, 485, vert(160, 485, '#381c2c', '#80422a', '#e49048'), 5)
+          pine(107, 576, 0.94, false, true)
+          box(254, 154, 121, 494, '#874228', 8, '#cc7844', 7)
+          orb(275, 400, 15, 15, ...gold)
+          box(433, 192, 152, 289, '#ffcf7b', 10, '#683421', 12)
+          wreath(464, 290, 0.69)
+          box(415, 473, 164, 27, '#fff', 11)
+          bulbs(0, 110, 540, 17, 20)
+          for (let j = 0; j < 3; j++) {
+            box(0, 627 + j * 83, 540, 97, vert(627 + j * 83, 96, '#f8ae6d', '#8d462e', '#663129'))
+            box(0, 618 + j * 83, 540, 61, vert(618 + j * 83, 64, '#fffff3', '#d5eaff', '#8baada'), 13)
+          }
+          box(0, 875, 540, 100, vert(867, 112, '#fcfeff', '#98bfe7'))
+          oval(26, 823, 106, 132, '#f2fcff')
+          oval(526, 857, 166, 146, '#f4fcff')
+        })
+      }
+      function vapor(x, y, scale, black = false) {
+        const r = rng(37)
+        for (let i = 0; i < 28; i++) {
+          let t = (T * 0.91 + r()) % 1
+          fade(0.65 * (1 - t))
+          disk(
+            x + scale * (sin(t * 6 + i) + r() - 0.5) * 27 * t,
+            y - t * scale * 90,
+            (5 + 29 * t) * scale,
+            black ? '#2e2832' : '#fff',
+          )
+          end()
+        }
+      }
+      function nap(x, y, s) {
+        for (let i = 0; i < 3; i++) {
+          let a = (T * 0.55 + i / 3) % 1
+          fade(sin(PI * a))
+          at(x + 44 * s * a, y - 122 * a, s * (0.41 + a), sin(T * 3 + i) * 0.21)
+          text('Z', 0, 0, 32, '#fffce5', 'bold', 'Georgia', '#3c527f', 4)
+          end()
+          end()
+        }
+      }
+      function tag(x, y, s, a) {
+        at(x, y, s, a)
+        box(-193, -101, 386, 202, '#6f1c21', 16)
+        box(-193, -109, 386, 205, vert(-109, 208, '#fd463d', '#cb172a', '#921826'), 14, '#ffcf6a', 5)
+        c.setLineDash([6, 5])
+        box(-181, -97, 362, 181, null, 10, '#ffdf9e', 2)
+        c.setLineDash([])
+        disk(-159, 0, 10, '#60232c', '#ffe39f', 4)
+        text('Merry Christmas,', 10, -53, 35, '#fff9d2', 'italic bold', 'Georgia,serif')
+        text('Buddy!', 10, -6, 47, '#fff9d2', 'italic bold', 'Georgia,serif')
+        text('— Ginger', 58, 49, 31, '#ffdd90', 'italic bold', 'Georgia,serif')
+        star(-115, 40, 13, '#ffdb5d', 5)
+        holly(160, -76, 0.68, 0.35)
+        end()
+      }
+
+      // 一条时间轴控制动作、运镜、双语字幕、配音和拟音。拖动后可直接重算任意一帧。
+      const cuts = [
+        5, 5, 2.15, 1.25, 1.6, 4, 3.5, 4, 6.9, 2.8, 3.7, 3.6, 1.95, 2.2, 3.1, 3.35, 2.7, 6.25, 5, 2.65, 3.2,
+        5.5, 5.85, 3, 4, 5.3, 4.8,
+      ]
+      const start = [0]
+      for (let length of cuts) start.push(start.at(-1) + length)
+      const duration = start.at(-1)
+      const chapters = [
+        [1, '雪橇失控'],
+        [8, '烟囱怎么缩水了'],
+        [15, '黑乎乎的小偷'],
+        [22, '迟到的圣诞惊喜'],
+      ]
+      const dialogue = [
+        // 镜号、角色、镜内起止秒、英文、中文字幕。卡片只有画内文字和字幕。
+        [1, 'cat', 0.49, 1.56, "Let's go!", '出发！'],
+        [1, 'cat', 1.66, 2.95, "I'm giving Buddy", '今天一定给Buddy'],
+        [1, 'cat', 2.95, 4.83, 'the best Christmas surprise ever!', '一个最完美的圣诞惊喜！'],
+        [2, 'deer', 0.33, 2.08, 'Pull harder, guys...', '伙计们加把劲……'],
+        [2, 'deer', 2.08, 4.87, 'Ginger got even heavier this year!', 'Ginger今年又重了！'],
+        [6, 'cat', 0.23, 2.16, 'Whoa—the rope snapped!', '哎呀——缰绳断啦！'],
+        [6, 'cat', 2.19, 3.86, 'Stop! Stop!', '停下！快停下！'],
+        [9, 'cat', 0.54, 2.54, 'Hehe, still fast asleep!', '嘿嘿，还在睡大觉呢！'],
+        [9, 'cat', 2.54, 4.68, 'Santa goes down the chimney,', '圣诞老人都是走烟囱的，'],
+        [9, 'cat', 4.68, 6.76, "so I'll sneak it in too!", '我也悄悄送进去！'],
+        [11, 'cat', 0.91, 3.58, 'Huh? Did this chimney shrink?', '咦？这烟囱怎么缩水了？'],
+        [12, 'cat', 0.24, 2.24, 'Ugh... come on...', '哼哧……给我……'],
+        [12, 'cat', 2.24, 3.48, 'get in there!', '进去啊！'],
+        [14, 'cat', 0.27, 1.98, 'Meow-aaaaah!', '喵啊啊啊——'],
+        [18, 'dog', 0.54, 1.69, 'Awoo!', '嗷呜！'],
+        [18, 'dog', 1.69, 4.35, 'Where did this furry black burglar come from?!', '哪来的黑毛小偷！'],
+        [18, 'dog', 4.35, 6.13, 'Breaking into my house!', '敢闯本汪的家！'],
+        [19, 'cat', 0.32, 1.89, "D-don't bite!", '别、别咬！'],
+        [19, 'cat', 1.89, 3.17, "Buddy, it's me!", 'Buddy是我啊，'],
+        [19, 'cat', 3.17, 4.84, 'I came to bring—', '我来送……'],
+        [22, 'cat', 0.06, 1.07, 'Help!', '救命啊——'],
+        [22, 'cat', 1.07, 3.32, 'I bring a gift and get bitten?!', '好心送礼还被咬！'],
+        [22, 'cat', 3.32, 5.38, 'Never coming back next year!', '明年不来了！'],
+        [23, 'dog', 0.37, 2.95, 'Hmph! Good thing you ran fast!', '哼！算你跑得快，'],
+        [23, 'dog', 2.95, 5.68, "Don't let me catch you here again!", '别再让我看见你！'],
+        [25, 'card', 0.37, 2.58, 'Merry Christmas, Buddy!', '祝Buddy圣诞快乐'],
+        [25, 'card', 2.58, 3.88, '— Ginger', '——Ginger'],
+        [26, 'dog', 0.36, 1.71, '...Ginger?', '……Ginger？'],
+        [26, 'dog', 1.71, 3.8, 'Wait, then that black fluffball', '那刚才那个黑球'],
+        [26, 'dog', 3.8, 5.12, 'just now was...', '是……'],
+      ].map(([shot, who, a, b, en, zh]) => ({
+        shot,
+        who,
+        from: start[shot - 1] + a,
+        to: start[shot - 1] + b,
+        en,
+        zh,
+      }))
+      const cueAt = (t) => dialogue.find((q) => t >= q.from && t < q.to)
+      function shotAt(t) {
+        const i = start.findIndex((v) => v > t)
+        return i < 0 ? cuts.length : max(1, i)
+      }
+      // 口型按音素时长插值。双唇音闭口，圆唇元音收窄，开口元音下颌下降。
+      function talkAt(q) {
+        if (!q || !q.visemes) return null
+        const elapsed = T - q.from
+        let i = q.visemes.findIndex((v) => v.time >= elapsed)
+        if (i < 0) return null
+        const b = q.visemes[i],
+          a = q.visemes[i - 1] || b
+        const blend = step(elapsed, b.time - min(0.049, (b.time - a.time) * 0.9), b.time)
+        return { gap: lerp(a.gap, b.gap, blend), width: lerp(a.width, b.width, blend) }
+      }
+      function camera(x, y, s = 1, a = 0) {
+        at(270, 480, s, a)
+        c.translate(-x, -y)
+      }
+      function shake(t, when, k) {
+        let n = max(0, t - when),
+          size = k * (n > 0 ? exp(-n * 5) : 0)
+        camera(270 + size * sin(n * 67), 480 + size * cos(n * 52), 1 + k * 0.007)
+      }
+      function rollingSnow(x, y, s, a, fill) {
+        at(x, y, s, a)
+        if (fill > 0.02) {
+          at(0, 9, fill)
+          orb(0, 0, 186, 183, ...ice)
+          for (let i = 0; i < 18; i++) puff(164 * cos(i * 0.35), 164 * sin(i * 0.35), 29, 28)
+          end()
+        }
+        actor(0, -83, 0.72, {
+          gift: true,
+          sit: true,
+          snow: true,
+          mood: 'scared',
+          blink: 1,
+          open: 0.9,
+          hideTail: true,
+          hatTilt: 0.2,
+        })
+        const r = rng(800)
+        for (let i = 0; i < 79 * fill; i++) {
+          let a = i * 0.7,
+            d = 160 - r() * 49
+          puff(cos(a) * d, sin(a) * d, 27, 28)
+        }
+        end()
+      }
+      // 第一场：重量压弯雪橇，缰绳受力、断裂，雪橇逆向加速。
+      function slopeShot(n, t, u, talk) {
+        if (n === 1) {
+          const hit = 0.62,
+            sink = step(t, 0.02, hit),
+            squish = bell(t, hit + 0.04, 0.095),
+            bounce = t < hit ? 0 : sin((t - hit) * 16) * exp(-(t - hit) * 4)
+          outside(-22 * sq(u), 0.055)
+          at(270, 522, 1 + 0.057 * u)
+          c.translate(-270, -522)
+          shadow(251, 754, 270, 51)
+          sled(252, 626 + 20 * squish + 7 * bounce, 0.907, {
+            dy: -139 + 151 * sink - 21 * bounce + 2 * sin(t * 4),
+            squash: 1 - 0.13 * squish,
+            tilt: -0.095 + 0.082 * sin(t * 3.8),
+            look: 0.63,
+            down: -0.24,
+            blink: squish,
+            open: 0.14,
+            gy: 186 + 4 * cos(t * 4),
+            ga: sin(t * 2.7) * 0.053,
+            gx: 12,
+            talk,
+            spark: t < 1.64,
+          })
+          for (let x of [112, 389]) particle(x, 746, (t - hit) / 0.86, 152, 13, 38)
+          end()
+        }
+        if (n === 2 || n === 5) {
+          let fast = n === 5,
+            phase = t * (fast ? 16 : 8.1),
+            f = fast ? step(t, 0, 1.48) : 0
+          let x = fast ? 174 + 681 * f * f : 244 + 17 * sin(phase * 0.5) + 29 * u
+          let base = fast ? 705 - 35 * f : 701 - x * 0.08,
+            z = fast ? 0.84 : 1.045
+          let lift = fast
+            ? 139 * bell(t, 0.42, 0.21) - 40 * bell(t, 0.82, 0.08) + 53 * abs(sin(phase * 0.5))
+            : 12 * abs(sin(phase))
+          let y = base - 158 * z - lift
+          outside(-t * (fast ? 345 : 83), 0.094)
+          shadow(x, base + 5, 203, 34)
+          deer(x, y, z, {
+            phase,
+            ground: fast ? 158 : 161 + lift / z,
+            stride: fast ? 1.3 : 0.71,
+            free: fast,
+            nod: 0.17 * cos(phase * 0.5) + (fast ? -0.21 : 0.21),
+            angle: fast
+              ? 0.34 * bell(t, 0.76, 0.22) - 0.35 * bell(t, 0.32, 0.18)
+              : -0.035 + 0.04 * sin(phase),
+            mood: fast ? 'surprise' : 'strain',
+            blink: bell(t, 1.9, 0.18),
+            talk,
+            open: 0.26,
+          })
+          powder(x - 51, base - 2, -0.62)
+          powder(x + 87, base - 5, -0.52, 7)
+          if (!fast) vapor(x + 164, y - 57, 0.84)
+        }
+        if (n === 3 || n === 4) {
+          let b = n === 4 ? step(t, 0.07, 0.76) : 0,
+            tense = n === 3 ? u : 1
+          outside()
+          box(0, 0, 540, 960, '#d7f2ff63')
+          let y = 488 + sin(t * 62) * tense * 3 - 59 * tense + 156 * b
+          at(270, 480, 1 + 0.24 * tense, -0.18)
+          c.translate(-270, -480)
+          cord(-100, 466, 270 - 403 * b, y, tense, 9)
+          cord(640, 453, 272 + 391 * b, y - 226 * b, tense, 13)
+          if (n === 3 || t < 0.09) line('M221 ' + (y + 6) + 'q52 -30 99 1', '#d99548', 14)
+          if (n === 4) {
+            fade(bell(t, 0.143, 0.081))
+            star(270, y, 133, '#fffbd9', 12, 0.4, 0.23)
+            star(270, y, 83, '#ffcc31', 9, 0.5, 0.23)
+            end()
+            particle(268, y - 40, (t - 0.09) / 0.84, 245, 3, 39, false, 1.8)
+          }
+          end()
+        }
+        if (n === 6) {
+          let d = t * 132 + 60 * t * t,
+            bumps = abs(sin(t * 5.8)) * (4 + 15 * u),
+            x = 298 - 107 * u + 18 * sin(t * 2.6)
+          outside(d, 0.19)
+          const y = 707 - 0.16 * x
+          line('M' + (x - 90) + ' ' + (y - 1) + 'l544 -90 M' + x + ' ' + (y + 14) + 'l450 -62', '#aacbed', 7)
+          shadow(x, y + 6, 202, 31)
+          sled(x - 16, y - 108 - bumps, 0.772, {
+            slope: -0.18 + sin(t * 12) * 0.045,
+            broken: true,
+            gx: -5,
+            ga: -0.22 + 0.09 * sin(t * 9),
+            dy: 13 - 12 * sin(t * 9),
+            hatTilt: -0.21,
+            look: -0.94,
+            mood: 'scared',
+            talk,
+            open: 0.33,
+          })
+          powder(x - 112, y + 8, 1.55)
+          powder(x + 65, y - 8, 1.17, 4)
+          for (let k = 0; k < 7; k++) {
+            let a = ((k * 137 + t * 863) % 782) - 146,
+              b = k * 67 + 164
+            line('M' + a + ' ' + b + 'l' + (41 + 85 * u) + ' -16', '#ffffff94', 3)
+          }
+        }
+        if (n === 7) {
+          let pathTime = step(t, 0.36, 2.94),
+            eject = step(t, 0.22, 0.85),
+            f = step(t, 0.82, 2.4)
+          outside(t * 337, 0.13)
+          let x = 406 - 228 * pathTime - 284 * step(t, 2.77, 3.54),
+            y = 629 + pathTime * 139 - 180 * sin(PI * eject) - abs(sin(t * 6)) * 23
+          if (t < 1.75) {
+            at(394 + 289 * step(t, 0.19, 1.62), 574, 0.67, -0.14 + step(t, 0.2, 0.89) * 0.69)
+            c.drawImage(layers.get('sleighback'), -239, -235, 485, 363)
+            c.drawImage(layers.get('sleighfront'), -242, -152, 491, 313)
+            end()
+          }
+          shadow(x, 680 + pathTime * 132, 131, 25)
+          rollingSnow(x, y - 81, 0.64, -pathTime * PI * 4.5 - eject * 1.6, f)
+          powder(x + 23, y + 16, 1.5)
+          particle(290, 674, (t - 1) / 1.05, 303, 78, 98)
+          particle(92, 742, (t - 2.7) / 1.43, 617, 7, 116)
+          fade(step(u, 0.89, 1))
+          box(0, 0, 540, 960, '#f5fcff')
+          end()
+        }
+        flakes(T, 48)
+      }
+
+      // 第二场：从雪堆里拱出头、检查礼盒、偷看木窗，再爬上屋顶。
+      function chimneyShot(n, t, u, talk) {
+        if (n === 8) {
+          outside()
+          cabin(412, 598, 0.61)
+          let up = step(t, 0.26, 0.81),
+            shake = sin(t * 29) * bell(t, 1.35, 0.36),
+            pat = abs(sin((t - 2.04) * 9)) * bell(t, 2.53, 0.52)
+          const relief = step(t, 2.78, 3.41)
+          actor(265 + 11 * shake, 902 - 470 * up - 29 * bell(t, 0.83, 0.19), 1.04, {
+            gift: true,
+            look: 0.16 + 0.62 * relief,
+            down: step(t, 1.44, 1.94) - 1.58 * relief,
+            mood: t < 2.8 ? 'surprise' : 'joy',
+            hatTilt: 0.22 + shake * 0.12,
+            tilt: shake * 0.24 + 0.15 * relief,
+            blink: max(bell(t, 1.27, 0.27), bell(t, 3.07, 0.21)),
+            open: 0.3,
+            round: t < 3,
+            gy: 182 + pat * 6,
+            ga: 0.065 * sin(t * 8),
+            right: [103 - 44 * pat, 176 - 79 * pat],
+            snow: true,
+          })
+          for (let x of [-4, 528]) oval(x, 741, 185, 129, vert(623, 200, '#fff', '#dbeeff', '#abc8ec'))
+          oval(270, 855, 436, 171, vert(702, 208, '#fafcff', '#cfe7ff', '#abc8e9'))
+          particle(263, 708, (t - 0.24) / 1.32, 514, 92, 77)
+          particle(224, 369, (t - 1.14) / 1.04, 262, 380, 30)
+          if (t > 2.94) vapor(277, 493, 0.55)
+          fade(1 - step(t, 0, 0.41))
+          box(0, 0, 540, 960, '#f6fdff')
+          end()
+        }
+        if (n === 9) {
+          climbing()
+          const sneak = step(t, 0, 1.49),
+            idea = step(t, 2.22, 3.24),
+            tip = step(t, 4.25, 4.86),
+            bounce = sin(t * 12)
+          nap(458, 402, 0.77)
+          let x = 12 + 179 * sneak
+          shadow(x, 787, 188, 31)
+          actor(x, 521 + 6 * bounce - 53 * sneak - 28 * tip, 0.88, {
+            gift: true,
+            snow: true,
+            gx: 21,
+            gy: 177 + 5 * sin(t * 4),
+            hatTilt: 0.24,
+            tilt: 0.15 - 0.27 * idea,
+            turn: 0.95,
+            look: 0.92,
+            down: -0.15 - 0.83 * idea,
+            run: 1 - sneak,
+            stride: (1 - sneak) * bounce,
+            talk,
+            open: 0.13,
+            spark: idea > 0.7,
+          })
+          if (t > 2.84 && t < 4.64) {
+            fade(bell(t, 3.63, 0.53))
+            twinkle(325, 251, 20)
+            twinkle(300, 209, 11)
+            end()
+          }
+        }
+        if (n >= 10) {
+          if (n === 12) camera(270, 428, 1.18 + u * 0.085)
+          if (n === 14) camera(270, 427, 1.17 - 0.1 * u)
+          roof()
+          chimney(false)
+          if (n === 10) {
+            let climb = step(t, 0.98, 2.6),
+              breath = sin(t * 9),
+              x = 146 + 116 * climb
+            actor(x, 405 - 161 * climb + 7 * breath, 0.704, {
+              gift: true,
+              gy: 183 + 7 * breath,
+              angle: 0.27 * (1 - climb),
+              look: 0.82 - 0.65 * climb,
+              down: 0.91,
+              snow: true,
+              hatTilt: 0.26,
+              open: 0.35 + 0.26 * breath,
+              round: true,
+              run: 0.65,
+              stride: sin(t * 11) * 0.59,
+            })
+            vapor(x + 29, 446 - 161 * climb, 0.76)
+          }
+          if (n === 11 || n === 12 || n === 13) {
+            let drop = n === 11 ? step(t, 0.1, 0.73) : 1
+            const hit = n === 11 ? bell(t, 0.765, 0.084) : 0,
+              wriggle = n === 12 ? sin(14 * t) * (0.4 + u * 0.6) : 0
+            const pop = n === 13 ? span(t, 0.58, 1.32) : 0,
+              inhale = n === 13 ? bell(t, 0.44, 0.24) : 0
+            let x = 270 + wriggle * 16,
+              y = 230 + 103 * drop + hit * 32 + 8 * wriggle + 610 * sq(pop) - 27 * inhale
+            let clutch = n === 12 ? step(t, 0.05, 0.4) : n === 13 ? 1 - step(t, 0.02, 0.5) : 0
+            let hands = 107 + 55 * clutch
+            actor(x, y, 0.775, {
+              gift: true,
+              gs: 0.838,
+              gy: 178 - 18 * clutch,
+              ga: wriggle * 0.12,
+              snow: true,
+              hideTail: true,
+              left: [-hands, wriggle * 14 + 175 + 58 * clutch],
+              right: [hands, 175 - wriggle * 14 + 58 * clutch],
+              blink: max(hit, inhale),
+              tilt: 0.15 * wriggle - 0.13 * drop,
+              hatTilt: 0.26 + u * 0.12 + 0.13 * wriggle,
+              squash: 1 - 0.21 * hit,
+              mood: n === 12 ? 'strain' : n === 11 ? 'surprise' : 'scared',
+              look: n === 11 ? sin(4 * t) * 0.66 : 0.06,
+              down: drop,
+              talk,
+              open: 0.12 + inhale * 0.68,
+            })
+          }
+          chimney(true)
+          if (n === 11) particle(270, 535, (t - 0.62) / 0.88, 252, 42, 37)
+          if (n === 12)
+            for (let s of [-1, 1]) {
+              let x = 270 + s * 137
+              paw(x, 511 + sin(t * 14) * 5, 0.72, false, false, s * 0.4)
+              for (let k = 0; k < 3; k++)
+                line(
+                  'M' +
+                    (x + 12 * s) +
+                    ' ' +
+                    (251 + 45 * k + 8 * sin(t * 14)) +
+                    'l' +
+                    s * 25 +
+                    ' ' +
+                    (k - 1) * 18,
+                  '#fffbdd',
+                  6,
+                )
+            }
+          if (n === 13) particle(273, 506, (t - 0.83) / 1.55, 242, 69, 79, true, 1.36)
+          if (n === 14) {
+            vapor(264, 472, 1.87, true)
+            particle(270, 449, t / 2.62, 326, 14, 82, true)
+            for (let i = 0; i < 3; i++) {
+              let w = (t * 1.18 + i * 0.333) % 1
+              fade((1 - w) * 0.87)
+              for (let s of [-1, 1]) {
+                at(270, 376, s, 0, 1)
+                line('M' + (53 + 120 * w) + ' -78q64 51 26 108', '#fff5da', 7)
+                end()
+              }
+              end()
+            }
+          }
+          if (n === 12 || n === 14) end()
+        }
+        flakes(T, 44)
+      }
+      // 第三场：壁炉没有点火。礼盒按两次衰减的弹跳轨迹滚到边桌旁。
+      function livingShot(n, t, u, talk) {
+        if (n === 15) {
+          camera(256, 543, 1.14 + 0.09 * u)
+          room()
+          let breath = sin(t * 3)
+          shadow(239, 691, 251, 47)
+          actor(363, 603 + 5 * breath, 0.78, {
+            dog: true,
+            mood: 'sleep',
+            angle: 1.47,
+            tilt: 0.06,
+            open: 0.38 + breath * 0.18,
+            round: true,
+          })
+          at(0, 5 * breath)
+          path(
+            'M-5 684 Q105 488 263 579 Q239 638 302 701 Q102 748 -5 684Z',
+            vert(559, 142, '#92ead8', '#339895', '#276072'),
+            '#215960',
+            3,
+          )
+          line('M243 575 Q210 650 279 702', '#fff6d8', 19)
+          for (let i = 0; i < 9; i++) star(55 + i * 21, 643 + 34 * sin(i), 8, '#fff6d8')
+          end()
+          nap(406, 584, 1.26)
+          disk(316, 606, 14 + 8 * breath, '#c3eaff65', '#eeffffaa', 2)
+          end()
+        }
+        if (n === 16) {
+          shake(t, 0.79, 13)
+          room()
+          let fall = sq(span(t, 0.14, 0.86)),
+            land = span(t, 0.86, 2.92)
+          const bounce = 106 * abs(sin(land * PI * 2.5)) * exp(-land * 3.4)
+          let gy = 65 + 579 * fall - bounce,
+            x = 268 - 81 * step(t, 0.71, 2.1)
+          shadow(x, 699, 127, 25)
+          clip(path('M-20 975V555H119V377C119 245 415 245 415 377V555H560V975Z'))
+          actor(x, gy, 0.48, {
+            dirt: true,
+            sit: true,
+            hideTail: true,
+            angle: step(t, 0.1, 1.27) * 1.99,
+            mood: 'scared',
+            open: 0.83,
+            blink: bell(t, 0.85, 0.39),
+            hatTilt: 0.24,
+          })
+          shadow(210 + 223 * land, 729, 82, 27)
+          gift(
+            240 + 197 * (1 - sq(1 - land)),
+            90 + 584 * fall - 149 * abs(sin(land * PI * 2.5)) * sq(1 - land),
+            0.55,
+            land * TAU - 0.09,
+            true,
+          )
+          end()
+          particle(255, 428, (t - 0.14) / 1.73, 302, 51, 84, true)
+          particle(x, 692, (t - 0.8) / 1.41, 287, 5, 71, true)
+          end()
+        }
+        if (n === 17) {
+          room()
+          let k = t < 1 ? 0 : step(t, 1.1, 1.85),
+            cough = bell(t, 0.52, 0.11) + bell(t, 1.07, 0.12)
+          actor(270, 509 - 114 * k + 23 * cough, 1.01, {
+            dirt: true,
+            sit: true,
+            mood: 'sad',
+            tilt: 0.46 - 0.61 * k + 0.13 * cough,
+            hatTilt: 0.47,
+            squint: 0.53 * (1 - k),
+            blink: cough,
+            look: -0.58,
+            down: -0.2 * k,
+            open: 0.15 + 0.72 * cough,
+            round: true,
+            hideTail: true,
+            left: [-105, 133],
+            right: [130, 176],
+          })
+          for (let v of [0.49, 1.02]) particle(232, 553, (t - v) / 1.22, 127, 191, 21, true, 0.8, -0.91)
+        }
+        if (n === 18) {
+          room()
+          const rise = step(t, 0.02, 0.49),
+            p = step(t, 0.11, 0.99),
+            rub = bell(t, 1.58, 0.35),
+            angry = step(t, 1.75, 2.55)
+          let x = 335 - 67 * rise,
+            y = 584 - 229 * rise - 46 * bell(t, 0.39, 0.14)
+          shadow(262, 726, 234, 44)
+          actor(x, y, 1.05, {
+            dog: true,
+            bare: true,
+            angle: 1.32 * (1 - rise),
+            talk,
+            open: 0.25,
+            mood: angry > 0.41 ? 'mad' : 'surprise',
+            turn: -0.4,
+            look: -0.69,
+            tilt: -0.14 + 0.21 * angry + 0.06 * sin(t * 5),
+            hy: 7 * sin(t * 6),
+            front: true,
+            right: [117 - 74 * rub, 192 - 199 * rub + 9 * sin(t * 27)],
+            left: [-136, 177 - 64 * bell(t, 0.6, 0.44)],
+            blink: max(rub, 1 - rise),
+          })
+          if (p < 1) {
+            at(x - 419 * p, y - 221 * sin(PI * p), 1.05, 2.45 * p)
+            hat(true, {})
+            end()
+          }
+          for (let j = 0; j < 3; j++) {
+            fade(bell(t, 0.66, 0.35))
+            at(406, 271, 0.93, 0.34 * j - 0.32)
+            line('M20 -18L' + (53 + j * 6) + ' -49', '#ffde75', 11)
+            end()
+            end()
+          }
+        }
+        if (n === 19) {
+          room()
+          const fear = step(t, 0.21, 1.19),
+            jump = bell(t, 0.64, 0.18)
+          let k = sin(t * 43) * fear
+          actor(258 + 6 * k, 421 - 60 * fear - 44 * jump, 1.1 + 0.09 * u, {
+            dirt: true,
+            hideTail: true,
+            hatTilt: 0.47,
+            mood: 'scared',
+            front: true,
+            talk,
+            open: 0.12,
+            bristle: fear,
+            look: -0.62,
+            down: -0.19,
+            tilt: 0.13 * sin(t * 6.74) + 0.026 * k,
+            hy: 5 * k,
+            tear: t > 1.3,
+            left: [-146, 202 - 134 * fear + 6 * k, true],
+            right: [145, 201 - 161 * fear - 6 * k, true],
+          })
+          particle(270, 532, (t - 0.46) / 1.37, 311, 338, 35, true)
+        }
+        if (n === 20) {
+          room()
+          let dash = sq(step(t, 0.32, 2.62)),
+            leap = bell(t, 1.08, 0.33),
+            f = t * 19
+          let dogX = 78 + 184 * leap + 497 * dash,
+            catX = 356 + 65 * leap + 523 * dash
+          gift(460, 689, 0.38, -0.08, true)
+          shadow(dogX, 685, 136, 24)
+          shadow(catX, 699, 133, 25)
+          actor(dogX, 463 - 91 * leap + 11 * sin(f), 0.649, {
+            dog: true,
+            bare: true,
+            angle: 0.21 + 0.39 * leap,
+            run: 1,
+            stride: sin(f),
+            mood: 'mad',
+            look: 1,
+            turn: 1,
+            open: 0.49 + 0.4 * sin(t * 17),
+            right: [166, 135 - 128 * leap],
+          })
+          actor(catX, 456 - 119 * leap + 14 * cos(f), 0.683, {
+            dirt: true,
+            hatTilt: 0.41,
+            angle: 0.23,
+            run: 1,
+            stride: cos(f),
+            mood: 'scared',
+            look: leap > 0.4 ? -1 : 1,
+            open: 0.91,
+            bristle: 0.5,
+            turn: leap > 0.4 ? -0.64 : 0.94,
+          })
+          if (t > 1 && t < 1.36) star(340 + 431 * dash, 486, 54, '#fff1b3', 9, 0.3, 0.37)
+        }
+        if (n === 21) {
+          let p = step(t, 0.65, 2.75),
+            skid = sin(t * 31) * (1 - p)
+          door(0.21 + 0.79 * step(t, 1.09, 1.56))
+          let x = 148 + 251 * p + 56 * sin(t * 3.12) * (1 - p),
+            y = 465 + 30 * skid - 95 * sin(PI * p)
+          shadow(x, 766 - 196 * p, 160 - 93 * p, 34)
+          fleeing(x, y + 77 * p, 0.861 - 0.62 * p, t)
+          particle(396, 607, (t - 1.57) / 1.31, 235, 39, 40)
+          fade(step(t, 2.79, 3.2))
+          box(0, 0, 540, 960, '#ebf8ff')
+          end()
+        }
+      }
+
+      // 第四场：追到门口，发现贺卡，最后停在 Buddy 的反应上。
+      function giftShot(n, t, u, talk) {
+        if (n === 22) {
+          const f = t * 16.9,
+            x = 265 + 36 * sin(t * 3.12),
+            y = 401 - 41 * abs(sin(f)) + 6 * sin(t * 4)
+          outside(-t * 392, 0.023)
+          cabin(207, 471, 0.49 - 0.25 * u)
+          for (let j = 0; j < 14; j++) {
+            let h = (j / 14 + T * 0.83) % 1
+            oval(272 + (j % 2 ? 54 : -54) * h, 511 + 265 * h, 22 * h, 10 * h, '#7b9fcc71')
+          }
+          shadow(x, 711, 171, 31)
+          powder(x - 66, 699, -1.12)
+          powder(x + 79, 697, 0.92, 7)
+          actor(x, y, 0.97 + 0.043 * sin(f), {
+            dirt: true,
+            snow: true,
+            hatTilt: 0.37,
+            flap: 0.3 * sin(f),
+            run: 1,
+            stride: sin(f),
+            phase: f,
+            angle: 0.087 * sin(f),
+            tilt: -0.08,
+            look: sin(t * 5),
+            mood: 'cry',
+            talk,
+            open: 0.37,
+          })
+          if (t < 0.32) {
+            fade(1 - step(t, 0, 0.32))
+            box(0, 0, 540, 960, '#ebf8ff')
+            end()
+          }
+        }
+        if (n === 23) {
+          porch()
+          let l = step(t, 0.03, 0.39),
+            hop = abs(sin(t * 6.3)) * bell(t, 1, 0.6),
+            growl = sin(t * 5)
+          shadow(267, 659, 199, 30)
+          actor(221 + 46 * l, 388 - 20 * l - 31 * hop, 0.65 + 0.202 * l, {
+            dog: true,
+            bare: true,
+            hips: true,
+            look: 0.83,
+            turn: 0.64,
+            mood: 'mad',
+            talk,
+            open: 0.15,
+            tilt: 0.12 * growl,
+            hy: -11 * growl,
+            angle: 0.04 * growl,
+            flop: 0.13 * abs(growl),
+          })
+          if (t < 0.55) particle(256, 658, t / 0.64, 113, 51, 28)
+        }
+        if (n === 24) {
+          let slide = step(t, 0.46, 2.75),
+            notice = step(t, 0.77, 1.25)
+          door(0.41)
+          at(-49 * slide, 0)
+          box(411, 501, 235, 45, '#6c301f', 7, '#a55332', 5)
+          box(430, 546, 26, 155, '#6c301f', 5)
+          shadow(483, 755, 128, 27)
+          gift(512 - 64 * slide, 674, 0.79 + 0.1 * slide, -0.048, true)
+          end()
+          actor(208 - 248 * slide, 399, 1.06, {
+            dog: true,
+            bare: true,
+            mood: notice > 0.51 ? 'surprise' : 'mad',
+            turn: 0.73,
+            look: 1,
+            down: notice,
+            tilt: -0.05 + 0.24 * notice,
+            flop: 0.3 * notice,
+            round: true,
+            open: 0.42 * notice,
+            hideTail: true,
+          })
+          if (slide > 0.76) twinkle(420, 660, 9 + sin(t * 5) * 4)
+        }
+        if (n === 25) {
+          room()
+          box(0, 0, 540, 960, '#29132858')
+          glow(270, 468, 331, 326, '#ffc6509b')
+          at(270, 485, 1 + 0.074 * u, -0.05)
+          shadow(0, 201, 248, 52)
+          gift(0, 27, 2.02)
+          line('M-21 -118Q-221 -108 -167 54', '#873514', 6)
+          tag(0, 59, 0.94, 0.091 + 0.087 * exp(-2 * t) * cos(t * 7))
+          line('M-164 43q-1 13 20 5', '#ffda88', 5)
+          end()
+          for (let i = 0; i < 4; i++) twinkle(i % 2 ? 441 : 97, 302 + i * 88, 6 + 4 * sin(t * 4 + i))
+        }
+        if (n === 26) {
+          porch()
+          let realize = step(t, 1.17, 3.73),
+            lookUp = step(t, 2.7, 4.12)
+          actor(276, 376 + 35 * realize, 1.19 + 0.13 * u, {
+            dog: true,
+            bare: true,
+            hideTail: true,
+            flop: realize * 0.94,
+            mood: t < 2 ? 'surprise' : 'sad',
+            talk,
+            round: true,
+            look: -0.3 + 1.18 * lookUp,
+            down: 0.96 - 1.52 * lookUp,
+            tilt: 0.13 - 0.33 * lookUp,
+            blink: bell(t, 2.78, 0.123),
+            open: 0.17,
+          })
+          gift(141, 767, 0.79, -0.24, true)
+        }
+        if (n === 27) {
+          const freeze = min(t, 3.44),
+            z = step(freeze, 0.05, 3.27),
+            oldTime = T
+          T = start[26] + freeze
+          outside(0, 0.21)
+          const p = step(freeze, 0, 2.95),
+            x = 309 + 308 * p,
+            y = 521 - 56 * p
+          if (x < 590) {
+            actor(x, y + 3 * sin(T * 20), 0.157 - 0.106 * p, {
+              dirt: true,
+              snow: true,
+              mood: 'scared',
+              open: 1,
+              run: 1,
+              angle: 0.29,
+              turn: 1,
+            })
+            for (let j = 0; j < 14; j++)
+              disk(x - j * 4, y + 36 - 25 * p + 3 * sin(j + T * 19), 1 + j * 0.13, '#feffff')
+          }
+          shadow(194, 781, 201, 41)
+          actor(181 + 53 * z, 575 - 138 * z, 0.59 + 0.39 * z, {
+            dog: true,
+            bare: true,
+            gift: true,
+            card: true,
+            ga: 0.11,
+            gy: 184,
+            flop: 0.91,
+            tilt: -0.14 + 0.15 * z,
+            mood: 'sad',
+            look: 1 - 0.8 * z,
+            down: -0.28 + 0.67 * z,
+            round: true,
+            open: 0.34,
+            blink: bell(freeze, 2.54, 0.09),
+          })
+          if (t > 2.49) {
+            fade(step(t, 2.49, 3.41))
+            twinkle(359, 594, 12)
+            end()
+          }
+          flakes(T, 53)
+          T = oldTime
+          return
+        }
+        if (n === 22 || n === 23 || n === 26) flakes(T, 51)
+      }
+      let captionMode = 0
+      function subtitles(q) {
+        if (!q || captionMode === 3) return
+        const both = captionMode === 0,
+          showEn = captionMode !== 1,
+          showZh = captionMode !== 2
+        let lines = [q.en],
+          font = 'Arial,"Microsoft YaHei",sans-serif'
+        c.font = 'bold 24px ' + font
+        if (c.measureText(q.en).width > 498) {
+          let words = q.en.split(' '),
+            i = 1
+          while (i < words.length - 1 && words.slice(0, i).join(' ').length < q.en.length * 0.4) i++
+          lines = [words.slice(0, i).join(' '), words.slice(i).join(' ')]
+        }
+        let bottom = 802,
+          top = bottom - (both ? 37 : 0) - (showEn ? (lines.length - 1) * 30 : 0)
+        box(0, top - 86, 540, 960 - top + 86, vert(top - 86, 245, '#0a103000', '#0a143775', '#0a143740'))
+        function words(str, y, col, size) {
+          c.font = 'bold ' + size + 'px ' + font
+          size *= min(1, 496 / max(1, c.measureText(str).width))
+          text(str, 270, y + 2, size, col, 'bold', font, '#181c3090', 8)
+          text(str, 270, y, size, col, 'bold', font, '#191a2f', 4.3)
+        }
+        if (showEn) lines.forEach((l, i) => words(l, top + i * 30, '#fffef9', 24))
+        if (showZh) words(q.zh, bottom, '#ffe18e', 26)
+      }
+      function render(time) {
+        T = bound(time, 0, duration)
+        const n = shotAt(T),
+          t = T - start[n - 1],
+          u = t / cuts[n - 1],
+          q = cueAt(T)
+        const fn = n <= 7 ? slopeShot : n <= 14 ? chimneyShot : n <= 21 ? livingShot : giftShot
+        c.save()
+        fn(n, t, u, talkAt(q))
+        c.restore()
+        subtitles(q)
+      }
+
+      // 声音由浏览器实时生成。优先使用本机的离线英语语音，不调用在线语音服务。
+      // 如果系统没有英语声线，就用下面的声门脉冲、噪声和共振峰来合成卡通对白。
+      const phones = {
+        1: ['lets gOU', 'aIm gIvIN bAdE', 'DA best krIsm@s sRpraIz evR'],
+        2: ['pUl hardR, gaIz', 'jInjR gat Ev@n hevER DIs yEr'],
+        6: ['wOU, DA rOUp snapt', 'stap, stap'],
+        9: ['hEhE, stIl fast @slEp', 'sant@ gOUz daUn DA cImnE', 'sOU aIl snEk It In tW'],
+        11: ['hA, dId DIs cImnE SrINk'],
+        12: ['Ag, kAm an', 'get In Der'],
+        14: ['mEyaU, aaah'],
+        18: ['aWWW', 'wer dId DIs fARE blak bRglR kAm frAm', 'brEkIN IntW maI haUs'],
+        19: ['d, dOUnt baIt', 'bAdE, Its mE', 'aI kEm t@ brIN'],
+        22: ['help', 'aI brIN @ gIft and get bIt@n', 'nevR kAmIN bak nekst yEr'],
+        23: ['hAmf, gUd TIN yW ran fast', 'dOUnt let mE kac yW hEr @gen'],
+        26: ['jInjR', 'wEIt, Den Dat blak flAfbal', 'jAst naU waz'],
+      }
+      // [第一、二、三共振峰，基准时长，声带强度，气流强度]
+      const vowels = {
+        a: [815, 1410, 2750, 125],
+        e: [570, 1900, 2660, 109],
+        E: [290, 2340, 3050, 121],
+        I: [390, 2010, 2630, 86],
+        O: [491, 881, 2400, 121],
+        U: [410, 1130, 2290, 79],
+        W: [307, 850, 2220, 145],
+        A: [699, 1210, 2490, 109],
+        '@': [483, 1487, 2498, 52],
+        R: [445, 1280, 1621, 105],
+        l: [360, 1100, 2620, 74, 0.83],
+        r: [398, 1260, 1580, 81, 0.85],
+        w: [292, 691, 2310, 68, 0.89],
+        y: [280, 2250, 2990, 69, 0.95],
+        m: [264, 961, 2140, 75, 0.75],
+        n: [269, 1644, 2500, 73, 0.67],
+        N: [280, 2110, 2690, 93, 0.57],
+        s: [4900, 5960, 7700, 115, 0, 0.26],
+        z: [3900, 5326, 6940, 89, 0.19, 0.18],
+        S: [2460, 3370, 5180, 111, 0, 0.32],
+        f: [1300, 3610, 6280, 84, 0, 0.17],
+        v: [700, 3570, 5970, 75, 0.41, 0.11],
+        h: [860, 1604, 2870, 71, 0, 0.21],
+        T: [1319, 4070, 6650, 81, 0, 0.15],
+        D: [448, 1870, 3520, 56, 0.59, 0.09],
+        j: [440, 2600, 3440, 88, 0.33, 0.23],
+        c: [2300, 3200, 4550, 111, 0, 0.32],
+        b: [259, 827, 2050, 67, 0.48, 0.13],
+        d: [332, 1820, 2980, 63, 0.38, 0.16],
+        g: [381, 1920, 2240, 67, 0.41, 0.17],
+        p: [790, 1300, 3910, 68, 0, 0.2],
+        t: [1730, 4140, 6010, 65, 0, 0.23],
+        k: [1180, 2310, 3830, 70, 0, 0.29],
+        ' ': [490, 1500, 2440, 32, 0, 0],
+        ',': [490, 1500, 2440, 185, 0, 0],
+      }
+      for (const q of dialogue) {
+        if (q.who === 'card') continue
+        q.seq = phones[q.shot][dialogue.filter((d) => d.shot === q.shot).indexOf(q)]
+        let total = 0
+        const visemes = Array.from(q.seq, (key) => {
+          const closed = 'bmp ,'.includes(key),
+            rounded = 'OUWw'.includes(key)
+          const gap = closed
+            ? 0.018
+            : 'aAe'.includes(key)
+              ? 0.83
+              : rounded
+                ? 0.64
+                : 'IEy'.includes(key)
+                  ? 0.4
+                  : 0.205
+          const width = rounded ? 16 : 'IEy'.includes(key) ? 34 : closed ? 21 : 28
+          total += (vowels[key] || vowels[' '])[3]
+          return { gap, width, time: total }
+        })
+        q.visemes = visemes.map((v, i) => ({
+          ...v,
+          time: ((visemes[i - 1]?.time || 0) * (q.to - q.from - 0.064)) / total,
+        }))
+        q.visemes.push({ time: q.to - q.from - 0.018, gap: 0.04, width: 22 })
+      }
+      function synthLine(q) {
+        const rate = 22050,
+          seq = q.seq
+        const units = Array.from(seq, (x) => vowels[x] || vowels[' ']),
+          size = round((q.to - q.from - 0.064) * rate)
+        const frames = audio.createBuffer(1, size, rate),
+          out = frames.getChannelData(0)
+        let total = units.reduce((a, b) => a + b[3], 0),
+          pitch = q.who === 'cat' ? 191 : q.who === 'deer' ? 123 : 148
+        const r = rng(q.shot),
+          scale = 0.85 + (0.165 * pitch) / 156
+        let sum = 0,
+          i = 0,
+          phase = 0,
+          peak = 0,
+          past = [0, 0, 0],
+          older = [0, 0, 0],
+          prev = units[0],
+          glottis = 0
+        for (let k = 0; k < units.length; k++) {
+          const v = units[k],
+            key = seq[k],
+            voicedStop = 'bdg'.includes(key),
+            blast = 'bptdgkcj'.includes(key),
+            nasal = 'mNn'.includes(key)
+          sum += v[3]
+          let until = round((sum * size) / total),
+            from = i
+          for (; i < until; i++) {
+            const a = (i - from) / (until - from),
+              s = i / size
+            const mix = bound(a * 2.6),
+              noise = r() * 2 - 1
+            let f0 =
+              pitch * (1 + 0.12 * sin(PI * 1.55 * s) + 0.072 * sin(s * 18) + 0.014 * sin((i / rate) * 29))
+            if (q.en.includes('?')) f0 *= 1 + 0.26 * step(s, 0.66, 1)
+            if (q.shot === 14 || q.shot === 22) f0 *= 1.3 - 0.56 * s
+            phase += f0 / rate
+            let impulse = phase >= 1 ? 1 : 0
+            if (impulse) phase -= 1
+            glottis = glottis * 0.72 + impulse * 0.28
+            const env = blast
+              ? a < 0.54
+                ? voicedStop
+                  ? 0.29
+                  : 0.003
+                : 1 - step(a, 0.76, 1)
+              : min(1, a * 7, (1 - a) * 6) * 0.21 + 0.79
+            let breath = voicedStop ? 0.14 : 'Dv'.includes(key) ? 0.24 : 'fhTp'.includes(key) ? 0.58 : 0.39
+            let src = glottis * (voicedStop ? 0.74 : (v[4] ?? 1)) + noise * (v[5] || 0.003) * breath
+            if (!key.trim() || key === ',') src = 0
+            let z = 0
+            for (let j = 0; j < 3; j++) {
+              let freq = lerp(prev[j], v[j], prev[5] > 0.2 || v[5] ? 1 : mix) * scale
+              let width = (v[5] ? [335, 650, 920] : [85, 124, 163])[j],
+                b = exp((-PI * width) / rate)
+              let angle = (TAU * freq) / rate,
+                drive = src * env * sin(angle)
+              let sample = 2 * b * cos(angle) * past[j] - b * b * older[j] + drive
+              older[j] = past[j]
+              past[j] = sample
+              z += sample * (v[5] ? [0.88, 0.89, 0.68] : nasal ? [0.61, 0.22, 0.11] : [0.87, 0.86, 0.48])[j]
+            }
+            out[i] = Math.tanh(z * 0.74) * min(1, i / 200, (size - i) / 429)
+            peak = max(peak, abs(out[i]))
+          }
+          prev = v
+        }
+        const gain = 0.48 / max(0.3, peak)
+        for (let j = 0; j < out.length; j++) out[j] *= gain
+        return frames
+      }
+      let audio,
+        bus,
+        limiter,
+        hiss,
+        voiceList = [],
+        muted = false,
+        speaking = null,
+        utter = null,
+        voicesDisabled = false
+      const synth = window.speechSynthesis
+      function findVoices() {
+        voiceList = (synth?.getVoices() || []).filter((v) => v.localService && /^en(-|_|$)/i.test(v.lang))
+      }
+      findVoices()
+      synth?.addEventListener('voiceschanged', findVoices)
+      function initAudio() {
+        if (muted) return
+        try {
+          if (!audio) {
+            const AC = window.AudioContext || window.webkitAudioContext
+            if (!AC) return
+            audio = new AC()
+            limiter = audio.createDynamicsCompressor()
+            limiter.threshold.value = -12
+            limiter.ratio.value = 5
+            limiter.connect(audio.destination)
+            bus = audio.createGain()
+            bus.gain.value = 0.82
+            bus.connect(limiter)
+            hiss = audio.createBuffer(1, audio.sampleRate * 2, audio.sampleRate)
+            const buf = hiss.getChannelData(0),
+              r = rng(866)
+            for (let i = 0; i < buf.length; i++) buf[i] = r() * 2 - 1
+          }
+          audio.resume().catch(() => {})
+        } catch (e) {
+          audio = null
+        }
+      }
+      function quiet() {
+        if (utter) {
+          utter = null
+          synth.cancel()
+        }
+        speaking = null
+        if (audio && bus) {
+          const old = bus,
+            now = audio.currentTime
+          old.gain.cancelScheduledValues(now)
+          old.gain.setTargetAtTime(0.0001, now, 0.009)
+          bus = audio.createGain()
+          bus.gain.value = 0.82
+          bus.connect(limiter)
+          setTimeout(() => old.disconnect(), 80)
+        }
+      }
+      function say(q, t) {
+        if (!q || muted || q.who === 'card' || q === speaking) return
+        speaking = q
+        const robot = () => {
+          if (!audio || muted || speaking !== q) return
+          const b = audio.createBufferSource()
+          b.buffer = synthLine(q)
+          b.connect(bus)
+          const offset = max(0, position - q.from)
+          if (offset < b.buffer.duration) b.start(0, offset)
+        }
+        if (!voiceList.length || voicesDisabled || t > q.from + 0.42) {
+          robot()
+          return
+        }
+        const line = new SpeechSynthesisUtterance(q.en.replace(/—/g, ', ').replace(/\.{3}/g, ', '))
+        const who = q.who,
+          cat = who === 'cat'
+        line.voice =
+          voiceList.find((v) =>
+            (cat ? /zira|samantha|hazel|female|victoria/i : /david|mark|george|alex|james/i).test(v.name),
+          ) ||
+          voiceList[cat ? 0 : 1] ||
+          voiceList[0]
+        line.lang = line.voice.lang
+        line.pitch = cat ? 1.32 : who === 'dog' ? 0.89 : 0.74
+        let words = q.en.split(/[\s—]+/).filter(Boolean).length
+        line.rate = bound(words / ((q.to - q.from) * 2.44), 0.88, 1.33)
+        if (q.shot === 14) line.rate = 0.71
+        line.volume = 0.92
+        line.onerror = (ev) => {
+          if (utter !== line || ['canceled', 'interrupted'].includes(ev.error)) return
+          voicesDisabled = true
+          utter = null
+          robot()
+        }
+        line.onend = () => {
+          if (utter === line) utter = null
+        }
+        utter = line
+        try {
+          synth.speak(line)
+        } catch {
+          voicesDisabled = true
+          utter = null
+          robot()
+        }
+      }
+
+      // 铜铃、麻绳、风雪、脚步和音乐都只用振荡器、滤波白噪声与包络。
+      function tone(f, to, length, amp, type = 'sine', delay = 0) {
+        if (!audio || !bus || muted) return
+        const o = audio.createOscillator(),
+          g = audio.createGain(),
+          a = audio.currentTime + delay
+        o.type = type
+        o.frequency.setValueAtTime(f, a)
+        o.frequency.exponentialRampToValueAtTime(to, a + length)
+        g.gain.setValueAtTime(0.0001, a)
+        g.gain.linearRampToValueAtTime(amp, a + min(0.018, length * 0.16))
+        g.gain.exponentialRampToValueAtTime(0.0001, a + length)
+        o.connect(g).connect(bus)
+        o.start(a)
+        o.stop(a + length + 0.016)
+      }
+      function rush(freq, to, length, amp, delay = 0) {
+        if (!audio || !bus || muted) return
+        let src = audio.createBufferSource(),
+          band = audio.createBiquadFilter(),
+          g = audio.createGain(),
+          a = audio.currentTime + delay
+        src.buffer = hiss
+        src.loop = true
+        band.type = 'bandpass'
+        band.Q.value = 0.85
+        band.frequency.setValueAtTime(freq, a)
+        band.frequency.exponentialRampToValueAtTime(to, a + length)
+        g.gain.setValueAtTime(0, a)
+        g.gain.linearRampToValueAtTime(amp, a + min(0.22, length * 0.25))
+        g.gain.exponentialRampToValueAtTime(0.0001, a + length)
+        src.connect(band).connect(g).connect(bus)
+        src.start(a)
+        src.stop(a + length + 0.02)
+      }
+      function chime(f, vol = 0.085, d = 0.84, delay = 0) {
+        tone(f, f * 0.999, d, vol, 'sine', delay)
+        tone(f * 2.013, f * 2, d * 0.65, vol * 0.35, 'sine', delay)
+        tone(f * 3.98, f * 4.03, d * 0.22, vol * 0.09, 'sine', delay)
+      }
+      function impact(k = 1) {
+        tone(133, 37, 0.54, k * 0.27, 'sine')
+        tone(312, 96, 0.28, k * 0.107, 'triangle')
+        rush(473, 152, 0.54, k * 0.18)
+      }
+      function jingle() {
+        for (let i = 0; i < 3; i++) chime(1109 + (i % 2) * 223, 0.046, 0.39, i * 0.081)
+      }
+      function bark() {
+        for (let i of [0, 0.22]) {
+          tone(220, 101, 0.22, 0.145, 'sawtooth', i)
+          tone(391, 167, 0.19, 0.085, 'triangle', i)
+          rush(1124, 411, 0.209, 0.113, i)
+        }
+      }
+      function snore() {
+        tone(94, 156, 0.96, 0.052, 'sawtooth')
+        rush(245, 842, 1.21, 0.17)
+        tone(573, 781, 0.7, 0.047, 'sine', 0.98)
+        rush(1636, 421, 0.82, 0.093, 0.96)
+      }
+      function rumble() {
+        rush(505, 321, 1.46, 0.18)
+        tone(133, 43, 1.18, 0.136, 'triangle')
+      }
+      function puffFx() {
+        rush(2507, 311, 0.74, 0.126)
+        tone(364, 123, 0.32, 0.067, 'triangle')
+      }
+      function bellRun() {
+        chime(659)
+        chime(987, 0.086, 0.9, 0.15)
+        chime(1318, 0.078, 0.92, 0.27)
+      }
+      const sounds = []
+      function sfx(n, offset, fn) {
+        sounds.push({ at: start[n - 1] + offset, fn })
+      }
+      sfx(1, 0.02, jingle)
+      sfx(1, 0.59, () => {
+        impact()
+        tone(340, 121, 0.64, 0.062, 'sawtooth')
+        jingle()
+      })
+      sfx(1, 3.82, jingle)
+      for (let i = 0; i < 16; i++)
+        sfx(2, 0.05 + i * 0.304, () => {
+          if (i % 4 === 0) jingle()
+          if (i % 5 === 2) rush(880, 263, 0.54, 0.12)
+          impact(0.34)
+          rush(1470, 471, 0.22, 0.074)
+        })
+      for (let i = 0; i < 8; i++)
+        sfx(3, 0.11 + i * 0.246, () => {
+          tone(184 + i * 51, 324 + i * 53, 0.19, 0.076, 'triangle')
+          rush(2800, 360, 0.18, 0.087)
+        })
+      sfx(4, 0.094, () => {
+        rush(7000, 938, 0.34, 0.43)
+        tone(1400, 197, 0.23, 0.14, 'square')
+        impact(0.77)
+      })
+      sfx(5, 0.02, () => {
+        tone(377, 811, 0.5, 0.069, 'triangle')
+        jingle()
+      })
+      sfx(5, 0.79, () => impact(0.88))
+      for (let i = 0; i < 8; i++)
+        sfx(6, i * 0.48, () => {
+          rush(1107 + 77 * i, 463, 0.95, 0.104)
+          if (!(i % 3)) tone(167, 309, 0.23, 0.044, 'triangle')
+        })
+      sfx(7, 0.27, () => {
+        impact()
+        tone(794, 186, 0.83, 0.072, 'triangle')
+      })
+      for (let t of [1, 1.64, 2.2, 2.83])
+        sfx(7, t, () => {
+          puffFx()
+          impact(0.66)
+        })
+      sfx(8, 0.32, puffFx)
+      sfx(8, 1.21, puffFx)
+      for (let t of [2.26, 2.6]) sfx(8, t, () => impact(0.35))
+      sfx(8, 3.22, () => chime(1320))
+      sfx(9, 0.09, snore)
+      sfx(9, 3.12, bellRun)
+      sfx(10, 0.04, () => rush(1580, 387, 1, 0.12))
+      sfx(10, 1.67, puffFx)
+      sfx(11, 0.19, () => tone(521, 160, 0.51, 0.081, 'triangle'))
+      sfx(11, 0.72, () => {
+        impact()
+        tone(197, 515, 0.51, 0.087, 'triangle')
+      })
+      for (let j = 0; j < 8; j++)
+        sfx(12, 0.13 + 0.45 * j, () => {
+          tone(280, 462, 0.27, 0.043, 'triangle')
+          rush(840, 1676, 0.26, 0.084)
+        })
+      sfx(13, 0.18, () => rush(240, 1350, 0.58, 0.167))
+      sfx(13, 0.68, () => {
+        puffFx()
+        tone(865, 63, 1.25, 0.12, 'triangle')
+      })
+      sfx(14, 0.02, rumble)
+      sfx(15, 0.09, snore)
+      sfx(15, 2.33, rumble)
+      sfx(16, 0.07, rumble)
+      sfx(16, 0.84, () => {
+        impact(1.65)
+        puffFx()
+      })
+      sfx(16, 1.68, () => impact(0.54))
+      sfx(16, 2.49, () => impact(0.29))
+      for (let t of [0.48, 1.01])
+        sfx(17, t, () => {
+          rush(954, 302, 0.309, 0.213)
+          tone(181, 93, 0.21, 0.059, 'sawtooth')
+        })
+      sfx(18, 0.08, () => tone(177, 783, 0.37, 0.105, 'triangle'))
+      sfx(19, 0.43, () => {
+        puffFx()
+        tone(215, 674, 0.29, 0.059, 'triangle')
+      })
+      sfx(20, 0.17, bark)
+      sfx(20, 1.07, bark)
+      sfx(20, 1.4, () => impact(0.83))
+      sfx(21, 0.23, () => tone(834, 431, 0.57, 0.069, 'triangle'))
+      sfx(21, 1.27, () => {
+        impact(1.2)
+        tone(224, 118, 0.55, 0.084, 'sawtooth')
+      })
+      for (let n of [20, 21, 22])
+        for (let t = 0.07; t < cuts[n - 1] - 0.11; t += 0.186)
+          sfx(n, t, () => {
+            impact(0.28)
+            if (n === 22) rush(2309, 746, 0.24, 0.061)
+          })
+      sfx(23, 0.06, bark)
+      sfx(24, 1.14, () => chime(588, 0.105, 1.48))
+      sfx(25, 0.31, bellRun)
+      sfx(25, 2.44, () => chime(1046, 0.085, 1.45))
+      sfx(26, 2.81, () => tone(570, 263, 0.62, 0.062, 'triangle'))
+      sfx(27, 0.18, () => {
+        tone(631, 296, 1.87, 0.049, 'triangle')
+        rush(1233, 399, 1.85, 0.035)
+      })
+      sfx(27, 2.85, () => {
+        chime(523, 0.121, 1.54)
+        chime(659, 0.11, 1.47, 0.21)
+        chime(784, 0.091, 1.32, 0.43)
+        chime(1046, 0.085, 1.05, 0.59)
+      })
+      for (let j = 0; j < duration; j += 1.32) {
+        let n = shotAt(j)
+        if (n <= 14 || n >= 22) sounds.push({ at: j, fn: () => rush(321, 714, 2.47, 0.034) })
+      }
+      const music = [
+        [76, 79, 83, 81, 79, 76, 74, 71],
+        [72, 76, 79, 83, 81, 79, 76, 74],
+        [69, 72, 78, 79, 81, 78, 74, 69],
+        [71, 74, 76, 78, 79, 76, 74, 71],
+      ]
+      for (let i = 0; i * 0.36 < duration - 2.5; i++) {
+        const b = floor(i / 8) % 4,
+          t = i * 0.36,
+          n = shotAt(t)
+        if ([3, 4, 13, 14, 15, 16, 17, 24, 26].includes(n) && i % 4) continue
+        if (i % 8 === 7 || (i % 8 === 3 && n > 22)) continue
+        sounds.push({
+          at: t,
+          fn: () => {
+            let level = cueAt(t) ? 0.029 : 0.052
+            const f = 440 * pow(2, (music[b][i % 8] - 69) / 12)
+            chime(f, level * 0.69, 0.76)
+            if (i % 4 === 0) tone(f * 0.25, f * 0.25, 0.84, level * 1.52, 'triangle')
+          },
+        })
+      }
+      sounds.sort((a, b) => a.at - b.at)
+      function soundFrame(prev, now) {
+        if (muted) return
+        try {
+          for (let e of sounds) if (e.at > prev && e.at <= now && e.at >= now - 0.18) e.fn()
+          say(cueAt(now), now)
+        } catch (error) {
+          console.warn('浏览器无法合成声音', error)
+          muted = true
+          quiet()
+          updateButtons()
+          notify('声音暂不可用，继续播放画面与字幕')
+        }
+      }
+
+      // 播放和选场。时间取自页面的单调时钟，与设备实际帧率无关。
+      const icons = {
+        play: '<path fill="currentColor" stroke="none" d="M5 3.7Q5 1 7.5 2.6L21 10.6Q23 12 21 13.4L7.5 21.4Q5 23 5 20.3Z"/>',
+        pause: '<path stroke-width="5" d="M7 5v14M17 5v14"/>',
+        sound: '<path d="M3 9h4l5-5v16l-5-5H3ZM16 8q4 4 0 8m3-11q7 7 0 14"/>',
+        mute: '<path d="M3 9h4l5-5v16l-5-5H3ZM16 9l6 6m0-6-6 6"/>',
+        list: '<path d="M8 5h13M8 12h13M8 19h13M3 5h.3M3 12h.3M3 19h.3" stroke-width="2.5"/>',
+        full: '<path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/>',
+        shrink: '<path d="M3 9h6V3m6 0v6h6m0 6h-6v6m-6 0v-6H3"/>',
+        cc: '<rect x="2" y="4" width="20" height="16" rx="3"/><path d="M5 11h4m3 0h2m3 0h2M5 15h2m3 0h9"/>',
+        close: '<path d="M5 5l14 14M19 5 5 19"/>',
+        replay: '<path d="M3 11a9 9 0 1 1 2 7m-2-7v-7m0 7h7"/>',
+      }
+      function button(id, icon, label, visible = '') {
+        const el = $(id)
+        el.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24">' + icons[icon] + '</svg>' + visible
+        el.title = label
+        el.setAttribute('aria-label', label)
+      }
+      const timeText = (s) =>
+        String(floor(s / 60)).padStart(2, '0') + ':' + String(floor(s % 60)).padStart(2, '0')
+      const stage = $('screen'),
+        bar = $('bar'),
+        nav = $('chapters'),
+        seek = $('seek'),
+        cover = $('cover')
+      let position = 0,
+        playing = false,
+        mode = 'cover',
+        stamp = 0,
+        resumeAfterMenu = false,
+        resumeAfterDrag = false
+      let hideTimer,
+        notifyTimer,
+        animationFrame,
+        posterFrame = -1000,
+        lastAudio = -0.001
+      const modes = ['双语字幕', '中文字幕', '英文字幕', '字幕关闭']
+      function notify(msg) {
+        clearTimeout(notifyTimer)
+        $('notice').textContent = msg
+        $('notice').hidden = false
+        notifyTimer = setTimeout(() => ($('notice').hidden = true), 1700)
+      }
+      function showBar() {
+        clearTimeout(hideTimer)
+        bar.classList.remove('hide')
+        if (playing)
+          hideTimer = setTimeout(() => {
+            bar.classList.add('hide')
+          }, 2500)
+      }
+      function updateButtons() {
+        const finished = mode === 'end'
+        const full = !!document.fullscreenElement
+        button(
+          'start',
+          finished ? 'replay' : 'play',
+          finished ? '再看一遍' : '开始播放',
+          finished ? '再看一遍' : '开始播放',
+        )
+        button('toggle', playing ? 'pause' : 'play', playing ? '暂停' : '继续播放')
+        for (let id of ['expand', 'full'])
+          button(
+            id,
+            full ? 'shrink' : 'full',
+            full ? '退出全屏' : '全屏',
+            id === 'expand' ? (full ? '退出全屏' : '全屏') : '',
+          )
+        for (let id of ['sound', 'speaker'])
+          button(
+            id,
+            muted ? 'mute' : 'sound',
+            muted ? '开启声音' : '静音',
+            id === 'sound' ? (muted ? '已静音' : '有声') : '',
+          )
+        button('cc', 'cc', modes[captionMode] + '，切换字幕')
+        $('cc').style.opacity = captionMode === 3 ? 0.58 : 1
+        $('theater').classList.toggle('active', mode === 'movie')
+        bar.hidden = mode !== 'movie' || !nav.hidden
+        cover.hidden = mode === 'movie' || !nav.hidden
+        if (finished) film.setAttribute('aria-label', '二哈捧着礼盒，望着远处的雪坡。全片结束。')
+      }
+      function progress() {
+        seek.value = String(position)
+        const time = timeText(position)
+        $('played').style.width = (position / duration) * 100 + '%'
+        $('time').textContent = time + ' / ' + timeText(duration)
+        seek.setAttribute('aria-valuetext', time)
+        let n = shotAt(position)
+        const chapter = chapters.filter((x) => x[0] <= n).at(-1)[1],
+          q = cueAt(position)
+        film.setAttribute('aria-label', chapter + '，镜头 ' + n + (q ? '。' + q.zh : ''))
+      }
+      function draw() {
+        render(position)
+        progress()
+      }
+      function loop(now) {
+        if (playing) {
+          position = bound((now - stamp) / 1000, 0, duration)
+          draw()
+          soundFrame(lastAudio, position)
+          lastAudio = position
+          if (position >= duration) {
+            playing = false
+            mode = 'end'
+            quiet()
+            updateButtons()
+            return
+          }
+        } else if (mode === 'cover' && now - posterFrame > 48) {
+          T = now * 0.001
+          poster(T)
+          posterFrame = now
+        }
+        if (playing || mode === 'cover') animationFrame = requestAnimationFrame(loop)
+      }
+      function pauseFilm() {
+        if (playing) {
+          playing = false
+          cancelAnimationFrame(animationFrame)
+          quiet()
+          updateButtons()
+        }
+        showBar()
+      }
+      function playFilm() {
+        if (!nav.hidden) return
+        if (mode === 'end' || position >= duration) position = 0
+        cancelAnimationFrame(animationFrame)
+        initAudio()
+        mode = 'movie'
+        playing = true
+        lastAudio = position - 0.016
+        stamp = performance.now() - position * 1000
+        draw()
+        soundFrame(lastAudio, position)
+        lastAudio = position
+        updateButtons()
+        showBar()
+        animationFrame = requestAnimationFrame(loop)
+      }
+      function jump(t, resume) {
+        pauseFilm()
+        cancelAnimationFrame(animationFrame)
+        position = bound(t, 0, duration)
+        mode = position >= duration ? 'end' : 'movie'
+        if (resume && mode === 'movie') playFilm()
+        else {
+          draw()
+          updateButtons()
+          showBar()
+        }
+      }
+      function toggle() {
+        if (!nav.hidden) {
+          closeNav()
+          return
+        }
+        if (playing) pauseFilm()
+        else playFilm()
+      }
+      function switchSound() {
+        muted = !muted
+        if (muted) quiet()
+        else {
+          initAudio()
+          if (playing) say(cueAt(position), position)
+        }
+        updateButtons()
+        showBar()
+        if (mode === 'movie') notify(muted ? '已静音' : '已开启声音')
+      }
+      function switchCaptions() {
+        if (mode !== 'movie') return
+        captionMode = (captionMode + 1) % modes.length
+        draw()
+        updateButtons()
+        notify(modes[captionMode])
+        showBar()
+      }
+      async function fullscreen() {
+        try {
+          if (document.fullscreenElement) await document.exitFullscreen()
+          else await $('theater').requestFullscreen()
+        } catch {
+          notify('当前浏览器不支持全屏')
+        }
+      }
+      function closeNav() {
+        nav.hidden = true
+        updateButtons()
+        if (resumeAfterMenu) playFilm()
+        else (mode === 'movie' ? $('list') : $('pick')).focus({ preventScroll: true })
+      }
+      function choose() {
+        if (!nav.hidden) {
+          closeNav()
+          return
+        }
+        resumeAfterMenu = playing
+        pauseFilm()
+        nav.hidden = false
+        const i = chapters.findLastIndex(([n]) => start[n - 1] <= position)
+        Array.from(nav.querySelectorAll('.chapter')).forEach((b, j) => b.classList.toggle('current', i === j))
+        nav.querySelector('.current').focus({ preventScroll: true })
+        updateButtons()
+      }
+      button('pick', 'list', '选择场景', '选场')
+      button('list', 'list', '选择场景')
+      button('close', 'close', '关闭选场')
+      $('close').onclick = closeNav
+      for (let [i, [n, title]] of chapters.entries()) {
+        const a = start[n - 1],
+          el = document.createElement('button')
+        el.className = 'chapter'
+        el.innerHTML = '<b>0' + (i + 1) + '</b>' + title + '<span>' + timeText(a) + '</span>'
+        el.onclick = () => {
+          nav.hidden = true
+          jump(a, true)
+        }
+        nav.appendChild(el)
+        if (i > 0) {
+          const mark = document.createElement('i')
+          mark.style.left = (100 * a) / duration + '%'
+          $('track').appendChild(mark)
+        }
+      }
+      seek.max = String(duration)
+      seek.onpointerdown = (e) => {
+        resumeAfterDrag = playing
+        pauseFilm()
+        seek.setPointerCapture(e.pointerId)
+      }
+      seek.oninput = () => jump(Number(seek.value), playing)
+      seek.onlostpointercapture = () => {
+        if (resumeAfterDrag && position < duration && !playing) playFilm()
+        resumeAfterDrag = false
+      }
+      $('pick').onclick = $('list').onclick = choose
+      $('start').onclick = $('toggle').onclick = toggle
+      $('speaker').onclick = $('sound').onclick = switchSound
+      $('expand').onclick = $('full').onclick = fullscreen
+      $('cc').onclick = switchCaptions
+      film.onclick = () => {
+        if (bar.classList.contains('hide') && playing && matchMedia('(pointer:coarse)').matches) {
+          showBar()
+          return
+        }
+        toggle()
+      }
+      stage.onpointermove = () => {
+        if (mode === 'movie') showBar()
+      }
+      bar.addEventListener('focusin', showBar)
+      document.addEventListener('keydown', (e) => {
+        if (e.altKey || e.ctrlKey || e.metaKey) return
+        if (e.key === 'Escape' && !nav.hidden) {
+          closeNav()
+          return
+        }
+        if (!nav.hidden) return
+        if (e.key === ' ' && e.target.tagName === 'BUTTON' && e.target.matches(':focus-visible')) return
+        if (e.key === ' ' || e.key.toLowerCase() === 'k') {
+          e.preventDefault()
+          toggle()
+        } else if (e.key.toLowerCase() === 'm') switchSound()
+        else if (e.key.toLowerCase() === 'c') switchCaptions()
+        else if (e.key.toLowerCase() === 'f') fullscreen()
+        else if (e.key.toLowerCase() === 'l') choose()
+        else if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
+          e.preventDefault()
+          jump(
+            e.key === 'Home' ? 0 : e.key === 'End' ? duration : position + (e.key === 'ArrowRight' ? 5 : -5),
+            playing,
+          )
+        }
+      })
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden && playing) pauseFilm()
+      })
+      document.addEventListener('fullscreenchange', () => {
+        updateButtons()
+        showBar()
+      })
+      let resizeTimer
+      window.addEventListener('resize', () => {
+        clearTimeout(resizeTimer)
+        resizeTimer = setTimeout(backdrop, 85)
+      })
+      style()
+      ctx.scale(2, 2)
+      backdrop()
+      updateButtons()
+      loop(performance.now())
+    </script>
+  </body>
+</html>

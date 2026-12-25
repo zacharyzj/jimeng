@@ -38,6 +38,8 @@ export function initialVoice(shot: Shot, cast: Map<string, VoiceOption>) {
   return saved && Object.hasOwn(voices, saved.voice) ? saved.voice : 'Vivian'
 }
 export function voiceVersion(voice: string, profile?: CharacterVoice) {
+  if (profile?.kind === 'preset' && (profile.design || profile.acting?.trim()))
+    return JSON.stringify([profile.voice, profile.design === true, profile.acting?.trim()])
   return profile?.kind === 'reference' ? 'ref:' + profile.id : (profile?.voice ?? voice)
 }
 export async function speechRequest(
@@ -57,10 +59,14 @@ export async function speechRequest(
   }
   const preset = profile?.kind === 'preset' ? profile.voice : voice
   if (!Object.hasOwn(voices, preset)) throw Error('此角色的音色已解绑，请重新选择。')
+  const design = profile?.kind === 'preset' && profile.design
+  if (design && (!profile.acting?.trim() || !instruct?.trim() || preset.startsWith('kokoro:')))
+    throw Error('设计音色需要千问 1.7B 和角色声线设定。请检查角色音色。')
   return {
     kind: 'speech',
     text,
     voice: preset,
+    ...(design ? { design: profile.acting!.trim() } : {}),
     ...(instruct?.trim() && !preset.startsWith('kokoro:') ? { instruct: instruct.trim().slice(0, 240) } : {}),
   }
 }

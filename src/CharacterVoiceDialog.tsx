@@ -8,6 +8,7 @@ import { voices } from './sound.ts'
 import {
   characterVoice,
   readReferenceVoice,
+  voiceActingLimit,
   voiceChange,
   voiceKey,
   voiceLabel,
@@ -18,7 +19,14 @@ import {
 } from './characterVoice.ts'
 import './characterVoice.css'
 
-type Status = Partial<Record<'speech' | 'clone' | 'kokoro', { ready: boolean; detail: string }>>
+const engines = {
+  speech: ['千问预置配音', 'npm run local:speech'],
+  clone: ['参考音配音', 'npm run local:speech -- setup --part clone'],
+  kokoro: ['Kokoro 配音', 'npm run local:kokoro'],
+  instructed: ['千问 1.7B 配音', 'npm run local:speech -- setup --part instructed'],
+  design: ['千问 VoiceDesign', 'npm run local:speech -- setup --part design'],
+}
+type Status = Partial<Record<keyof typeof engines, { ready: boolean; detail: string }>>
 type Props = {
   project: Project
   initialName: string
@@ -132,6 +140,10 @@ function Editor({ current, catalog, status, refresh, busy, removed, save }: Edit
   const [preset, choose] = useState<string>(
     current?.kind === 'preset' ? current.voice : prior ? 'upload:' + prior.id : 'Vivian',
   )
+  const priorActing = current?.kind === 'preset' ? (current.acting ?? '') : ''
+  const [acting, setActing] = useState(priorActing)
+  const priorDesign = current?.kind === 'preset' && !!current.design
+  const [design, setDesign] = useState(priorDesign)
   const [term, search] = useState('')
   const [source, filterSource] = useState('')
   const [gender, filterGender] = useState('')
@@ -150,17 +162,18 @@ function Editor({ current, catalog, status, refresh, busy, removed, save }: Edit
   const [reuse, authorizeReuse] = useState('')
   const selected = reference ? undefined : entry?.reference
   const local = reference || !!selected
+  const qwen = !local && entry?.source === '千问'
+  const designing = qwen && design
+  const missingDescription = designing && !acting.trim()
   const localUrl = useMediaUrl(reference ? audio : selected?.audio)
-  const url = local ? localUrl : entry?.preview
+  const url = local ? localUrl : designing ? undefined : entry?.preview
   const previewError =
     broken && broken === url ? (local ? '录音播放失败，请换一段录音。' : '本机缺少此音色的试听样音。') : ''
-  const kokoro = !local && entry?.source === 'Kokoro'
-  const ready = status?.[local ? 'clone' : kokoro ? 'kokoro' : 'speech']?.ready
-  const command = local
-    ? 'npm run local:speech -- setup --part clone'
-    : kokoro
-      ? 'npm run local:kokoro'
-      : 'npm run local:speech'
+  const qwenEngine = designing ? 'design' : acting.trim() ? 'instructed' : 'speech'
+  const engine = local ? 'clone' : qwen ? qwenEngine : 'kokoro'
+  const ready = status?.[engine]?.ready
+  const [engineLabel, command] = engines[engine]
+  const actingChanged = qwen && (acting.trim() !== priorActing || design !== priorDesign)
   const changed = reference
     ? audio &&
       consent &&
@@ -171,7 +184,7 @@ function Editor({ current, catalog, status, refresh, busy, removed, save }: Edit
         uploadLanguage !== (prior?.language ?? ''))
     : selected
       ? selected.id !== prior?.id && reuse === selected.id
-      : entry && (current?.kind !== 'preset' || current.voice !== entry.id)
+      : entry && (current?.kind !== 'preset' || current.voice !== entry.id || actingChanged)
   async function load(file?: File) {
     if (!file) return
     fail('')
@@ -208,7 +221,7 @@ function Editor({ current, catalog, status, refresh, busy, removed, save }: Edit
     } else if (selected) {
       if (reuse === selected.id) save({ ...selected, id: crypto.randomUUID() })
     } else if (entry && Object.hasOwn(voices, entry.id))
-      save({ kind: 'preset', voice: entry.id as keyof typeof voices })
+      save({ kind: 'preset', voice: entry.id, acting, design: designing })
   }
   return (
     <>
@@ -272,7 +285,7 @@ function Editor({ current, catalog, status, refresh, busy, removed, save }: Edit
           </div>
           {entry ? (
             <label className="cv-field">
-              选择音色 · {matches.length} 个
+              {designing ? '关闭 VoiceDesign 后使用的预设' : '选择音色'} · {matches.length} 个
               <select aria-label="选择音色" value={entry.id} onChange={(e) => choose(e.target.value)}>
                 {matches.map((v) => (
                   <option key={v.id} value={v.id}>
@@ -326,6 +339,38 @@ function Editor({ current, catalog, status, refresh, busy, removed, save }: Edit
             preload="metadata"
             onError={() => report(url)}
           />
+        </div>
+      )}
+      {qwen && (
+        <div className="cv-field">
+          <label className="cv-field">
+            <span className="cv-acting-label">
+              声线设定{designing ? '（必填）' : '（选填）'}
+              <small>
+                {acting.length} / {voiceActingLimit}
+              </small>
+            </span>
+            <textarea
+              aria-label="声线设定"
+              required={designing}
+              value={acting}
+              rows={2}
+              maxLength={voiceActingLimit}
+              placeholder="例如，年近六旬的老嬷嬷，嗓音偏低、略沙哑，沉稳有威严"
+              onChange={(e) => setActing(e.target.value)}
+            />
+          </label>
+          <label className="cv-consent">
+            <input type="checkbox" checked={design} onChange={(e) => setDesign(e.target.checked)} />
+            用千问 VoiceDesign 按描述设计音色
+          </label>
+          <small className={missingDescription ? 'warn' : undefined}>
+            {missingDescription
+              ? '请填写声线设定，描述角色的年龄、音高和嗓音特点。'
+              : designing
+                ? 'Qwen3-TTS 1.7B VoiceDesign 将按描述替代预设音色，实际效果以生成的配音为准。'
+                : '仅在导演用 Qwen3-TTS 1.7B 配音时生效。试听播放预设原声。'}
+          </small>
         </div>
       )}
       {(error || previewError) && (
@@ -386,7 +431,7 @@ function Editor({ current, catalog, status, refresh, busy, removed, save }: Edit
               '正在检查本机配音组件…'
             ) : ready ? (
               <>
-                <Check /> {local ? '参考音配音' : kokoro ? 'Kokoro 配音' : '千问预置配音'}已就绪
+                <Check /> {engineLabel}已就绪
               </>
             ) : (
               <>
@@ -421,7 +466,7 @@ function Editor({ current, catalog, status, refresh, busy, removed, save }: Edit
         )}
         <button
           className="pr-btn pr-main pr-end"
-          disabled={busy || loading || !changed || removed || !!error}
+          disabled={busy || loading || !changed || removed || !!error || missingDescription}
           onClick={bind}
         >
           {current ? '更新音色' : '绑定音色'}

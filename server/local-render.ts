@@ -88,6 +88,7 @@ type WorkerResult = Partial<Record<(typeof effects)[number], boolean>> & {
   ready?: boolean
   clone?: { ready?: boolean }
   instructed?: { ready?: boolean }
+  design?: { ready?: boolean }
   align?: { ready?: boolean }
   words?: { text: string; start: number; end: number }[]
   latentsync?: { ready?: boolean; detail?: string }
@@ -103,8 +104,16 @@ const missingClone =
   '本机缺少 Qwen3-TTS 0.6B Base。请在组件目录运行 npm run local:speech -- setup --part clone，桌面版首次安装后运行 npm run local:link 并重启。'
 const missingInstructed =
   '表演指令需要 Qwen3-TTS 1.7B CustomVoice，请运行 npm run local:speech -- setup --part instructed。'
+const missingDesign =
+  '声线设计需要 Qwen3-TTS 1.7B VoiceDesign，请运行 npm run local:speech -- setup --part design。'
 const missingAlign =
   '逐词对齐需要 Qwen3-ForcedAligner 0.6B，请运行 npm run local:speech -- setup --part align。'
+const speechComponents = {
+  align: missingAlign,
+  design: missingDesign,
+  instructed: missingInstructed,
+  clone: missingClone,
+}
 const command = (kind: Worker) => join(root, 'scripts', scripts[kind] + '.py')
 const installed = (kind: Worker) => root && fs.existsSync(python(kind)) && fs.existsSync(command(kind))
 const missing = (kind: Worker) => ({
@@ -212,6 +221,7 @@ export async function soundStatus() {
   // Probe optional speech models independently, including older component bundles.
   let clone = { ready: false, detail: missingClone }
   let instructed = { ready: false, detail: missingInstructed }
+  let design = { ready: false, detail: missingDesign }
   let align = { ready: false, detail: missingAlign }
   const tools = Object.fromEntries(
     await Promise.all(
@@ -229,6 +239,8 @@ export async function soundStatus() {
           clone = { ready: true, detail: '本机 Qwen3-TTS 0.6B Base 已就绪' }
         if (kind === 'speech' && result?.instructed?.ready === true)
           instructed = { ready: true, detail: '本机 Qwen3-TTS 1.7B CustomVoice 已就绪' }
+        if (kind === 'speech' && result?.design?.ready === true)
+          design = { ready: true, detail: '本机 Qwen3-TTS 1.7B VoiceDesign 已就绪' }
         if (kind === 'speech' && result?.align?.ready === true)
           align = { ready: true, detail: '本机 Qwen3-ForcedAligner 0.6B 已就绪' }
         if (kind === 'postprocess') {
@@ -249,7 +261,7 @@ export async function soundStatus() {
       }),
     ),
   )
-  return { ...tools, clone, instructed, align, latentsync }
+  return { ...tools, clone, instructed, design, align, latentsync }
 }
 
 function decode(data: unknown, kind: 'audio' | 'video') {
@@ -445,6 +457,19 @@ export async function soundRequest(data: Record<string, unknown>, signal: AbortS
         throw Error('表演指令仅支持千问预设音色，请保留原音色并取消指令。')
       args.instruct = instruct.trim()
     }
+    if (data.design !== undefined) {
+      const { design } = data
+      if (
+        typeof design !== 'string' ||
+        design.length > 80 ||
+        design.includes('\0') ||
+        !/[\p{L}\p{N}]/u.test(design)
+      )
+        throw Error('声线描述需为 1 至 80 字。')
+      if (!args.instruct || data.referenceText !== undefined)
+        throw Error('声线设计需要表演指令，且不能使用参考音频。')
+      args.design = design.trim()
+    }
     if (data.reference !== undefined) {
       reference = referenceWav(data.reference)
       const { referenceText = '' } = data
@@ -531,10 +556,12 @@ export async function soundRequest(data: Record<string, unknown>, signal: AbortS
       args.offsetMs = offsetMs
     }
   }
-  const optional = kind === 'align' ? 'align' : args.instruct ? 'instructed' : reference ? 'clone' : undefined
-  const required = optional
-    ? { align: missingAlign, instructed: missingInstructed, clone: missingClone }[optional]
-    : missing(worker).detail
+  let optional: keyof typeof speechComponents | undefined
+  if (kind === 'align') optional = 'align'
+  else if (args.design) optional = 'design'
+  else if (args.instruct) optional = 'instructed'
+  else if (reference) optional = 'clone'
+  const required = optional ? speechComponents[optional] : missing(worker).detail
   if (!installed(worker)) throw Error(args.restoreFaces ? missingKeep : required)
   const work = async (deadline: AbortSignal) => {
     const state = await invoke(worker, 'status', {}, deadline)

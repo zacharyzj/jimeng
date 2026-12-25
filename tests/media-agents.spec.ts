@@ -66,6 +66,183 @@ async function studio(page: Page) {
   return { state, calls, field, click, create }
 }
 
+const styleRequest = {
+  prompt: '绛红纸片与金色剪影',
+  ratio: '16:9',
+  refs: [],
+}
+
+async function customStyle(page: Page) {
+  const ui = await studio(page)
+  await ui.field('创作构想').fill('私人故事原文')
+  await ui.click('全部风格')
+  await ui.click('自定义风格')
+  const dialog = page.getByRole('dialog', { name: '自定义风格' })
+  await dialog.getByLabel('风格名称').fill('雪夜剪纸')
+  await dialog.getByLabel('风格提示词').fill('绛红纸片与金色剪影')
+  return { ...ui, dialog, preview: dialog.getByAltText('风格参考') }
+}
+
+test('自定义风格用本机 Klein 生成并保存，重开后可用且不更改默认图片 Agent', async ({ page }) => {
+  const { calls, field, click, preview } = await customStyle(page)
+  await field('图片生成').selectOption('comfyui')
+  await field('图片生成模型').selectOption('flux-2-klein-4b')
+  await expect(field('图片生成分辨率')).toBeDisabled()
+  expect(calls).toHaveLength(0)
+  await click('生成风格图')
+  await expect(preview).toHaveAttribute('src', /^data:image\/png;base64,/)
+  const image = await preview.getAttribute('src')
+  expect(calls).toEqual([
+    { ...styleRequest, path: '/api/image', provider: 'comfyui', model: 'flux-2-klein-4b' },
+  ])
+  expect(JSON.stringify(calls)).not.toMatch(/私人故事原文|data:image/)
+  await click('保存并使用')
+  await expect(page.locator('.style-card[aria-pressed=true]')).toHaveText('雪夜剪纸')
+  await page.getByTitle('生成设置').click()
+  await expect(field('图片生成')).toHaveValue('demo')
+  await click('完成')
+  await page.reload()
+  await click('全部风格')
+  const saved = page.getByRole('dialog').locator('.style-card').filter({ hasText: '雪夜剪纸' })
+  await expect(saved).toHaveAttribute('title', '绛红纸片与金色剪影')
+  await expect(saved.locator('img')).toHaveAttribute('src', image!)
+  expect(calls).toHaveLength(1)
+})
+
+test('自定义风格按本次 Gemini 图片模型和分辨率生成，不携带创作构想或参考图', async ({ page }) => {
+  const { calls, field, click, preview, dialog } = await customStyle(page)
+  await field('风格名称').clear()
+  await expect(dialog.getByRole('button', { name: '生成风格图' })).toBeDisabled()
+  await field('图片生成').selectOption('gemini')
+  await field('图片生成模型').selectOption('gemini-nano-banana-2.1')
+  await field('图片生成分辨率').selectOption('2K')
+  expect(calls).toHaveLength(0)
+  await click('生成风格图')
+  await expect(preview).toBeVisible()
+  await expect(field('风格名称')).toHaveValue(styleRequest.prompt)
+  expect(calls).toEqual([
+    {
+      ...styleRequest,
+      path: '/api/image',
+      provider: 'gemini',
+      model: 'gemini-nano-banana-2.1',
+      resolution: '2K',
+    },
+  ])
+  expect(JSON.stringify(calls)).not.toMatch(/私人故事原文|data:image/)
+})
+
+test('风格重画失败或取消保留上传图，重试成功才替换，上传图不传给 Codex', async ({ page }) => {
+  const { field, click, dialog, preview } = await customStyle(page)
+  await field('图片生成').selectOption('codex')
+  await dialog.locator('.style-upload input').setInputFiles('public/styles/0.jpg')
+  await expect(preview).toHaveAttribute('src', /^data:image\/jpeg;base64,/)
+  const uploaded = await preview.getAttribute('src')
+  const requests: unknown[] = []
+  let release!: () => void
+  const pending = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route('**/api/image', async (route) => {
+    requests.push(route.request().postDataJSON())
+    if (requests.length === 1) return route.fulfill({ status: 503, json: { error: '图片服务暂不可用' } })
+    if (requests.length === 2) {
+      await pending
+      return route.abort()
+    }
+    if (requests.length === 3) return route.fulfill({ json: { value: 'data:image/png;base64,AAAA' } })
+    return route.fallback()
+  })
+  await click('重新生成')
+  await expect(dialog).toContainText('图片服务暂不可用')
+  await expect(preview).toHaveAttribute('src', uploaded!)
+  await click('重新生成')
+  await expect.poll(() => requests.length).toBe(2)
+  await expect(field('图片生成')).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: '保存并使用' })).toBeDisabled()
+  await click('取消生成')
+  release()
+  await expect(preview).toHaveAttribute('src', uploaded!)
+  await click('重新生成')
+  await expect(dialog.getByRole('alert')).toContainText('无法解码')
+  await expect(preview).toHaveAttribute('src', uploaded!)
+  await click('重新生成')
+  await expect(preview).toHaveAttribute('src', /^data:image\/png;base64,/)
+  expect(requests).toHaveLength(4)
+  for (const request of requests) {
+    expect(request).toEqual({ ...styleRequest, provider: 'codex' })
+    expect(JSON.stringify(request)).not.toMatch(/私人故事原文|data:image/)
+  }
+})
+
+test('自定义风格仅在点击完善时使用美术统筹配置，结果可编辑和恢复，窄屏无横向滚动', async ({ page }) => {
+  const options = { model: 'gpt-6.3-astra', effort: 'high' }
+  await page.addInitScript(
+    (analyst) =>
+      localStorage.setItem(
+        'muxu.agent-defaults.v2',
+        JSON.stringify({
+          agents: { analyst: 'codex' },
+          agentOptions: { analyst },
+        }),
+      ),
+    options,
+  )
+  const { calls, field, click, dialog, preview } = await customStyle(page)
+  const texts: { prompt: string }[] = []
+  const draft = { name: '剪纸冬夜', prompt: '剪纸层叠，透出金色的光。' }
+  await page.route('**/api/text', async (route) => {
+    texts.push(route.request().postDataJSON())
+    return route.fulfill({ json: { value: JSON.stringify(draft) } })
+  })
+  await dialog.locator('.style-upload input').setInputFiles('public/styles/0.jpg')
+  await expect(preview).toBeVisible()
+  const uploaded = await preview.getAttribute('src')
+  await expect(field('文字 Agent')).toHaveValue('codex')
+  expect(texts).toHaveLength(0)
+  await click('完善提示词')
+  await expect(field('风格名称')).toHaveValue(draft.name)
+  await expect(field('风格提示词')).toHaveValue(draft.prompt)
+  expect(texts).toEqual([
+    { ...options, provider: 'codex', refs: [], prompt: expect.stringContaining(styleRequest.prompt) },
+  ])
+  expect(texts[0].prompt).toContain('雪夜剪纸')
+  expect(texts[0].prompt).not.toMatch(/私人故事原文|data:image/)
+  await dialog.screenshot({ path: test.info().outputPath('style-preview.png') })
+  await page.setViewportSize({ width: 360, height: 760 })
+  await field('文字 Agent').selectOption('gemini')
+  expect(await dialog.evaluate((d) => d.scrollWidth - d.clientWidth)).toBeLessThanOrEqual(1)
+  await field('风格提示词').fill('手动修改')
+  await click('恢复原文')
+  await expect(field('风格名称')).toHaveValue('雪夜剪纸')
+  await expect(field('风格提示词')).toHaveValue(styleRequest.prompt)
+  await expect(preview).toHaveAttribute('src', uploaded!)
+  expect(texts).toHaveLength(1)
+  expect(calls).toHaveLength(0)
+})
+
+test('自定义风格在本机保存失败后仍可重试，不重复生图', async ({ page }) => {
+  const { field, click, dialog, preview, calls } = await customStyle(page)
+  await field('图片生成').selectOption('codex')
+  await click('生成风格图')
+  await expect(preview).toBeVisible()
+  const image = await preview.getAttribute('src')
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put
+    IDBObjectStore.prototype.put = function (...args) {
+      if (this.name !== 'styles') return put.apply(this, args)
+      IDBObjectStore.prototype.put = put
+      throw new DOMException('空间不足', 'QuotaExceededError')
+    }
+  })
+  await click('保存并使用')
+  await expect(dialog.getByRole('alert')).toContainText('保存失败')
+  await expect(preview).toHaveAttribute('src', image!)
+  await click('保存并使用')
+  await expect(page.locator('.style-card[aria-pressed=true]')).toHaveText('雪夜剪纸')
+  expect(calls).toHaveLength(1)
+})
+
 test('自定义图片 API 从生成设置手填网关，测试、保存、重载、生图并清除密钥', async ({ page }) => {
   const { state, field, click, create, calls } = await studio(page)
   const key = 'mock-key-for-image-api-only'

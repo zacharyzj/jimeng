@@ -164,11 +164,13 @@ export function AgentSelect({
   onChange,
   connections,
   name,
+  placeholder,
 }: {
   value: Provider
   onChange: (value: Provider) => void
   connections?: Connections
   name: string
+  placeholder?: string
 }) {
   return (
     <select aria-label={name} value={value} onChange={(e) => onChange(e.target.value as Provider)}>
@@ -178,7 +180,9 @@ export function AgentSelect({
           {loginPending(id, connections) ? ' · 待验证' : !canUse(id, connections) ? ' · 待接入' : ''}
         </option>
       ))}
-      <option value="demo">{labels.demo}</option>
+      <option value="demo" disabled={!!placeholder}>
+        {placeholder || labels.demo}
+      </option>
     </select>
   )
 }

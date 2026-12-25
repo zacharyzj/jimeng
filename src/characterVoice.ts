@@ -11,7 +11,9 @@ export type ReferenceVoice = {
   language?: string
   gender?: string
 }
-export type CharacterVoice = { kind: 'preset'; voice: keyof typeof voices } | ReferenceVoice
+export const voiceActingLimit = 80
+export type CharacterVoice =
+  { kind: 'preset'; voice: keyof typeof voices; acting?: string; design?: boolean } | ReferenceVoice
 
 // Keep recordings separate from assets. Image and text requests use the asset list.
 // Different outfits have their own asset IDs but share the character's name.
@@ -44,7 +46,9 @@ export function characterVoice(project: Cast, name: string): CharacterVoice | un
 }
 
 export function voiceLabel(v?: CharacterVoice) {
-  return !v ? '未绑定' : v.kind === 'preset' ? voices[v.voice] : v.label || '本机参考音'
+  if (!v) return '未绑定'
+  if (v.kind === 'reference') return v.label || '本机参考音'
+  return v.design ? '千问 VoiceDesign' : voices[v.voice]
 }
 
 export type LibraryVoice = {
@@ -92,6 +96,17 @@ export function voiceChange(project: Cast, name: string, voice?: CharacterVoice)
   const key = voiceKey(name)
   if (!key) throw Error('请选择角色。')
   const copy = { ...project.characterVoices }
+  if (voice?.kind === 'preset') {
+    const qwen = !voice.voice.startsWith('kokoro:')
+    const acting = qwen && voice.acting?.trim().slice(0, voiceActingLimit).trimEnd()
+    if (qwen && voice.design && !acting) throw Error('请填写声线设定后再使用 VoiceDesign。')
+    voice = {
+      kind: 'preset',
+      voice: voice.voice,
+      ...(acting ? { acting } : {}),
+      ...(acting && voice.design ? { design: true } : {}),
+    }
+  }
   if (voice) return { characterVoices: { ...copy, [key]: voice } }
   delete copy[key]
   return { characterVoices: Object.keys(copy).length ? copy : undefined }

@@ -5,7 +5,7 @@ import { readDataURL } from './importFiles.ts'
 import type { Project } from './types.ts'
 
 export type DialogueLine = { name: string; text: string; offscreen: boolean; note?: string }
-type VoicedLine = DialogueLine & { voice: string; instructed?: boolean }
+export type VoicedLine = DialogueLine & { voice: string; instructed?: boolean }
 export type TimedLine = VoicedLine & { start: number; end: number; voiceVersion: string }
 
 const note = /【[^】]*】|\[[^\]]*\]|（[^）]*）|\([^)]*\)/g
@@ -79,6 +79,17 @@ export function parseDialogue(text: string, names: string[], withNotes = false):
   return lines
 }
 
+// Keep the director's attribution in the editable script. The original shot text
+// is stamped separately for stale checks and must never be overwritten here.
+export function labelledDialogue(lines: DialogueLine[]) {
+  return lines
+    .map(({ name, offscreen, note, text }) => {
+      const marked = offscreen && !narration.test(name) && !narration.test(note ?? '') ? '（画外音）' : ''
+      return name + marked + (note ?? '') + (name ? '：' : '') + text
+    })
+    .join('\n')
+}
+
 export function lineVoice(line: DialogueLine, cast: ReturnType<typeof castVoices>, fallback = 'Vivian') {
   const key = 'cast:' + voiceKey(line.name)
   return line.name && cast.has(key) ? key : fallback
@@ -88,7 +99,7 @@ const rate = 24000
 
 // Read the actual PCM samples, including WAVs with LIST/JUNK metadata. Both
 // local engines produce 24 kHz mono. Normalise other mono rates on import.
-function speechSamples(url: string) {
+export function speechSamples(url: string) {
   const prefix = 'data:audio/wav;base64,'
   const invalid = Error('配音数据不完整或格式不符，请重新生成单声道 PCM WAV。')
   if (typeof url !== 'string' || !url.startsWith(prefix) || url.length > 16_000_000) throw invalid
@@ -147,7 +158,7 @@ function speechSamples(url: string) {
   return samples
 }
 
-function wav(samples: Int16Array) {
+export function wav(samples: Int16Array) {
   const data = new ArrayBuffer(44 + samples.byteLength)
   const view = new DataView(data)
   const tag = (index: number, s: string) =>

@@ -1,4 +1,4 @@
-"""Project-local Qwen3-TTS, optional Base, instructed speech and forced alignment."""
+"""Project-local Qwen3-TTS, optional Base, CustomVoice, VoiceDesign and forced alignment."""
 import argparse
 from contextlib import redirect_stdout
 from functools import cache
@@ -26,6 +26,8 @@ BASE = HOME / "Qwen3-TTS-12Hz-0.6B-Base"
 BASE_REVISION = "5d83992436eae1d760afd27aff78a71d676296fc"
 INSTRUCTED = HOME / "Qwen3-TTS-12Hz-1.7B-CustomVoice"
 INSTRUCTED_REVISION = "0c0e3051f131929182e2c023b9537f8b1c68adfe"
+DESIGN = HOME / "Qwen3-TTS-12Hz-1.7B-VoiceDesign"
+DESIGN_REVISION = "5ecdb67327fd37bb2e042aab12ff7391903235d3"
 ALIGN_HOME = LOCAL / "qwen-align"
 ALIGN_VENV = ALIGN_HOME / "venv"
 ALIGN_PYTHON = ALIGN_VENV / "Scripts/python.exe"
@@ -55,6 +57,11 @@ INSTRUCTED_FILES = {
     **MODEL_FILES,
     "config.json": (4908, "95d74b20b7485f5dfa09d05988d6c606ec226811"),
     "model.safetensors": (3833402552, "38b1d5971bdbd982b561cccec982669a53b0537c3cf5e9bd4778ed07bb2f5137"),
+}
+DESIGN_FILES = {
+    **MODEL_FILES,
+    "config.json": (4421, "2c2c027c574a85c0d5a5d48e3cfed1a8a051ff9d"),
+    "model.safetensors": (3833402552, "391e8db219f292c515297cdceeb43e4eae67cdde35fa57e79a6a8a532fca0522"),
 }
 ALIGN_FILES = {
     "chat_template.json": (1161, "c44736493efd71ec96218cc626904698cdb13235"),
@@ -111,8 +118,11 @@ def install_model(target, revision, files):
     source = f"https://huggingface.co/Qwen/{target.name}/resolve/{revision}/"
     for name, info in files.items():
         dest = target / name
-        shared = next((folder / name for folder in (MODEL, BASE, INSTRUCTED)
-                       if not dest.exists() and folder != target and matches(folder / name, *info)), None)
+        # The 1.7B weights have the same byte count but distinct contents.
+        shared = None
+        if name != "model.safetensors" and not dest.exists():
+            shared = next((folder / name for folder in (MODEL, BASE, INSTRUCTED, DESIGN)
+                           if folder != target and matches(folder / name, *info)), None)
         if shared is not None:
             dest.parent.mkdir(parents=True, exist_ok=True)
             try:
@@ -199,11 +209,15 @@ def model_ready(target, files):
     return True
 
 
-def status(clone=False, instructed=False, align=False):
+def status(clone=False, instructed=False, align=False, design=False):
     if align:
         if not runtime_ready(align=True) or not model_ready(ALIGN_MODEL, ALIGN_FILES):
             return False, "请运行 npm run local:speech -- setup --part align 安装逐词对齐"
         return True, "Qwen3-ForcedAligner 0.6B 已安装，可在 CPU 上对齐中英文台词"
+    if design:
+        if not runtime_ready() or not model_ready(DESIGN, DESIGN_FILES):
+            return False, "请运行 npm run local:speech -- setup --part design 安装声线设计"
+        return True, "Qwen3-TTS 1.7B VoiceDesign 已安装，可按角色声线与表演指令配音"
     if instructed:
         if not runtime_ready() or not model_ready(INSTRUCTED, INSTRUCTED_FILES):
             return False, "请运行 npm run local:speech -- setup --part instructed 安装表演指令配音"
@@ -277,6 +291,13 @@ def read_request():
             raise ValueError("表演指令需为 1 至 400 字")
         if "reference" in req:
             raise ValueError("授权参考音频不支持表演指令")
+    if "design" in req:
+        design = req["design"]
+        if (not isinstance(design, str) or not design.strip() or len(design) > 80
+                or "\0" in design or not any(c.isalnum() for c in design)):
+            raise ValueError("声线描述需为 1 至 80 字")
+        if "instruct" not in req or "reference" in req or "referenceText" in req:
+            raise ValueError("声线设计需要表演指令，且不能使用参考音频")
     if "reference" in req:
         transcript = req.get("referenceText", "")
         if not isinstance(transcript, str) or len(transcript) > 600:
@@ -289,7 +310,8 @@ def read_request():
     voice = next((v for v in VOICES if v.lower() == requested.strip().lower()), None)
     if not voice:
         raise ValueError("请选择有效的 Qwen3-TTS 预设声音")
-    return dict(text=text, voice=voice, output=output, instruct=req.get("instruct", "").strip())
+    return dict(text=text, voice=voice, output=output, instruct=req.get("instruct", "").strip(),
+                design=req.get("design", "").strip())
 
 
 def segments(text, limit=120):
@@ -304,7 +326,7 @@ def segments(text, limit=120):
         yield text
 
 
-def synthesize(text, output, voice=None, reference=None, transcript="", instruct=""):
+def synthesize(text, output, voice=None, reference=None, transcript="", instruct="", design=""):
     os.environ.update(
         HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1",
         HF_HOME=str(HOME / "hf"), TORCH_HOME=str(HOME / "torch"),
@@ -318,7 +340,12 @@ def synthesize(text, output, voice=None, reference=None, transcript="", instruct
     if not torch.cuda.is_available():
         raise RuntimeError("未检测到可用的 NVIDIA CUDA 显卡")
     dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-    target = BASE if reference is not None else INSTRUCTED if instruct else MODEL
+    if reference is not None:
+        target = BASE
+    elif design:
+        target = DESIGN
+    else:
+        target = INSTRUCTED if instruct else MODEL
     model = Qwen3TTSModel.from_pretrained(
         str(target), device_map="cuda:0", dtype=dtype, attn_implementation="sdpa",
         local_files_only=True,
@@ -326,6 +353,10 @@ def synthesize(text, output, voice=None, reference=None, transcript="", instruct
     chunks = []
     language = "Chinese" if re.search(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]", text) else "English"
     with torch.inference_mode():
+        if design:
+            # Only the stable character description determines the seed. The
+            # direction already includes that description plus this line's acting.
+            torch.manual_seed(int(hashlib.sha256(design.encode("utf-8")).hexdigest()[:7], 16))
         if reference is not None:
             waveform = np.frombuffer(reference, dtype="<i2").astype(np.float32) / 32768.0
             # Extract once and reuse across long dialogue. Never persist the prompt.
@@ -341,6 +372,8 @@ def synthesize(text, output, voice=None, reference=None, transcript="", instruct
             )
             if reference is not None:
                 wavs, rate = model.generate_voice_clone(**options, voice_clone_prompt=prompt)
+            elif design:
+                wavs, rate = model.generate_voice_design(**options, instruct=instruct)
             else:
                 if instruct:
                     options["instruct"] = instruct
@@ -435,7 +468,7 @@ def main():
     parser = argparse.ArgumentParser()
     actions = parser.add_subparsers(dest="action", required=True)
     setup = actions.add_parser("setup")
-    setup.add_argument("--part", choices=("runtime", "model", "clone", "instructed", "align", "all"), default="all")
+    setup.add_argument("--part", choices=("runtime", "model", "clone", "instructed", "design", "align", "all"), default="all")
     actions.add_parser("status")
     actions.add_parser("run")
     actions.add_parser("align")
@@ -444,21 +477,25 @@ def main():
         ready, detail = status()
         clone_ready, clone_detail = status(clone=True)
         instructed, instruction_detail = status(instructed=True)
+        design, design_detail = status(design=True)
         align, align_detail = status(align=True)
         emit(ready=ready, detail=detail, clone={"ready": clone_ready, "detail": clone_detail},
              instructed={"ready": instructed, "detail": instruction_detail},
+             design={"ready": design, "detail": design_detail},
              align={"ready": align, "detail": align_detail})
         return
     if args.action == "setup":
         try:
-            if args.part in ("runtime", "all") or (args.part in ("clone", "instructed") and not runtime_ready()):
+            if args.part in ("runtime", "all") or (args.part in ("clone", "instructed", "design") and not runtime_ready()):
                 install_runtime()
             if args.part in ("model", "all"):
                 install_model(MODEL, REVISION, MODEL_FILES)
             if args.part == "clone":
                 install_model(BASE, BASE_REVISION, BASE_FILES)
-            if args.part == "instructed":
+            if args.part in ("instructed", "all"):
                 install_model(INSTRUCTED, INSTRUCTED_REVISION, INSTRUCTED_FILES)
+            if args.part == "design":
+                install_model(DESIGN, DESIGN_REVISION, DESIGN_FILES)
             if args.part == "align":
                 install_runtime(align=True)
                 install_model(ALIGN_MODEL, ALIGN_REVISION, ALIGN_FILES)
@@ -477,7 +514,8 @@ def main():
         )
     try:
         request = read_alignment() if aligning else read_request()
-        ready, detail = status(clone="reference" in request, instructed=bool(request.get("instruct")), align=aligning)
+        ready, detail = status(clone="reference" in request, instructed=bool(request.get("instruct")),
+                               align=aligning, design=bool(request.get("design")))
         if not ready:
             raise ValueError(detail)
     except (OSError, ValueError) as exc:

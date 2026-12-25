@@ -6,7 +6,6 @@ import {
   ChevronRight,
   Clapperboard,
   FileUp,
-  Images,
   LayoutGrid,
   LoaderCircle,
   Paperclip,
@@ -20,6 +19,7 @@ import {
   X,
 } from 'lucide-react'
 import { emptyEpisode, labels, makeProject, presets, ratios, stage } from './project.ts'
+import { NewStyle } from './NewStyle.tsx'
 import { InspirationDialog } from './InspirationDialog.tsx'
 import { readReference, readScript } from './importFiles.ts'
 import { readCut } from './cutImport.ts'
@@ -41,7 +41,7 @@ function orientation(ratio: string) {
 type Props = {
   projects: Project[]
   styles: Style[]
-  addStyle: (style: Style) => void
+  addStyle: (style: Style) => Promise<void>
   create: (p: Project, generate: boolean) => void
   open: (id: string) => void
   remove: (p: Project) => void
@@ -83,6 +83,10 @@ export function ProjectList({ projects, open, remove }: Pick<Props, 'projects' |
   )
 }
 
+function sameStyle(style: Style, current?: Style) {
+  return style.name === current?.name && style.image === current.image
+}
+
 export function StyleCards({
   styles,
   select,
@@ -95,7 +99,7 @@ export function StyleCards({
   return (
     <div className="style-grid">
       {styles.map((s, index) => {
-        const selected = s.name === current?.name && s.image === current.image
+        const selected = sameStyle(s, current)
         return (
           <button
             key={index + ':' + s.name}
@@ -112,76 +116,6 @@ export function StyleCards({
         )
       })}
     </div>
-  )
-}
-
-function NewStyle({ save, close, styles }: { save: (s: Style) => void; close: () => void; styles: Style[] }) {
-  const [name, setName] = useState('')
-  const [prompt, setPrompt] = useState('')
-  const [image, setImage] = useState('')
-  const [error, setError] = useState('')
-  return (
-    <Modal title="自定义风格" close={close}>
-      <div className="stack">
-        <label>
-          风格名称
-          <input
-            placeholder="给风格起个名字"
-            value={name}
-            maxLength={20}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </label>
-        <label>
-          风格提示词
-          <textarea
-            rows={4}
-            value={prompt}
-            maxLength={2000}
-            placeholder="描述画风、色彩、光影和质感"
-            onChange={(e) => setPrompt(e.target.value)}
-          />
-        </label>
-        <label className="style-upload">
-          {image ? (
-            <img src={image} alt="风格参考" />
-          ) : (
-            <>
-              <Images />
-              上传参考图
-            </>
-          )}
-          <input
-            type="file"
-            hidden
-            accept="image/png,image/jpeg,image/webp"
-            onChange={async (e) => {
-              const f = e.target.files?.[0]
-              if (!f) return
-              try {
-                const ref = await readReference(f)
-                if (ref.type !== 'image') throw Error('请选择图片。')
-                setImage(ref.data)
-                setError('')
-              } catch (err) {
-                setError(message(err))
-              }
-            }}
-          />
-        </label>
-        {error && <small className="warn">{error}</small>}
-        <button
-          className="primary"
-          disabled={!name.trim() || !prompt.trim() || !image}
-          onClick={() => {
-            if (styles.some((s) => s.name === name.trim())) return setError('这个名称已存在。')
-            save({ name: name.trim(), prompt: prompt.trim(), image })
-          }}
-        >
-          保存并使用
-        </button>
-      </div>
-    </Modal>
   )
 }
 
@@ -212,7 +146,7 @@ export function Studio({
   }, [chosen])
   useEffect(() => {
     setStyle((current) =>
-      [...presets, ...styles].some((s) => s.name === current.name) ? current : presets[0],
+      [...presets, ...styles].some((s) => sameStyle(s, current)) ? current : presets[0],
     )
   }, [styles])
   const [ratio, setRatio] = useState('9:16')
@@ -569,7 +503,7 @@ export function Studio({
             </button>
           </div>
           <StyleCards
-            styles={presets.some((s) => s.name === style.name) ? presets : [...presets.slice(0, -1), style]}
+            styles={presets.some((s) => sameStyle(s, style)) ? presets : [...presets.slice(0, -1), style]}
             select={choose}
             current={style}
           />
@@ -713,8 +647,11 @@ export function Studio({
         <NewStyle
           close={() => setDialog('styles')}
           styles={all}
-          save={(s) => {
-            addStyle(s)
+          defaults={defaults}
+          connections={connections}
+          configure={configure}
+          save={async (s) => {
+            await addStyle(s)
             choose(s)
           }}
         />

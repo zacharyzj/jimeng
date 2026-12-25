@@ -262,6 +262,56 @@ test('表演指令仅交给独立安装的 1.7B，保留原预设 ID，不把参
   assert.equal(jobs[0].text, '糟了！')
 })
 
+test('VoiceDesign 单独检测和调度，旧组件与缺失权重均不回退，完整表演指令只传一次', async (t) => {
+  const wav = await referenceClip()
+  const jobs: Record<string, string>[] = []
+  const status = {
+    ready: true,
+    instructed: { ready: true },
+    design: undefined as { ready: boolean } | undefined,
+  }
+  worker(t, 'qwen-tts.py', status, (data) => {
+    jobs.push(data)
+    fs.writeFileSync(data.output, wav)
+    return { ok: true }
+  })
+  const design = '年长女声，低沉沙哑'
+  const instruct = design + '。先惊后怕，重读最后两字。'
+  const speech = (extra: object = {}) =>
+    soundRequest(
+      { kind: 'speech', text: '别动！', voice: 'Serena', instruct, design, ...extra },
+      new AbortController().signal,
+    )
+  const before = await soundStatus()
+  assert.equal(before.design.ready, false)
+  assert.equal(before.instructed.ready, true)
+  await assert.rejects(speech(), /VoiceDesign.*--part design/)
+  status.design = { ready: false }
+  await assert.rejects(speech(), /VoiceDesign.*--part design/)
+  status.design.ready = true
+  status.ready = status.instructed.ready = false
+  const after = await soundStatus()
+  assert.equal(after.design.ready, true)
+  assert.equal(after.instructed.ready, false)
+  assert.equal(after.speech.ready, false)
+  for (const invalid of [false, null, 0, '', '  ', '\0', '女\0声', '！', '老'.repeat(81)])
+    await assert.rejects(speech({ design: invalid }), /声线描述/)
+  for (const invalid of [undefined, null, '', '\0', '低'.repeat(401)])
+    await assert.rejects(speech({ instruct: invalid }), /表演指令/)
+  for (const voice of [undefined, 'kokoro:0', 'fake'])
+    await assert.rejects(speech({ voice }), /仅支持千问预设/)
+  await assert.rejects(speech({ reference: wavUrl(wav) }), /仅支持千问预设/)
+  await assert.rejects(speech({ referenceText: '参考原文' }), /参考音频/)
+  await assert.rejects(speech({ design: undefined }), /--part instructed/)
+  assert.equal(jobs.length, 0)
+  assert.equal(
+    await speech({ design: ' ' + design + ' ', instruct: ' ' + instruct + ' ', seed: 123 }),
+    wavUrl(wav),
+  )
+  assert.deepEqual(jobs, [{ text: '别动！', voice: 'Serena', instruct, design, output: jobs[0].output }])
+  assert.equal(fs.statSync(dirname(jobs[0].output), { throwIfNoEntry: false }), undefined)
+})
+
 test('独立逐词对齐保留中英时码，只接收 WAV，清理临时音频并拒绝越界或重叠结果', async (t) => {
   const wav = await referenceClip()
   const audio = wavUrl(wav)

@@ -15,6 +15,7 @@ export type SoundStatus = Record<SoundTool, { ready: boolean; detail: string }> 
   postprocess: Effects
   clone?: { ready: boolean; detail: string }
   instructed?: { ready: boolean; detail: string }
+  design?: { ready: boolean; detail: string }
   align?: { ready: boolean; detail: string }
   kokoro?: { ready: boolean; detail: string }
   timing?: { ready: boolean; detail: string }
@@ -129,6 +130,28 @@ export function exportProfile(shots: Shot[]) {
 }
 export const voices = voiceLabels
 export type Dubbing = {
+  performance?: {
+    before: number
+    recorded: number
+    lines: {
+      name: string
+      text: string
+      instruct?: string
+      start: number
+      end: number
+      offscreen: boolean
+      recording?: {
+        id: string
+        instruct: string
+        index: number
+        count: number
+        start: number
+        end: number
+        method: 'words' | 'pause' | 'single'
+        retry?: boolean
+      }
+    }[]
+  }
   source?: import('./shotTimeline.ts').VoiceSource
   timeline?: import('./shotTimeline.ts').SpeechCue[]
   upload?: Blob

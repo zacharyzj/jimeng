@@ -2,7 +2,7 @@
 
 双击幕序 EXE 即可打开工作室。需要用本机显卡生成图片、视频、配音、口型或配乐时，再安装相应组件。工具包包含安装脚本和说明，运行安装命令时会联网下载运行环境与模型。
 
-升级到 0.5.20 时，请等渲染结束并退出幕序，将同版本工具包的 `scripts`、`docs` 和 `package.json` 更新到已登记的独立组件目录，保留原位置的 `.local` 模型和运行环境。使用源码目录作为组件目录时直接更新源码。只换 EXE 会漏掉新版首帧检测脚本 `scripts/face_match.py` 和口型校准脚本 `scripts/lip_timing.py`。安装位置不变时，重启幕序并刷新组件即可。默认增强口型流程需要 `local:sync`、`local:latentsync` 和 `local:postprocess`。
+升级到 0.5.21 时，请等渲染结束并退出幕序，将同版本工具包的 `scripts`、`docs` 和 `package.json` 更新到已登记的独立组件目录，保留原位置的 `.local` 模型和运行环境。使用源码目录作为组件目录时直接更新源码。千问 1.7B 配音需要新版 `scripts/qwen-tts.py` 和 `scripts/setup-local.mjs`。已有 0.6B 用户可以按下表补装表演指令或声线设计模型，保留现有音色与录音。安装位置不变时，重启幕序并刷新组件即可。默认增强口型流程需要 `local:sync`、`local:latentsync` 和 `local:postprocess`。
 
 **只用 MiniMax H3**　可以跳过工具包安装和登记。在已有 ComfyUI Desktop 中备好 H3 模型，启动本机服务，再到幕序「模型接入 → ComfyUI 本机」点「刷新状态」。权重清单和接入步骤见 `docs/local-video-iterations.md`。
 
@@ -27,6 +27,9 @@
 | 本机图生视频   | `npm run comfy:14b`    | ComfyUI、Wan 2.2 I2V A14B Q4_K_M、GGUF 加载器 |
 | A14B 加速      | `npm run comfy:lightx2v` | 含上述 A14B 组件及高、低噪声两份 LightX2V LoRA |
 | 台词与旁白     | `npm run local:speech` | Qwen3-TTS 预设音色                      |
+| 导演指导配音 | `npm run local:speech -- setup --part instructed` | 千问 1.7B CustomVoice，支持连续录制 |
+| 按文字设计声线 | `npm run local:speech -- setup --part design` | 千问 1.7B VoiceDesign，按角色设置音色 |
+| 逐词对齐 | `npm run local:speech -- setup --part align` | 可选，切分时结合词界和实际停顿 |
 | 本机参考音     | `npm run local:speech -- setup --part clone` | Qwen3-TTS Base，支持授权录音 |
 | 中英文音色库   | `npm run local:kokoro` | Kokoro 36 个音色，使用 CPU             |
 | 视频口型同步   | `npm run local:sync`   | MuseTalk 1.5                            |

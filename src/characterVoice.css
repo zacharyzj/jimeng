@@ -1,4 +1,5 @@
 .cv-meta,
+.cv-acting-label,
 .cv-link,
 .cv-tabs,
 .cv-status,
@@ -58,9 +59,17 @@
   min-width: 0;
 }
 .cv-field select,
+.cv-field textarea,
 .cv-dialog audio {
   width: 100%;
   min-width: 0;
+}
+.cv-acting-label {
+  justify-content: space-between;
+}
+.cv-field textarea {
+  resize: vertical;
+  line-height: 1.6;
 }
 .cv-dialog audio {
   height: 38px;

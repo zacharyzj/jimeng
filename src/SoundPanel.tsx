@@ -14,14 +14,7 @@ import { inspectVideo } from './videoQuality.ts'
 import { attributeLines, auditSync } from './directorReview.ts'
 import { AuditLines, TimingLines } from './ShotAudit.tsx'
 import { calibrateShot } from './lipTiming.ts'
-import {
-  actDialogue,
-  deliveryFor,
-  deliveries,
-  spokenText,
-  speechDirection,
-  type DeliveryChoice,
-} from './performance.ts'
+import { actDialogue, deliveryFor, deliveries, spokenText, type DeliveryChoice } from './performance.ts'
 import {
   measureVoice,
   performanceChanged,
@@ -31,7 +24,9 @@ import {
   uploadedVoice,
   voiceIssue as recordingIssue,
 } from './shotTimeline.ts'
-import { dubTurns, parseDialogue } from './voiceTurns.ts'
+import { dubTurns, labelledDialogue, parseDialogue } from './voiceTurns.ts'
+import { performShot, prepareEpisodeVoices, targetsForVoices } from './voiceFirst.ts'
+import { paceLock } from './voicePacing.ts'
 import { AmbiencePanel } from './AmbiencePanel.tsx'
 import { SubtitlesPanel } from './SubtitlesPanel.tsx'
 import { addAmbience } from './shotAmbience.ts'
@@ -110,9 +105,10 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
   const [delivery, selectDelivery] = useState<DeliveryChoice>(
     changedTone ? 'auto' : (shot.dubbing?.delivery ?? 'auto'),
   )
-  const [wantDirection, setDirection] = useState(!!shot.dubbing?.instructed)
+  const [wantDirection, setDirection] = useState(true)
+  const [followVoice, setFollowVoice] = useState(true)
+  const [continuous, setContinuous] = useState(true)
   const [wantAlignment, setAlignment] = useState(true)
-  const instructed = wantDirection && !!status?.instructed?.ready
   const [autoTiming, setAutoTiming] = useState(shot.autoTiming !== false)
   const calibrated = useMediaUrl(shot.timing?.video)
   const uncalibrated = useMediaUrl(shot.timing?.video ? timingInput(shot) : undefined)
@@ -169,20 +165,16 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
   const busy = job?.kind
   const [refresh, scan] = useState(0)
   const dialogue = useDialogue(shot, cast)
+  const design = (key: string) => {
+    const v = cast.get(key)?.profile
+    return v?.kind === 'preset' && !!v.design
+  }
+  const designs = multi ? dialogue.voiced.some((l) => design(l.voice)) : design(voice)
+  const instructed = designs || (wantDirection && !!status?.instructed?.ready)
+  const lock = paceLock(shot) || (episode.subtitles?.shots[shot.id] ? '已有手动字幕' : '')
+  const batchCount = targetsForVoices(episode).length
   const voiceError = multi ? voiceIssue(dialogue, cast, status, instructed) : ''
-  const singleInstruction =
-    instructed && !reference && !preset.startsWith('kokoro:')
-      ? speechDirection(
-          shot,
-          {
-            name: parseDialogue(shot.dialogue, shot.characters)[0]?.name ?? '',
-            text: spokenText(text).text,
-            offscreen: narration,
-            note: spokenText(text).note || spokenText(shot.dialogue).note,
-          },
-          delivery,
-        )
-      : undefined
+  const directSingle = instructed && !reference && !preset.startsWith('kokoro:')
   const oldTools = multi && status?.latentsync?.ready && !status.latentsync.segmented
   const abort = useRef<AbortController>(null)
   const speech = useMediaUrl(shot.dubbing?.audio)
@@ -316,6 +308,68 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
           ...(params.restoreFaces && faceReport ? { faceReport } : {}),
         }
       }
+      if (kind === 'speech' && batch) {
+        let adopted = false
+        const count = await prepareEpisodeVoices(
+          project,
+          episode,
+          c.signal,
+          wantAlignment && !!status?.align?.ready,
+          showProgress,
+          (shots) => {
+            commit({ shots })
+            const recorded = shots[index]?.dubbing?.dialogue
+            if (!adopted && !savedShot.dubbing && recorded) {
+              adopted = true
+              dialogue.adopt(recorded)
+              setMulti(true)
+            }
+          },
+          continuous,
+        )
+        note('已完成本集 ' + count + ' 个镜头的配音和时长调整。已有录音和视频已保留。')
+        return
+      }
+      if (kind === 'speech' && (multi ? instructed : directSingle)) {
+        if (multi && (dialogue.sourceError || voiceError)) throw Error(dialogue.sourceError || voiceError)
+        let source = multi ? dialogue.source : undefined
+        let lines = multi
+          ? dialogue.voiced
+          : [
+              {
+                name: parseDialogue(shot.dialogue, shot.characters)[0]?.name ?? '',
+                text: spokenText(text).text,
+                offscreen: narration,
+                note: spokenText(text).note || spokenText(shot.dialogue).note,
+                voice,
+              },
+            ]
+        if (multi && dialogue.unlabelled) {
+          showProgress('导演正在识别台词归属…')
+          lines = dialogue.labelTurns(await attributeLines(project, shot, lines, c.signal))
+          source = labelledDialogue(lines)
+        }
+        const next = await performShot(project, shot, {
+          lines,
+          source,
+          delivery,
+          signal: c.signal,
+          follow: !lock && followVoice,
+          continuous,
+          align: wantAlignment && !!status?.align?.ready,
+          progress: showProgress,
+        })
+        c.signal.throwIfAborted()
+        if (next.dubbing?.dialogue) dialogue.adopt(next.dubbing.dialogue)
+        save(next)
+        if (autoTiming && next.video && status?.timing) await check(next)
+        note(
+          next.seconds === shot.seconds
+            ? '已按实测发声时间保存配音。'
+            : '已按配音将本镜从 ' + shot.seconds + ' 秒调整到 ' + next.seconds + ' 秒。',
+        )
+        return
+      }
       if (kind === 'speech' && multi) {
         if (dialogue.sourceError || voiceError) throw Error(dialogue.sourceError || voiceError)
         let script = dialogue.source
@@ -328,13 +382,8 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
             .join('\n')
         }
         showProgress('逐句配音 · 1 / ' + lines.length)
-        const { audio, turns } = await dubTurns(
-          project,
-          lines,
-          clipSeconds,
-          c.signal,
-          (done, total) => showProgress('逐句配音 · ' + Math.min(done + 1, total) + ' / ' + total),
-          instructed ? (line) => speechDirection(shot, line, delivery) : undefined,
+        const { audio, turns } = await dubTurns(project, lines, clipSeconds, c.signal, (done, total) =>
+          showProgress('逐句配音 · ' + Math.min(done + 1, total) + ' / ' + total),
         )
         c.signal.throwIfAborted()
         dialogue.setSource(script)
@@ -368,8 +417,7 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
         let data: Record<string, unknown>
         let base = enhanced
         let match: ReturnType<typeof resolveSpeakers> | undefined
-        if (kind === 'speech')
-          data = await speechRequest(voice, profile, spokenText(text).text, readDataURL, singleInstruction)
+        if (kind === 'speech') data = await speechRequest(voice, profile, spokenText(text).text, readDataURL)
         else if (kind === 'music') data = { kind, prompt, seconds }
         else {
           if (timing.error) throw Error(timing.error)
@@ -420,7 +468,7 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
               text: spokenText(text).text,
               voice,
               manualVoice: !profile,
-              instructed: !!singleInstruction,
+              instructed: false,
               voiceVersion: version,
               narration,
               audio: blob,
@@ -539,7 +587,7 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
   function action(kind: SoundTool, disabled: boolean) {
     const Icon = controls[kind]
     let component = status?.[kind]
-    if (kind === 'speech' && singleInstruction) component = status?.instructed
+    if (kind === 'speech' && directSingle) component = designs ? status?.design : status?.instructed
     if (kind === 'speech' && reference) component = status?.clone
     if (kind === 'speech' && selectedPreset?.source === 'Kokoro') component = status?.kokoro
     if (kind === 'speech' && multi)
@@ -725,7 +773,7 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
                   <input
                     type="checkbox"
                     checked={instructed}
-                    disabled={!status?.instructed?.ready}
+                    disabled={designs || !status?.instructed?.ready}
                     onChange={(e) => setDirection(e.target.checked)}
                   />
                   千问 1.7B 语气指令
@@ -741,11 +789,78 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
                 </label>
               </div>
               <small>
-                {status?.instructed?.ready ? '语气指令仅用于千问预设音色。' : '未启用 1.7B，使用原配音流程。'}
+                {instructed
+                  ? project.agents.director === 'demo'
+                    ? '离线演示使用分镜语气。'
+                    : '自动语气会将台词和场景文字交给导演逐句指导，千问在本机合成。'
+                  : '未启用 1.7B，使用原配音流程。'}
                 {status?.align?.ready
                   ? '对齐失败时使用实测发声区间。'
                   : '本机未启用对齐模型，按实际发声区间计时。'}
               </small>
+              {(multi ? instructed : directSingle) && (
+                <div className="snd-row">
+                  <label>
+                    <input
+                      type="checkbox"
+                      disabled={!!lock}
+                      checked={!lock && followVoice}
+                      onChange={(e) => setFollowVoice(e.target.checked)}
+                    />
+                    先配音，再按自然语速调整镜头时长
+                  </label>
+                  {lock && <small>{lock}，锁定时长。超长不会截断。</small>}
+                </div>
+              )}
+              {instructed && (
+                <>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={continuous}
+                      onChange={(e) => setContinuous(e.target.checked)}
+                    />
+                    同角色连续录制，按分镜拆分
+                  </label>
+                  {continuous && (
+                    <small>
+                      本集配音可跨镜合录，每组最多 8
+                      句。单镜仅合录本镜自动语气的千问台词。停顿不清时缩小分组重录。
+                    </small>
+                  )}
+                </>
+              )}
+              {shot.dubbing?.performance && (
+                <details>
+                  <summary>
+                    逐句表演与节奏 · 录音 {shot.dubbing.performance.recorded.toFixed(2)} 秒 · 镜头{' '}
+                    {shot.seconds} 秒
+                  </summary>
+                  {shot.dubbing.performance.lines.map((l, i, lines) => (
+                    <p key={i}>
+                      {l.recording?.instruct &&
+                        !lines.slice(0, i).some((other) => other.recording?.id === l.recording?.id) && (
+                          <small>整段表演 · {l.recording.instruct}</small>
+                        )}
+                      {l.name} {l.start.toFixed(2)}–{l.end.toFixed(2)} 秒　{l.text}
+                      <br />
+                      <small>{l.instruct || '沿用绑定音色'}</small>
+                      {l.recording && (
+                        <small>
+                          {l.recording.retry ? '分组重录' : '连续录制'} · {l.recording.index}/
+                          {l.recording.count} · 原录音 {l.recording.start.toFixed(2)}–
+                          {l.recording.end.toFixed(2)} 秒
+                          {l.recording.method === 'words'
+                            ? ' · 逐词对齐'
+                            : l.recording.method === 'pause'
+                              ? ' · 停顿切分'
+                              : ' · 单句'}
+                        </small>
+                      )}
+                    </p>
+                  ))}
+                </details>
+              )}
               {oldRecording ? (
                 <small className="warn">{oldRecording}</small>
               ) : (
@@ -804,13 +919,14 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
                     <button
                       type="button"
                       className="pr-btn"
+                      disabled={designs}
                       aria-pressed={previewing}
                       onClick={() => preview(!previewing)}
                     >
                       {previewing ? '关闭试听' : '试听音色'}
                     </button>
                   </div>
-                  {previewing && (
+                  {previewing && !designs && (
                     <audio
                       aria-label="本镜音色试听"
                       controls
@@ -819,9 +935,11 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
                     />
                   )}
                   <small>
-                    {profile
-                      ? '跟随「' + cast.get(voice)?.name + '」的资产音色。更换绑定后需要重新生成配音。'
-                      : '当前选择仅用于本镜。可在「资产 → 角色音色」绑定预设或导入自己的录音。'}
+                    {designs
+                      ? '本镜使用千问 VoiceDesign，生成后可试听实际声线。'
+                      : profile
+                        ? '跟随「' + cast.get(voice)?.name + '」的资产音色。更换绑定后需要重新生成配音。'
+                        : '当前选择仅用于本镜。可在「资产 → 角色音色」绑定预设或导入自己的录音。'}
                   </small>
                   <textarea
                     aria-label="配音文本"
@@ -834,6 +952,16 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
                 </>
               )}
               {action('speech', multi ? !!dialogue.sourceError : !text.trim())}
+              {status?.instructed?.ready && wantDirection && batchCount > 0 && (
+                <>
+                  <button className="pr-btn" onClick={() => void make('speech', true)}>
+                    本集先配音并调整时长 · {batchCount} 镜
+                  </button>
+                  <small>
+                    按分镜原文与角色绑定音色逐镜保存。跳过已有视频、配音、手动字幕和无对白镜头。请先为说话角色绑定音色。
+                  </small>
+                </>
+              )}
               {speech && (
                 <>
                   <div className="snd-row">

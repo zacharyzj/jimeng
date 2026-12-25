@@ -63,6 +63,10 @@ export function useDialogue(shot: Shot, cast: Cast) {
     syncError,
     unlabelled,
     labelTurns,
+    adopt: (dialogue: NonNullable<NonNullable<Shot['dubbing']>['dialogue']>) => {
+      setSource(dialogue.source)
+      setChosen(new Map(dialogue.turns.map((t) => [t.name, t.voice])))
+    },
     changeVoice: (name: string, voice: string) => setChosen(new Map(chosen).set(name, voice)),
   }
 }
@@ -74,13 +78,15 @@ export function voiceIssue(dialogue: Dialogue, cast: Cast, status?: SoundStatus,
     const profile = cast.get(voice)?.profile
     const preset = profile?.kind === 'preset' ? profile.voice : voice
     const engine =
-      profile?.kind === 'reference'
-        ? status.clone
-        : preset.startsWith('kokoro:')
-          ? status.kokoro
-          : instructed
-            ? status.instructed
-            : status.speech
+      profile?.kind === 'preset' && profile.design
+        ? status.design
+        : profile?.kind === 'reference'
+          ? status.clone
+          : preset.startsWith('kokoro:')
+            ? status.kokoro
+            : instructed
+              ? status.instructed
+              : status.speech
     if (voice.startsWith('cast:') && !profile) return name + '的角色音色已解绑，请重新选择。'
     if (!engine?.ready) return (name || '旁白') + ' · ' + (engine?.detail || '配音组件未安装。')
   }
