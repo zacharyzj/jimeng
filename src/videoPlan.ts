@@ -1,6 +1,7 @@
-import { shotVideoAgent, h3Model } from './media.ts'
+import { shotVideoAgent, h3Model, comfyVideoStatus, wanSoundModel, wan14Model } from './media.ts'
+import { plannedModel } from './localTake.ts'
 import { isPreview } from './videoSource.ts'
-import type { Project, Shot } from './types.ts'
+import type { Project, Shot, ComfyStatus } from './types.ts'
 import type { Step } from './generate.ts'
 
 export type VideoRange = 'shots' | 'episode' | 'all'
@@ -14,6 +15,42 @@ export type VideoSelection = {
   retakeId?: string
 }
 export type VideoItem = { shot: Shot; index: number; pos: number; label: string }
+
+// One route selection for interactive batches and desktop automation.
+// A per-shot tier or explicit control always wins over optional routing.
+export function videoModelFor(
+  p: Project,
+  s: Shot,
+  state?: ComfyStatus,
+  routing = p.wanRouting,
+  allowH3 = p.routeH3Action,
+) {
+  const profile = shotVideoAgent(p, s)
+  if (p.mediaAgents?.premiumVideo || s.tierOverride || profile.provider !== 'comfyui') return profile.model
+  if (
+    profile.model === h3Model.id ||
+    !state?.localRuns ||
+    !routing ||
+    s.s2v?.pose ||
+    s.s2v?.continuity === 'previous' ||
+    s.lightx2v !== undefined
+  )
+    return profile.model
+  const id = plannedModel(
+    s,
+    !!allowH3 &&
+      !!state?.videos?.[h3Model.id]?.ready &&
+      h3Model.resolutions.some((r) => r === (profile.resolution || '480p')),
+  )
+  const status = comfyVideoStatus(state, id)
+  if (id === wanSoundModel.id && profile.resolution === '720p') return profile.model
+  if (
+    !status?.ready ||
+    (id === wan14Model.id && (!state?.lightx2v?.ready || (s.wanEndFrame && !state.lightx2v.firstLast)))
+  )
+    return profile.model
+  return id
+}
 
 export function videoStats(shots: Shot[]) {
   const previews = shots.filter(isPreview).length

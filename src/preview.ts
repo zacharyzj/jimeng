@@ -361,6 +361,22 @@ async function record(
   }
 }
 
+// Without transient activation WebView/Chromium can leave resume() pending.
+// An unattended export must stay cancellable and explain how to resume it.
+async function startExportAudio(audio: AudioContext, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const gate = AbortSignal.any([signal, AbortSignal.timeout(15_000)])
+  await new Promise<void>((resolve, reject) => {
+    const stop = () =>
+      reject(signal.aborted ? signal.reason : Error('无法启动导出音频。请在幕序窗口内点击一次，再继续任务。'))
+    gate.addEventListener('abort', stop, { once: true })
+    audio
+      .resume()
+      .then(resolve, reject)
+      .finally(() => gate.removeEventListener('abort', stop))
+  })
+}
+
 // Play the confirmed clips into a single canvas and audio destination, keeping
 // original soundtrack and fitting mixed aspect ratios without stretching.
 export async function exportCut(
@@ -404,7 +420,7 @@ export async function exportCut(
   const musicLevel = audio.createGain()
   backing.connect(musicLevel).connect(mix)
   try {
-    await audio.resume()
+    await startExportAudio(audio, signal)
     if (music) {
       backing.buffer = await audio.decodeAudioData(await music.audio.arrayBuffer())
       backing.loop = true

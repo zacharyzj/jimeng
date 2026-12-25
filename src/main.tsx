@@ -30,6 +30,7 @@ import type { ApiSection, Connections } from './api.ts'
 import { Conflict, loadLocal, removeProject, removeStyle, saveProject, saveStyle } from './store.ts'
 import type { Project, Style } from './types.ts'
 import { Modal } from './ui.tsx'
+import { useAutomation } from './Automation.tsx'
 
 type DesktopMessages = {
   postMessage: (command: 'open-project-folder') => void
@@ -69,6 +70,13 @@ function App() {
     )
   }
   const saving = useRef(new Map<string, Project>())
+  const automation = useAutomation({
+    projects,
+    connections,
+    ready,
+    busy: (id) => active.includes(id) || saving.current.has(id) || saves[id] === '未保存' || initial === id,
+    update: (p) => setProjects((ps) => [p, ...ps.filter((item) => item.id !== p.id)]),
+  })
   const inCanvas = opened.includes(page)
   const importInput = useRef<HTMLInputElement>(null)
   const [reading, setReading] = useState(false)
@@ -129,17 +137,25 @@ function App() {
   useEffect(() => {
     // A native window close does not dispatch the browser's beforeunload event.
     document.documentElement.dataset.busy = String(
-      active.length > 0 || saving.current.size > 0 || Object.values(saves).includes('未保存'),
+      !!automation.running ||
+        active.length > 0 ||
+        saving.current.size > 0 ||
+        Object.values(saves).includes('未保存'),
     )
     const warn = (e: BeforeUnloadEvent) => {
-      if (active.length || saving.current.size || Object.values(saves).includes('未保存')) {
+      if (
+        automation.running ||
+        active.length ||
+        saving.current.size ||
+        Object.values(saves).includes('未保存')
+      ) {
         e.preventDefault()
         e.returnValue = true
       }
     }
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
-  }, [active, saves])
+  }, [active, saves, automation.running])
 
   // Coalesce editor input during an in-flight IndexedDB transaction.
   async function persist(p: Project) {
@@ -166,6 +182,7 @@ function App() {
     }
   }
   function commit(p: Project) {
+    if (automation.locked(p.id)) return notify('Agent 正在制作，请先暂停再编辑。')
     const current = { ...p, updated: Date.now() }
     setProjects((ps) => [current, ...ps.filter((item) => item.id !== p.id)])
     void persist(current)
@@ -220,7 +237,12 @@ function App() {
     }
   }
   async function remove(p: Project) {
-    if (active.includes(p.id) || saving.current.has(p.id) || saves[p.id] === '未保存') {
+    if (
+      automation.locked(p.id) ||
+      active.includes(p.id) ||
+      saving.current.has(p.id) ||
+      saves[p.id] === '未保存'
+    ) {
       setDeleting(undefined)
       return notify('请先完成任务并保存项目。')
     }
@@ -319,7 +341,7 @@ function App() {
               return (
                 <div key={id} className={'top-tab ' + (page === id ? 'current' : '')}>
                   <button className="row" onClick={() => setPage(id)}>
-                    {active.includes(id) ? (
+                    {active.includes(id) || automation.locked(id) ? (
                       <LoaderCircle className="spin" size={15} />
                     ) : (
                       <FileText size={15} />
@@ -379,6 +401,7 @@ function App() {
               </button>
             </>
           )}
+          {automation.button}
           <button className="model-status" onClick={() => configure()} title="查看模型接入情况">
             <span className={connections ? 'dot' : 'dot wait'} />
             {connections ? '本地工作区' : '连接中'}
@@ -468,7 +491,7 @@ function App() {
                 const p = projects.find((x) => x.id === id)
                 return (
                   p && (
-                    <div key={id} className="page" hidden={id !== page}>
+                    <div key={id} className="page" hidden={id !== page} inert={automation.locked(id)}>
                       <Canvas
                         p={p}
                         visible={page === id}

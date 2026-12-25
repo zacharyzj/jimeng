@@ -8,6 +8,7 @@ type Providers = Awaited<ReturnType<typeof status>>
 export type ApiSection = 'imageApi' | 'videoApi'
 export type Connections = {
   desktop?: boolean
+  automation?: boolean
   media?: {
     frameInspector?: boolean
     antigravityImage?: boolean

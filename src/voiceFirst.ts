@@ -7,7 +7,7 @@ import { measureVoice, stampVoice } from './shotTimeline.ts'
 import { removeLipSync, type Dubbing } from './sound.ts'
 import type { Project, Shot, Episode } from './types.ts'
 import { paceLock, sequenceReadings, shotBounds, withPacing, type Reading } from './voicePacing.ts'
-import { labelledDialogue, lineVoice, parseDialogue, speechSamples, type VoicedLine } from './voiceTurns.ts'
+import { labelledDialogue, lineVoice, parseDialogue, speechSamples, type DialogueLine, type VoicedLine } from './voiceTurns.ts'
 import { attributeLines } from './directorReview.ts'
 import { continuousReadings, type Unit } from './continuousRecording.ts'
 
@@ -135,15 +135,22 @@ export async function prepareEpisodeVoices(
   signal: AbortSignal,
   align: boolean,
   progress: Options['progress'],
-  save: (shots: Shot[]) => void,
+  save: (shots: Shot[], index: number) => void,
   continuous = false,
+  selected?: ReadonlyMap<number, DialogueLine[] | undefined>,
 ) {
-  const targets = targetsForVoices(ep)
+  // A limited range can include a speaker assignment from auto-casting. Reuse
+  // that decision rather than billing the director for a second attribution.
+  const targets = selected
+    ? ep.shots.flatMap((s, i) =>
+        selected.has(i) && !s.dubbing && parseDialogue(s.dialogue, s.characters).length ? [i] : [],
+      )
+    : targetsForVoices(ep)
   const cast = castVoices(p)
   const shots = ep.shots.slice()
-  async function plan(s: Shot) {
+  async function plan(s: Shot,i:number) {
     const raw = parseDialogue(s.dialogue, s.characters, true)
-    const attributed = await attributeLines(p, s, raw, signal)
+    const attributed = selected?.get(i) ?? await attributeLines(p, s, raw, signal)
     const lines = attributed.map((l) => {
       const voice = lineVoice(l, cast, '')
       if (!voice && !l.offscreen) throw Error('请先在资产中绑定「' + l.name + '」的音色。')
@@ -162,7 +169,7 @@ export async function prepareEpisodeVoices(
       signal.throwIfAborted()
       progress('镜头 ' + (i + 1) + ' · 识别说话人并安排连续录制')
       try {
-        plans.set(i, await plan(shots[i]))
+        plans.set(i, await plan(shots[i],i))
       } catch (e) {
         signal.throwIfAborted()
         throw Error(
@@ -182,7 +189,7 @@ export async function prepareEpisodeVoices(
       progress('镜头 ' + (i + 1) + ' · ' + (done + 1) + ' / ' + targets.length + ' · ' + what)
     if (!continuous) show('识别说话人')
     try {
-      const { lines, units, source } = plans.get(i) ?? (await plan(s))
+      const { lines, units, source } = plans.get(i) ?? (await plan(s,i))
       shots[i] = await recordShot(
         p,
         s,
@@ -192,14 +199,13 @@ export async function prepareEpisodeVoices(
           delivery: 'auto',
           signal,
           progress: show,
-          follow: true,
+          follow: !ep.subtitles?.shots[s.id],
           align,
         },
         units,
         session,
       )
       signal.throwIfAborted()
-      save(shots.slice())
     } catch (e) {
       signal.throwIfAborted()
       throw Error(
@@ -212,6 +218,9 @@ export async function prepareEpisodeVoices(
           ' 镜。',
       )
     }
+    // A queue pause raised by a committed checkpoint must reach its caller
+    // intact rather than surfacing as a failed synthesis.
+    await save(shots.slice(), i)
   }
   return targets.length
 }

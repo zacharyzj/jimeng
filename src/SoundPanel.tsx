@@ -7,11 +7,17 @@ import { readDataURL } from './importFiles.ts'
 import { useMediaUrl, Modal, RenderTime } from './ui.tsx'
 import { LipCalibration, LipPreview, MouthPicker } from './MouthPicker.tsx'
 import { DialogueEditor, useDialogue, voiceIssue } from './DialoguePanel.tsx'
-import { identifySpeakers, resolveSpeakers } from './faceMatch.ts'
+import {
+  decodeMedia,
+  matchVoices,
+  processVideo,
+  reviewSync,
+  syncVideo,
+  type SpeakerMatch,
+} from './mediaProcessing.ts'
 import { labels } from './project.ts'
 import { canReview } from './videoReview.ts'
-import { inspectVideo } from './videoQuality.ts'
-import { attributeLines, auditSync } from './directorReview.ts'
+import { attributeLines } from './directorReview.ts'
 import { AuditLines, TimingLines } from './ShotAudit.tsx'
 import { calibrateShot } from './lipTiming.ts'
 import { actDialogue, deliveryFor, deliveries, spokenText, type DeliveryChoice } from './performance.ts'
@@ -50,8 +56,6 @@ import {
   syncEnhancement,
   timingInput,
   type Effects,
-  type PostVideo,
-  type ProcessedShot,
   type SoundTool,
   type SoundStatus,
 } from './sound.ts'
@@ -84,10 +88,6 @@ const options = [
   ['upscale', '2× 超分辨率', 'Real-ESRGAN · 宽高翻倍'],
 ] as const
 
-function asVideoData(clip: Blob) {
-  // Strip the optional MediaRecorder codecs parameter for the local media endpoint.
-  return readDataURL(clip.slice(0, clip.size, clip.type.split(';')[0]))
-}
 export function SoundPanel({ project, initialPanel, episode, shot, commit, close }: Props) {
   const [panel, open] = useState(initialPanel)
   const [status, setStatus] = useState<SoundStatus>()
@@ -279,35 +279,6 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
         note(`已生成 ${count} 个镜头的环境音，将用于连播和导出。`)
         return
       }
-      async function decode(url: string) {
-        const video = kind === 'sync' || kind === 'postprocess'
-        if (!url?.startsWith(video ? 'data:video/mp4;base64,' : 'data:audio/wav;base64,'))
-          throw Error('未收到有效的媒体文件。')
-        const blob = await (await fetch(url, { signal: c.signal })).blob()
-        c.signal.throwIfAborted()
-        if (!blob.size) throw Error('收到的媒体文件为空。')
-        return blob
-      }
-      async function processVideo(input: Blob, settings: Effects): Promise<ProcessedShot> {
-        const params = postSettings(settings)
-        const data = { kind: 'postprocess', ...params, video: await asVideoData(input) }
-        const { video, width, height, fps, seconds, faceReport } = await api<PostVideo<string>>(
-          'sound',
-          data,
-          c.signal,
-        )
-        if (![width, height, fps, seconds].every((n) => Number.isFinite(n) && n > 0))
-          throw Error('未收到有效的后期视频参数。')
-        return {
-          ...params,
-          video: await decode(video),
-          width,
-          height,
-          fps,
-          seconds,
-          ...(params.restoreFaces && faceReport ? { faceReport } : {}),
-        }
-      }
       if (kind === 'speech' && batch) {
         let adopted = false
         const count = await prepareEpisodeVoices(
@@ -398,7 +369,7 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
       } else if (kind === 'postprocess') {
         const input = postInput(shot)
         if (!input || !canProcess) throw Error('请确认本镜头的视频和所需组件。')
-        const post = await processVideo(input, effects)
+        const post = await processVideo(input, effects, c.signal)
         const skipped = skippedFaceRepair(post.faceReport)
         if (post.faceReport && skipped && selected.length === 1) {
           note(faceSummary(post.faceReport) + ' 未替换当前视频。')
@@ -414,12 +385,9 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
           return
         }
       } else {
-        let data: Record<string, unknown>
-        let base = enhanced
-        let match: ReturnType<typeof resolveSpeakers> | undefined
-        if (kind === 'speech') data = await speechRequest(voice, profile, spokenText(text).text, readDataURL)
-        else if (kind === 'music') data = { kind, prompt, seconds }
-        else {
+        if (kind === 'sync') {
+          let base = enhanced
+          let match: SpeakerMatch | undefined
           if (timing.error) throw Error(timing.error)
           if (!shot.dubbing || !shot.video || stale || (!multi && (narration || (manual && !mouth))))
             throw Error('请确认本镜头的视频和对白配音。')
@@ -427,12 +395,7 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
             throw Error(dialogue.syncError || '请确认分段配音和组件版本。')
           if (multi) {
             showProgress('导演正在确认说话人…')
-            const selection = await identifySpeakers(project, shot, dialogue.onscreen, c.signal)
-            const measured = dialogue.turns.map((turn, i) => {
-              const cue = shot.dubbing?.timeline?.[i]
-              return cue && cue.end - cue.start >= 0.12 ? { ...turn, start: cue.start, end: cue.end } : turn
-            })
-            match = resolveSpeakers(selection, measured)
+            match = await matchVoices(project, shot, dialogue.turns, c.signal)
             if (!match.segments.length) {
               note('导演未找到能可靠匹配的说话人，已跳过口型并保留现有视频和配音。')
               return
@@ -440,61 +403,28 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
           }
           if (needsPost) {
             showProgress('第 1 步 · ' + (effects.restoreFaces ? 'KEEP 人脸修复、' : '') + '2× 补帧与超分')
-            base = await processVideo(shot.video, {
-              ...effects,
-              upscale: true,
-              interpolate: true,
-            })
+            base = await processVideo(
+              shot.video,
+              {
+                ...effects,
+                upscale: true,
+                interpolate: true,
+              },
+              c.signal,
+            )
           }
           c.signal.throwIfAborted()
           showProgress(
             (needsPost ? '第 2 步 · ' : '') +
               (match ? '同步 ' + match.segments.length + ' 段对白' : '同步口型'),
           )
-          data = {
-            kind,
-            ...timing.value,
-            model: latent ? timing.value.model : undefined,
-            video: await asVideoData(base?.video ?? shot.video),
-            audio: await readDataURL(shot.dubbing.audio),
+          const completed = await syncVideo(project, shot, c.signal, {
+            timing: timing.value,
+            match,
+            base,
             mouth: !multi && manual ? mouth : undefined,
-            segments: match?.segments.map(({ start, end, mouth }) => ({ start, end, mouth })),
-          }
-        }
-        const blob = await decode(await api<string>('sound', data, c.signal))
-        if (kind === 'speech')
-          await voiceTake(
-            {
-              text: spokenText(text).text,
-              voice,
-              manualVoice: !profile,
-              instructed: false,
-              voiceVersion: version,
-              narration,
-              audio: blob,
-            },
-            spokenText(text).note,
-          )
-        else if (kind === 'music') commit({ music: { audio: blob, volume, prompt } })
-        else {
+          })
           if (base) choose(postSettings(base))
-          const completed: Shot = {
-            ...shot,
-            timing: undefined,
-            synced: blob,
-            lipSync: {
-              ...timing.value,
-              afterPost: base ? true : undefined,
-              segments: match?.segments,
-              casting: match && {
-                provider: project.agents.director,
-                skipped: match.skipped,
-                decisions: match.decisions,
-              },
-            },
-            mouth: !multi && manual ? mouth : undefined,
-            processed: base,
-          }
           save(completed)
           if (autoTiming && status?.timing) {
             await check(completed)
@@ -503,17 +433,31 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
           }
           showProgress('导演复核口型与音轨…')
           try {
-            const sheet = canReview(project)
-              ? (await inspectVideo(blob, completed, c.signal)).sheet
-              : undefined
-            const updated = { ...episode, shots: episode.shots.map((s, i) => (i === index ? completed : s)) }
-            const audit = await auditSync(project, updated, index, sheet, c.signal)
-            c.signal.throwIfAborted()
-            save({ ...completed, lipSync: { ...completed.lipSync!, audit } })
+            save(await reviewSync(project, episode, index, completed, c.signal))
           } catch (e) {
             note(c.signal.aborted ? '同步已保存，已停止导演复核。' : '同步已保存，复核未完成。' + message(e))
             return
           }
+        } else {
+          const data =
+            kind === 'speech'
+              ? await speechRequest(voice, profile, spokenText(text).text, readDataURL)
+              : { kind, prompt, seconds }
+          const audio = await decodeMedia(await api<string>('sound', data, c.signal), 'audio', c.signal)
+          if (kind === 'speech')
+            await voiceTake(
+              {
+                text: spokenText(text).text,
+                voice,
+                manualVoice: !profile,
+                instructed: false,
+                voiceVersion: version,
+                narration,
+                audio,
+              },
+              spokenText(text).note,
+            )
+          else commit({ music: { audio, volume, prompt } })
         }
       }
       note(

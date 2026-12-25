@@ -26,7 +26,7 @@ export default defineConfig({
       : process.env.MUXU_TEST_SOURCE === '1'
         ? 'node server/index.ts --dev'
         : 'node server/index.ts',
-    env: { PORT: '4319' },
+    env: { PORT: '4319', MUXU_AUTOMATION_DIR: process.cwd() + '/.local/automation-playwright' },
     url: baseURL,
     reuseExistingServer: false,
   },

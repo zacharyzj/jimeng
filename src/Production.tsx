@@ -30,7 +30,7 @@ import {
 } from 'lucide-react'
 import type { Asset, Project, Shot } from './types.ts'
 import type { Connections } from './api.ts'
-import { exportCut } from './preview.ts'
+import { exportEpisode } from './cutExport.ts'
 import { videoContext } from './shotDesign.ts'
 import { readReference } from './importFiles.ts'
 import { download, labels as providerLabels } from './project.ts'
@@ -61,10 +61,9 @@ import {
 import { inImageScope } from './imagePlan.ts'
 import type { BatchOptions } from './ImageBatch.tsx'
 import { playable, postSummary, startAt } from './sound.ts'
-import { prepareVoiceForVideo } from './shotTimeline.ts'
 import { changeTake } from './localTake.ts'
 import { TakeDetails } from './TakeDetails.tsx'
-import { activeAmbience, addAmbience } from './shotAmbience.ts'
+import { activeAmbience } from './shotAmbience.ts'
 import './production.css'
 import './shotTier.css'
 
@@ -1109,16 +1108,13 @@ function Studio(props: Props & { back: () => void }) {
     play(false)
     setProgress(0)
     try {
-      const ep = { ...p.episodes[index], shots: shots.slice() }
-      for (const [i, s] of shots.entries()) {
-        if (onlyShot !== undefined && i !== onlyShot) continue
-        const selected =
-          s.takeState && s.takeState !== 'approved' && s.lastApproved?.video ? { ...s, ...s.lastApproved } : s
-        ep.shots[i] = await prepareVoiceForVideo(p, selected, controller.signal)
-        if (selected.ambience && !activeAmbience(ep, i))
-          ep.shots = (await addAmbience(ep, i, controller.signal, () => {})).shots
-      }
-      const blob = await exportCut(ep, p.ratio, controller.signal, setProgress, onlyShot)
+      const blob = await exportEpisode(
+        p,
+        { ...p.episodes[index], shots },
+        controller.signal,
+        setProgress,
+        onlyShot,
+      )
       const url = URL.createObjectURL(blob)
       const title = onlyShot === undefined ? name : name + '-镜头' + num(onlyShot)
       download(url, title + (blob.type.includes('webm') ? '.webm' : '.mp4'))

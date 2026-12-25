@@ -20,6 +20,13 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type { Config } from './providers.ts'
 import type { Reference } from '../src/types.ts'
 import { defaultTextTimeout, isTimeout, textTimeoutChoices } from '../src/timeouts.ts'
+import { automationBridge, callDesktop } from './automation.ts'
+import { runStdio } from './mcp-stdio.ts'
+
+if (process.argv.includes('--mcp')) {
+  await runStdio(callDesktop)
+  process.exit(0)
+}
 
 const port = Number(process.env.PORT || 4317)
 const host = '127.0.0.1'
@@ -30,6 +37,7 @@ const reviewSkill = (
     : await readFile(new URL('../skills/director-review/SKILL.md', import.meta.url), 'utf8')
 ).replace(/^---[\s\S]+?\n---\s*/, '')
 const desktop = packaged && process.argv.includes('--desktop')
+const automation = automationBridge(port, desktop)
 const ticket = desktop ? process.env.MUXU_DESKTOP_TICKET : undefined
 delete process.env.MUXU_DESKTOP_TICKET
 if (desktop && !ticket) throw Error('请从桌面工作室启动本地服务。')
@@ -75,11 +83,12 @@ const fields = [
   'videoModel',
 ] as const
 
-async function body(req: IncomingMessage) {
+async function body(req: IncomingMessage, limit = 48 * 1024 * 1024) {
   const parts: Buffer[] = []
   let size = 0
   for await (const chunk of req) {
-    if ((size += chunk.length) > 48 * 1024 * 1024) throw Error('请求超过 48 MB，请减少参考文件。')
+    if ((size += chunk.length) > limit)
+      throw Error(limit === 65536 ? '工具请求过大。' : '请求超过 48 MB，请减少参考文件。')
     parts.push(chunk)
   }
   const data = JSON.parse(Buffer.concat(parts).toString('utf8'))
@@ -88,6 +97,7 @@ async function body(req: IncomingMessage) {
 }
 
 async function api(path: string, data: Record<string, unknown>, signal: AbortSignal) {
+  if (path === '/api/automation') return automation.ui(data, signal)
   if (path === '/api/video-task') return videoTask(config, data, signal)
   if (path === '/api/local-video-status') return localVideoStatus(data, signal)
   if (path === '/api/sound-status') return soundStatus()
@@ -187,6 +197,7 @@ async function api(path: string, data: Record<string, unknown>, signal: AbortSig
         comfyui: { ...comfyui, canStart: !comfyui.port && installed() },
       },
       desktop,
+      automation: automation.enabled,
       models,
       preferGeminiCli,
       textTimeoutMinutes,
@@ -251,12 +262,44 @@ async function api(path: string, data: Record<string, unknown>, signal: AbortSig
 const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
   const authority = req.headers.host
   if (authority !== host + ':' + port && authority !== 'localhost:' + port) return res.writeHead(403).end()
+  if (req.url === '/automation/command') {
+    if (!automation.authorized(req)) return res.writeHead(403).end()
+    res.setHeader('Content-Type', 'application/json; charset=utf-8')
+    res.setHeader('Cache-Control', 'no-store')
+    try {
+      res.end(JSON.stringify(await automation.command(await body(req, 65536), req)))
+    } catch (e) {
+      res
+        .writeHead(400)
+        .end(
+          JSON.stringify({
+            error: e instanceof Error && !(e instanceof SyntaxError) ? e.message : '无效的工具请求。',
+          }),
+        )
+    }
+    return
+  }
   // The native host adds this per-launch header only to its own WebView.
   if (desktop && req.headers['x-muxu-session'] !== ticket) return res.writeHead(403).end()
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader('X-Frame-Options', 'DENY')
   if (desktop) res.setHeader('Cache-Control', 'no-store')
   const path = req.url!.split('?')[0]
+  if (path === '/api/automation-export') {
+    if (
+      req.method !== 'POST' ||
+      req.headers.origin !== 'http://' + authority ||
+      req.headers['content-type'] !== 'application/octet-stream'
+    )
+      return res.writeHead(403).end()
+    res.setHeader('Content-Type', 'application/json; charset=utf-8')
+    try {
+      res.end(JSON.stringify({ value: await automation.saveExport(req) }))
+    } catch (e) {
+      res.writeHead(400).end(JSON.stringify({ error: e instanceof Error ? e.message : '导出失败。' }))
+    }
+    return
+  }
   if (path.startsWith('/api/')) {
     if (
       req.method !== 'POST' ||

@@ -1,0 +1,86 @@
+.automation-toggle.online svg,
+.automation h3 small,
+.automation article small,
+.automation [role='status'] {
+  color: var(--accent);
+}
+.automation {
+  display: grid;
+  gap: 14px;
+  line-height: 1.6;
+  font-size: 14px;
+  text-align: left;
+  white-space: normal;
+}
+.automation h3 {
+  font-size: 16px;
+}
+.automation h3 small {
+  font-size: 12px;
+  font-weight: 400;
+  margin-left: 6px;
+}
+.automation p,
+.automation-empty {
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.automation label > select {
+  flex: 1;
+  min-width: 0;
+}
+.automation-checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(225px, 1fr));
+  gap: 12px;
+}
+.automation-checks label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.automation-checks input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
+.automation summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-size: 13px;
+}
+.automation details[open] summary {
+  margin-bottom: 10px;
+}
+.automation pre {
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  background: var(--bg);
+  padding: 12px;
+  border-radius: 9px;
+  margin: 10px 0;
+}
+.automation article,
+.automation-empty {
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--raised);
+}
+.automation article b {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.automation article p {
+  margin: 6px 0;
+}
+.automation article button {
+  background: var(--panel);
+}
+.automation-empty {
+  padding: 24px;
+  text-align: center;
+}

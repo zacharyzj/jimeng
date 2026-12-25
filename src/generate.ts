@@ -214,6 +214,59 @@ export async function composeFrame(p: Project, prompt: string, picked: Asset[], 
   return frame
 }
 
+// The desktop render path and a later review of an existing take must apply
+// identical evidence requirements. A review never submits a new render.
+export async function inspectTake(
+  p: Project,
+  episode: Project['episodes'][number],
+  pos: number,
+  rendered: Shot,
+  vision: boolean,
+  signal: AbortSignal,
+  hooks?: Pick<GenerationHooks, 'onStage' | 'onRendered'>,
+) {
+  if (!rendered.video) throw Error('本镜缺少视频，无法复核。')
+  hooks?.onStage?.('quality')
+  const { report, sheet } = await inspectVideo(rendered.video, rendered, signal)
+  signal.throwIfAborted()
+  let quality: VideoQuality = report
+  if (vision && sheet) {
+    hooks?.onRendered?.({ ...rendered, quality })
+    hooks?.onStage?.('review')
+    try {
+      const prev = episode.shots[pos - 1]
+      const evidence = await boundarySheet(prev, rendered, signal)
+      const review = await reviewVideo(p, { ...rendered, quality }, sheet, signal, evidence, prev)
+      if (review.observed?.length)
+        rendered = {
+          ...rendered,
+          cues: [...(rendered.cues ?? []).filter((cue) => cue.source !== 'observed'), ...review.observed],
+        }
+      const missingEvidence =
+        !!(
+          prev?.video &&
+          (prev.videoOutdated ||
+            (prev.takeState && prev.takeState !== 'approved') ||
+            prev.videoSource === 'demo' ||
+            !evidence)
+        ) ||
+        (!evidence && !!(rendered.cues?.length || (rendered.dubbing && !rendered.dubbing.narration)))
+      quality = {
+        ...quality,
+        review: missingEvidence && review.verdict === 'pass' ? { ...review, verdict: 'uncertain' } : review,
+      }
+    } catch (error) {
+      signal.throwIfAborted()
+      quality = {
+        ...quality,
+        warnings: [...quality.warnings, '导演看图复核失败，已保留视频。' + message(error)],
+      }
+    }
+  }
+  rendered = { ...rendered, quality }
+  return { shot: rendered, sheet, report }
+}
+
 async function produce(
   p: Project,
   step: Step,
@@ -708,42 +761,15 @@ async function produce(
       if (provider !== 'demo' && typeof document !== 'undefined') {
         // A slow or failed optional review must never cost a finished render.
         cache(rendered)
-        hooks?.onStage?.('quality')
-        const { report, sheet } = await inspectVideo(video, rendered, signal)
-        signal.throwIfAborted()
-        let quality: VideoQuality = report
-        if (step.vision && sheet) {
-          cache({ ...rendered, quality })
-          hooks?.onStage?.('review')
-          try {
-            const prev = episode.shots[pos - 1]
-            const evidence = await boundarySheet(prev, rendered, signal)
-            const review = await reviewVideo(p, { ...rendered, quality }, sheet, signal, evidence, prev)
-            if (review.observed?.length)
-              rendered = { ...rendered, cues: [...(rendered.cues ?? []), ...review.observed] }
-            const missingEvidence =
-              !!(
-                prev?.video &&
-                (prev.videoOutdated ||
-                  (prev.takeState && prev.takeState !== 'approved') ||
-                  prev.videoSource === 'demo' ||
-                  !evidence)
-              ) ||
-              (!evidence && !!(rendered.cues?.length || (rendered.dubbing && !rendered.dubbing.narration)))
-            quality = {
-              ...quality,
-              review:
-                missingEvidence && review.verdict === 'pass' ? { ...review, verdict: 'uncertain' } : review,
-            }
-          } catch (error) {
-            signal.throwIfAborted()
-            quality = {
-              ...quality,
-              warnings: [...quality.warnings, '导演看图复核失败，已保留视频。' + message(error)],
-            }
-          }
-        }
-        rendered = { ...rendered, quality }
+        const {
+          shot: inspected,
+          sheet,
+          report,
+        } = await inspectTake(p, episode, pos, rendered, !!step.vision, signal, {
+          onStage: hooks?.onStage,
+          onRendered: cache,
+        })
+        rendered = inspected
         if (rendered.autoTiming !== false) {
           cache(rendered)
           if (rendered.dubbing) hooks?.onStage?.('timing')

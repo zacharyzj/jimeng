@@ -3,6 +3,7 @@ import { readDataURL } from './importFiles.ts'
 import { restoredMediaAgents } from './media.ts'
 import { stampVoice, scriptChanged } from './shotTimeline.ts'
 import { markLegacyPreviews } from './videoSource.ts'
+import type { WorkflowLedger } from './automationTypes.ts'
 
 const db = new Promise<IDBDatabase>((resolve, reject) => {
   const open = indexedDB.open('muxu-studio', 1)
@@ -35,7 +36,10 @@ type Stored = Omit<Project, 'assets' | 'episodes'> & {
   episodes: EpisodeWith<StoredShot>[]
   videoDefaultsVersion?: number
   revision?: string
+  workflowLedger?: WorkflowLedger
 }
+const ledgers = new Map<string, WorkflowLedger>()
+export const workflowLedgerFor = (id: string) => ledgers.get(id)
 const images = new WeakMap<Asset, Blob>()
 const frames = new WeakMap<Shot, Partial<Record<FrameKey, { url: string; blob: Blob }>>>()
 const frameKeys = ['firstFrame', 'keyFrame', 'wanEndFrame'] as const
@@ -101,7 +105,8 @@ export async function loadLocal(): Promise<[Project[], Style[]]> {
     transaction('styles', 'readonly', (s) => s.getAll()),
   ])
   const loaded = await Promise.all(
-    projects.map(async ({ revision, assets, episodes, videoDefaultsVersion, ...project }) => {
+    projects.map(async ({ revision, assets, episodes, videoDefaultsVersion, workflowLedger, ...project }) => {
+      if (workflowLedger) ledgers.set(project.id, workflowLedger)
       seen.set(project.id, revision || 'legacy')
       const restored = await Promise.all(
         assets.map(async (a) => {
@@ -143,14 +148,19 @@ async function write(id: string, project?: Stored) {
     }
     tx.onabort = () => reject(tx.error)
     tx.oncomplete = () => {
-      if (project) seen.set(id, project.revision!)
-      else seen.delete(id)
+      if (project) {
+        seen.set(id, project.revision!)
+        if (project.workflowLedger) ledgers.set(id, project.workflowLedger)
+      } else {
+        seen.delete(id)
+        ledgers.delete(id)
+      }
       resolve()
     }
   })
 }
 
-export async function saveProject(p: Project) {
+export async function saveProject(p: Project, ledger = ledgers.get(p.id)) {
   // IndexedDB persists blobs outside the structured record, avoiding huge base64 copies.
   const assets = await Promise.all(
     p.assets.map(async (a) => {
@@ -164,7 +174,14 @@ export async function saveProject(p: Project) {
     }),
   )
   const episodes = await mapShots(p.episodes, storeShot)
-  return write(p.id, { ...p, assets, episodes, videoDefaultsVersion: 2, revision: crypto.randomUUID() })
+  return write(p.id, {
+    ...p,
+    assets,
+    episodes,
+    ...(ledger ? { workflowLedger: ledger } : {}),
+    videoDefaultsVersion: 2,
+    revision: crypto.randomUUID(),
+  })
 }
 export const removeProject = (id: string) => write(id)
 export const saveStyle = (style: Style) => transaction('styles', 'readwrite', (s) => s.put(style))

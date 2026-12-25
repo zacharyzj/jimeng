@@ -1,5 +1,4 @@
 import { voiceIssue } from './shotTimeline.ts'
-import { plannedModel } from './localTake.ts'
 import { hasVisibleSpeech, previousMotion, soundIssue } from './wanSound.ts'
 import { useEffect, useRef, useState } from 'react'
 import { Clapperboard, Film, Layers, ArrowRight, LoaderCircle } from 'lucide-react'
@@ -9,7 +8,6 @@ import { CloudTasks, useCloudTasks } from './CloudTasks.tsx'
 import { resumable } from './cloudVideo.ts'
 import {
   comfyVideoIssue,
-  comfyVideoStatus,
   h3Inputs,
   h3AudioStatus,
   h3Model,
@@ -27,7 +25,7 @@ import { videoContext } from './shotDesign.ts'
 import { canReview } from './videoReview.ts'
 import { labels } from './project.ts'
 import { isPreview } from './videoSource.ts'
-import { planVideos, videoJob, videoStats, clipLabel, type VideoRange } from './videoPlan.ts'
+import { planVideos, videoJob, videoStats, clipLabel, videoModelFor, type VideoRange } from './videoPlan.ts'
 import type { Project, ComfyStatus, Shot } from './types.ts'
 import type { Step } from './generate.ts'
 import './videoBatch.css'
@@ -172,33 +170,7 @@ export function VideoBatch({
   const stale = chosen.some(({ index: i }) => p.episodes[i].shotSource !== p.episodes[i].body)
   const state = connections?.media?.comfyui
   const durable = !!(local && state?.localRuns)
-  function modelFor(s: Shot) {
-    const profile = configured(s)
-    if (tiered || s.tierOverride || profile.provider !== 'comfyui') return profile.model
-    if (
-      h3 ||
-      !durable ||
-      !routing ||
-      s.s2v?.pose ||
-      s.s2v?.continuity === 'previous' ||
-      s.lightx2v !== undefined
-    )
-      return projectAgent.model
-    const id = plannedModel(
-      s,
-      allowH3 &&
-        !!state?.videos?.[h3Model.id]?.ready &&
-        h3Model.resolutions.some((r) => r === (projectAgent.resolution || '480p')),
-    )
-    const status = comfyVideoStatus(state, id)
-    if (id === wanSoundModel.id && projectAgent.resolution === '720p') return projectAgent.model
-    if (
-      !status?.ready ||
-      (id === wan14Model.id && (!state?.lightx2v?.ready || (s.wanEndFrame && !state.lightx2v.firstLast)))
-    )
-      return projectAgent.model
-    return id
-  }
+  const modelFor = (s: Shot) => videoModelFor(p, s, state, routing, allowH3)
   const speechShots = localItems.filter((item) => modelFor(item.shot) === wanSoundModel.id)
   const h3Status = state?.videos?.[h3Model.id]
   const h3Shots = localItems.filter(({ shot }) => local && modelFor(shot) === h3Model.id && !shot.pendingRun)

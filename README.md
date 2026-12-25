@@ -12,6 +12,15 @@
 
 先退出旧版窗口，再双击 `MuxuStudio-0.5.21-win-x64.exe` 打开工作室。重复双击会唤回已打开的窗口。关闭窗口会同时停止内置服务。正常启动不会打开浏览器或控制台。只有主动选择 CLI 登录时，第三方登录流程可能需要浏览器或终端。
 
+### 本机 MCP 与自动导演（0.5.22 源码）
+
+1. 新版桌面窗口顶部打开「Agent 任务」，选择一个工程、仅 Agent 新建的工程或全部工程，开启本机 MCP。默认只读，分别控制提交任务、联网模型与返工替换。联网模型包含已登录的 CLI，可能消耗额度。自动视频限本机 ComfyUI 或工程已选的离线预演。
+2. 展开「连接 Codex 或其他 MCP 客户端」，复制 TOML 到用户目录下的 `.codex/config.toml` 或合并 JSON 配置。重新连接客户端。可将 [导演 Skill](skills/muxu-director/SKILL.md) 所在文件夹复制到 `~/.codex/skills/`。启动命令随本地构建路径变化，升级后可重新复制。
+3. 先让 Agent 列出工程、查看第 1 集制作计划。使用 `auto_direct` 按集补齐并导出，或指定 `shot` 仅处理一个镜头。可选 `autoCast` 为未绑定角色推断千问音色，`effects` 选择后期，`subtitles` 控制字幕。工具使用从 1 开始的集号和镜号。
+4. 保持幕序运行，实时导出时保持窗口可见。任务随工程保存，关闭外部 Agent 不影响已提交任务。暂停在完成项保存后生效。工作室重启后需继续任务。网络重试复用原 requestId 和参数。成片在 `%LOCALAPPDATA%\MuxuStudio\Automation\Exports`，具体以任务记录为准。
+
+源码调试时在独立 PowerShell 中设置 `$env:MUXU_AUTOMATION_DIR = "$PWD\.local\mcp-dev"` 后运行 `npm run dev`，使用页面复制出的客户端配置。开发工作区和正式桌面工程彼此独立。
+
 基础工作室只需一个 EXE。软件使用 Windows x64 的 .NET Framework 和 [Microsoft Edge WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)。如果系统缺少 WebView2，请安装 x64 的 Evergreen Runtime。首次运行时程序会将内置组件校验并解压至 `%LOCALAPPDATA%\MuxuStudio\runtime`。工作室进程只在本机监听 14317 端口，通过本次启动的凭据限制访问。离线模式和 API Key 方式无需另装 Node.js，使用 npm 版 Codex 或 Gemini CLI 仍需安装相应 CLI 和 Node.js。
 
 桌面版使用独立的数据目录 `%LOCALAPPDATA%\MuxuStudio\WebView2`。同一 Windows 账户更换 EXE 位置后仍可打开原有桌面项目。旧浏览器版项目保留在原浏览器中，可以在旧版「导出剧本」，再在桌面版「上传剧本」导入 Markdown。导入只包含剧本文字，图片、视频和历史记录不会随 Markdown 转移。请勿删除数据目录。EXE 不包含项目、密钥或登录信息。当前构建未使用代码签名证书。
