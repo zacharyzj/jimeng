@@ -165,8 +165,10 @@ test('在确认制作时切换简化场景，真实提交的大纲、正文和�
 
 async function checkBadges(cards: Locator) {
   const text = '适配简单场景'
-  await expect(cards).toHaveCount(7)
-  for (const name of ['都市写实', '日系动画', '悬疑电影', '卡通雪地']) {
+  const recommended = ['都市写实', '日系动画', '悬疑电影', '卡通雪地']
+  const unmarked = ['古代宫廷', '东方奇幻', '未来科幻', '赛博霓虹动漫']
+  await expect(cards).toHaveCount(recommended.length + unmarked.length)
+  for (const name of recommended) {
     const badge = cards.filter({ hasText: name }).getByText(text, { exact: true })
     await expect(badge).toBeVisible()
     const inTopLeft = await badge.evaluate((el) => {
@@ -185,7 +187,7 @@ async function checkBadges(cards: Locator) {
     })
     expect(inTopLeft, name + ' 应完整显示左上角标').toBe(true)
   }
-  for (const name of ['古代宫廷', '东方奇幻', '未来科幻']) {
+  for (const name of unmarked) {
     const card = cards.filter({ hasText: name })
     await expect(card).toBeVisible()
     await expect(card).not.toContainText(text)
