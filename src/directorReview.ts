@@ -6,6 +6,7 @@ import { parseDialogue, type DialogueLine } from './voiceTurns.ts'
 import { clipDuration } from './subtitles.ts'
 import { beatPrompt } from './actionBeats.ts'
 import { shotTimeline } from './shotTimeline.ts'
+import { sceneVisits } from './sceneContinuity.ts'
 import { startAt } from './sound.ts'
 import { pitchEvidence, validDelivery, type Delivery } from './performance.ts'
 import type { Episode, Project, Provider, Shot } from './types.ts'
@@ -15,7 +16,7 @@ export const categories = {
   speech: '口语与节奏',
   lips: '口型与站位',
   sound: '背景音与配乐',
-  continuity: '动作与连续性',
+  continuity: '空间与动作连续性',
 }
 export type Audit = {
   rejectTiming?: boolean
@@ -192,7 +193,11 @@ export function localReview(episode: Episode, index: number): Audit {
           ' 段。待核对可见嘴部。'
         : '无需驱动口型。',
       sound: '预计环境音 · ' + (ambience.labels.join('、') || '安静') + '。成片混音待核验。',
-      continuity: beatPrompt(s, 'check') + staging.continuity || '待核对动作衔接与光影变化。',
+      continuity:
+        (beatPrompt(s, 'check') + staging.continuity || '待核对动作衔接与光影变化。') +
+        (s.scene.trim() && episode.shots.some((other) => other.id !== s.id && other.scene.trim() === s.scene.trim())
+          ? '对照同场全景核验地标、轴线、出入画和道具状态。'
+          : ''),
     },
   }
 }
@@ -231,6 +236,7 @@ export async function auditStoryboard(
   publish?: (shots: Shot[], done: number) => void,
 ) {
   const provider = p.agents.director
+  const visits = sceneVisits(p, episode)
   const shots = episode.shots.map((s, i) => ({ ...s, audit: localReview(episode, i) }))
   if (provider === 'demo') return shots
   publish?.([...shots], 0)
@@ -241,12 +247,14 @@ export async function auditStoryboard(
       const { expression, continuity } = stagingNotes(s)
       return {
         ...brief(s, start + i),
+        scenePlan: visits[start + i].plan,
         staging: expression || continuity ? { expression, continuity } : undefined,
         soundPlan: planAmbience(episode, start + i).labels,
       }
     })
     const prompt = [
       '执行分镜完成审查。以下只有文字，按原镜号逐镜审查。明确哪些仍需成片验证。每个字段写一句具体短评，疑点为零用空数组。禁止改写镜头。',
+      '有 scenePlan 时，在 continuity 对照全景布局 layout、同场首镜 first 与上次同场镜 previous 的镜尾计划 previousEnd，检查机位、地标、轴线、进出路线与道具状态。reference 只标记图片是否存在，不能据此声称看过全景。缺图或过期注明待补。反打按机位推算，不按画面左右机械判错。',
       '按各镜 staging 检查表情与动作设计是否可拍，在对应字段给出待验证的具体时刻和部位。尊重原定景别、遮挡和表演，不能将待检项直接写成已发生的画面缺陷。',
       '按 expectation 核对动作结果、拟音和镜尾接续，按 voiceDirection 与 intonation 核对重音、停顿和音调起伏。没有音高或人声证据时标注待听检，不能用台词推断录音。每条有对白时在记录增加 delivery，按动作与台词选 neutral、startled（先惊后急）、urgent、excited、tender、questioning、angry 之一。在 speech 说明语气转折、重读与收尾。表演提示不能写入台词。',
       '只返回 JSON {"reviews":[' + schema + ']}，每个镜号恰好一次。',
@@ -489,6 +497,7 @@ export async function auditSync(
       : '',
     JSON.stringify({
       ...brief(s, index),
+      scenePlan: sceneVisits(p, episode)[index].plan,
       adjacentPlans: {
         before: episode.shots[index - 1]?.expectation,
         after: episode.shots[index + 1]?.expectation,

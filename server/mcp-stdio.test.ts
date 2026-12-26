@@ -8,7 +8,7 @@ const job = { projectId: 'p-001', episode: 1, requestId: 'episode01:v1' }
 test('every workflow action advertises and enforces its mandatory arguments', () => {
   const names = new Set(mcpTools.map((t) => t.name))
   assert.equal(names.size, mcpTools.length)
-  assert.equal(names.size, 20)
+  assert.equal(names.size, 25)
   for (const action of workflowActions) {
     const schema = mcpTools.find((tool) => tool.name === action)!.inputSchema
     assert.equal(schema.additionalProperties, false)
@@ -24,11 +24,54 @@ test('every workflow action advertises and enforces its mandatory arguments', ()
     }
     assert.throws(() => validateCall(action, { ...args, apiKey: 'x' }))
   }
-  const draft = { title: '雪夜', idea: '三只萌宠听到钥匙声', episodes: 1, ratio: '9:16', requestId: 'pets-1' }
+  const draft = {
+    title: '雪夜',
+    idea: '三只萌宠听到钥匙声',
+    episodes: 1,
+    episodeMinutes: 3,
+    ratio: '9:16',
+    requestId: 'pets-1',
+  }
   assert.deepEqual(validateCall('create_project', draft), draft)
+  assert.deepEqual(validateCall('create_project', { ...draft, episodeMinutes: 0.5 }).episodeMinutes, 0.5)
+  assert.deepEqual(validateCall('create_project', { ...draft, episodeMinutes: 15.5 }).episodeMinutes, 15.5)
   assert.throws(() => validateCall('create_project', { ...draft, episodes: 31 }))
+  assert.throws(() => validateCall('create_project', { ...draft, episodeMinutes: 0 }))
+  assert.throws(() => validateCall('create_project', { ...draft, episodeMinutes: 0.4 }))
+  assert.throws(() => validateCall('create_project', { ...draft, episodeMinutes: 30.5 }))
+  assert.throws(() => validateCall('create_project', { ...draft, episodeMinutes: 3.15 }))
+  assert.throws(() => validateCall('create_project', { ...draft, episodeMinutes: '3' }))
   assert.throws(() => validateCall('create_project', { ...draft, ratio: '1:3' }))
   assert.throws(() => validateCall('create_project', { ...draft, idea: ' ' }))
+  assert.deepEqual(validateCall('get_studio_status', {}), {})
+  assert.deepEqual(validateCall('start_local_service', { service: 'h3' }), { service: 'h3' })
+  assert.throws(() => validateCall('start_local_service', { service: 'unknown' }))
+  assert.deepEqual(validateCall('cancel_pending_video', { projectId: job.projectId, episode: 1, shot: 3 }), {
+    projectId: job.projectId,
+    episode: 1,
+    shot: 3,
+  })
+  assert.throws(() => validateCall('update_project', { projectId: job.projectId }))
+  assert.deepEqual(validateCall('update_project', { projectId: job.projectId, episodeMinutes: 2.5 }), {
+    projectId: job.projectId,
+    episodeMinutes: 2.5,
+  })
+  assert.throws(() => validateCall('update_shot', { projectId: job.projectId, episode: 1, shot: 1 }))
+  assert.deepEqual(
+    validateCall('update_shot', {
+      projectId: job.projectId,
+      episode: 1,
+      shot: 1,
+      dialogue: '',
+      seconds: 4,
+      tier: 'premium',
+    }),
+    { projectId: job.projectId, episode: 1, shot: 1, dialogue: '', seconds: 4, tier: 'premium' },
+  )
+  assert.throws(() => validateCall('update_shot', { projectId: job.projectId, episode: 1, shot: 1, seconds: 2 }))
+  assert.throws(() =>
+    validateCall('update_shot', { projectId: job.projectId, episode: 1, shot: 1, tier: 'ultra' }),
+  )
 })
 
 test('reject invalid ranges, ambiguous scopes and capabilities outside the workflow', () => {

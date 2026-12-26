@@ -11,6 +11,7 @@ const home = mkdtempSync(join(process.cwd(), '.muxu-local-runs-'))
 after(() => rmSync(home, { recursive: true, force: true }))
 process.env.MUXU_STUDIO_HOME = home
 const { comfyVideo, localVideoStatus, comfyStatus } = await import('./comfy.ts')
+const { queryLocalVideo, runLocalVideo, RenderFailure } = await import('./local-video.ts')
 const { generateVideo } = await import('./providers.ts')
 const signal = new AbortController().signal
 const frame = {
@@ -44,7 +45,7 @@ function mock(t: TestContext) {
   const calls: string[] = []
   const prompts: { prompt_id: string; prompt: Record<string, { inputs: Record<string, unknown> }> }[] = []
   const job = randomUUID()
-  const ctx = { calls, prompts, job, mode: 'done', submitted: () => {} }
+  const ctx = { calls, prompts, job, mode: 'done', submitted: () => {}, cancelStatus: 200 }
   t.mock.method(globalThis, 'fetch', async (raw: string, init: RequestInit) => {
     const path = new URL(raw).pathname
     calls.push(path)
@@ -90,9 +91,13 @@ function mock(t: TestContext) {
       case '/view':
         return new Response(mp4, { headers: { 'content-type': 'video/mp4' } })
       case '/queue':
+        if (ctx.mode === 'invalid-queue') return Response.json({})
+        if (ctx.mode === 'done-after-queue') ctx.mode = 'done'
         return Response.json({ queue_running: ctx.mode === 'queued' ? [[2, job]] : [], queue_pending: [] })
       case '/api/jobs/' + job + '/cancel':
-        return Response.json({})
+        if (ctx.cancelStatus === 0) throw Error('connection lost')
+        if (ctx.mode === 'cancel-gone') return new Response('', { status: 404 })
+        return Response.json({}, { status: ctx.cancelStatus })
       default:
         throw Error('unexpected path ' + path)
     }
@@ -198,6 +203,136 @@ test('failed history is terminal, explicit stop uses only the job-specific endpo
     ['/api/jobs/' + ctx.job + '/cancel'],
   )
   assert.equal(ctx.prompts.length, 2)
+  const third = fresh()
+  ctx.mode = 'error'
+  await assert.rejects(comfyVideo({ ...base, localRun: third }, signal), /中断/)
+  ctx.mode = 'cancel-gone'
+  assert.equal((await localVideoStatus({ id: third.id, action: 'cancel' })).state, 'cancelled')
+})
+
+test('取消时断线或服务错误保留本机回执，稍后可取回原片且不重新提交', async (t) => {
+  const ctx = mock(t)
+  const localRun = fresh()
+  const { id } = localRun
+  ctx.mode = 'error'
+  await assert.rejects(comfyVideo({ ...base, localRun }, signal), /中断/)
+  const original = receipt(id)
+  for (const status of [0, 503, 500, 403]) {
+    ctx.cancelStatus = status
+    const result = await localVideoStatus({ id, action: 'cancel' })
+    assert.equal(result.state, 'unknown')
+    assert.match(result.detail, /未能确认/)
+    assert.deepEqual(receipt(id), original)
+  }
+  ctx.mode = 'done'
+  assert.equal((await localVideoStatus({ id, action: 'fetch' })).video, output)
+  assert.equal(ctx.prompts.length, 1)
+})
+
+test('取消返回 404 时原任务仍在队列则保留，若已生成则直接找回', async (t) => {
+  const ctx = mock(t)
+  const localRun = fresh()
+  const { id } = localRun
+  ctx.mode = 'error'
+  await assert.rejects(comfyVideo({ ...base, localRun }, signal), /中断/)
+  ctx.cancelStatus = 404
+  const original = receipt(id)
+  for (const mode of ['error', 'invalid-queue']) {
+    ctx.mode = mode
+    assert.equal((await localVideoStatus({ id, action: 'cancel' })).state, 'unknown')
+    assert.deepEqual(receipt(id), original)
+  }
+  ctx.mode = 'queued'
+  assert.equal((await localVideoStatus({ id, action: 'cancel' })).state, 'unknown')
+  assert.equal((await localVideoStatus({ id })).state, 'pending')
+  ctx.mode = 'done-after-queue'
+  const result = await localVideoStatus({ id, action: 'cancel' })
+  assert.equal(result.state, 'done')
+  assert.equal(result.cached, true)
+  assert.equal((await localVideoStatus({ id, action: 'fetch' })).video, output)
+  assert.equal(ctx.prompts.length, 1)
+})
+
+test('取消请求失败不会停止仍在渲染的本机任务，提交编号变化后不能取消新编号', async () => {
+  const localRun = fresh()
+  const { id } = localRun
+  const transport = {
+    async cancel() {
+      throw Error('timeout')
+    },
+    async inspect() {
+      return 'pending' as const
+    },
+  }
+  const result = await runLocalVideo(
+    { ...base, localRun },
+    signal,
+    transport,
+    async (controller, _, observer) => {
+      observer.before(8188, randomUUID(), {})
+      const request = { id, action: 'cancel' }
+      const actual = randomUUID()
+      const early = await queryLocalVideo(request, signal, {
+        ...transport,
+        async cancel() {
+          observer.accepted(actual)
+        },
+      })
+      assert.equal(early.state, 'unknown')
+      assert.equal(receipt(id).remote.job, actual)
+      assert.equal((await queryLocalVideo(request, signal, transport)).state, 'unknown')
+      assert.equal(receipt(id).state, 'pending')
+      assert.equal(controller.aborted, false)
+      return mp4
+    },
+  )
+  assert.equal(result, output)
+  assert.equal(receipt(id).state, 'done')
+})
+
+test('取消和历史查询同时返回时，迟到的响应不会覆盖已完成或已取消的回执', async (t) => {
+  const ctx = mock(t)
+  for (const winner of ['done', 'cancelled']) {
+    const localRun = fresh()
+    const { id } = localRun
+    ctx.mode = 'error'
+    await assert.rejects(comfyVideo({ ...base, localRun }, signal), /中断/)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const delayed = {
+      async cancel() {
+        await gate
+        throw Error('late timeout')
+      },
+      async inspect() {
+        await gate
+        throw new RenderFailure('stale failure')
+      },
+    }
+    const late = queryLocalVideo({ id, action: 'fetch' }, signal, delayed)
+    const staleCancel = queryLocalVideo({ id, action: 'cancel' }, signal, delayed)
+    const slowStatus = queryLocalVideo({ id }, signal, {
+      ...delayed,
+      async inspect() {
+        await gate
+        return 'pending'
+      },
+    })
+    if (winner === 'done') {
+      ctx.mode = 'done'
+      assert.equal((await localVideoStatus({ id, action: 'fetch' })).video, output)
+    } else {
+      assert.equal((await localVideoStatus({ id, action: 'cancel' })).state, 'cancelled')
+    }
+    release()
+    assert.equal((await late).state, winner)
+    assert.equal((await staleCancel).state, winner)
+    assert.equal((await slowStatus).state, winner)
+    assert.equal(receipt(id).state, winner)
+    assert.equal((await late).video, winner === 'done' ? output : undefined)
+  }
 })
 
 test('S2V stores only fingerprints for voice controls and records the applied LoRA in its workflow', async (t) => {

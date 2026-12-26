@@ -4,6 +4,33 @@ import { defaultVideoAgent } from './media.ts'
 
 export const ratios = ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16']
 export const portraits = ['单人物立绘', '特写 + 三视图', '特写 + 无头三视图']
+export const episodeMinuteRange = { min: 0.5, max: 30 } as const
+export const episodeMinutePresets = [0.5, 1, 2, 3, 5, 10] as const
+
+export function validEpisodeMinutes(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value >= episodeMinuteRange.min &&
+    value <= episodeMinuteRange.max &&
+    Math.abs(value * 10 - Math.round(value * 10)) < 1e-9
+  )
+}
+
+export function parseEpisodeMinutes(raw: string): number | undefined | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  const value = Number(trimmed)
+  return validEpisodeMinutes(value) ? +value.toFixed(1) : null
+}
+
+export function episodeTargetSeconds(minutes?: number): number | undefined {
+  return validEpisodeMinutes(minutes) ? Math.round(minutes * 60) : undefined
+}
+
+export function formatEpisodeMinutes(minutes?: number): string {
+  return validEpisodeMinutes(minutes) ? `${+minutes.toFixed(1)} 分钟` : ''
+}
 export const labels: Record<Provider, string> = {
   codex: 'Codex',
   antigravity: 'Antigravity',
@@ -89,11 +116,15 @@ export function makeProject(
   fields: Pick<
     Project,
     'title' | 'prompt' | 'audience' | 'agents' | 'style' | 'ratio' | 'references' | 'episodes'
-  >,
+  > &
+    Partial<Pick<Project, 'episodeMinutes' | 'audioPlan'>>,
 ): Project {
+  const { episodeMinutes, audioPlan, ...rest } = fields
   const project: Project = {
     mediaAgents: { image: { provider: 'demo' }, video: defaultVideoAgent() },
-    ...fields,
+    ...rest,
+    ...(validEpisodeMinutes(episodeMinutes) ? { episodeMinutes: +episodeMinutes.toFixed(1) } : {}),
+    ...(audioPlan ? { audioPlan } : {}),
     id: crypto.randomUUID(),
     updated: Date.now(),
     memory: '',

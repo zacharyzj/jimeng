@@ -5,6 +5,7 @@ import { mediaRefs } from './generate.ts'
 import { readDataURL } from './importFiles.ts'
 import { acceptsMediaModel, comfyImageModels, mediaAgent } from './media.ts'
 import { videoContext } from './shotDesign.ts'
+import { sharedScene } from './sceneContinuity.ts'
 import type { Asset, Project, Reference, Shot } from './types.ts'
 
 const roles = { character: '角色', scene: '场景', prop: '道具' }
@@ -63,7 +64,11 @@ export async function drawStoryFrame(
       refs.push({ type: 'image', name: '镜头首帧', data: shot.firstFrame })
       hints.push('图1为本镜首帧。保持脸型、衣着、光线和空间方位连贯，按分镜推进动作与景别，不照抄起始姿势。')
     }
-    for (const asset of frameReferences(visible, designs)) {
+    const shared = sharedScene(p, visible)
+    const candidates = frameReferences(visible, designs, shared)
+    // With the start pose already supplied the remaining slot anchors the set.
+    if (shared && refs.length) candidates.sort((a, b) => Number(b.kind === 'scene') - Number(a.kind === 'scene'))
+    for (const asset of candidates) {
       if (refs.length === 2) break
       if (!imageData(asset.image) || refs.some((r) => r.data === asset.image)) continue
       refs.push({ type: 'image', name: asset.name, data: asset.image })

@@ -139,6 +139,29 @@ test('仅新工程模式只共享通过 MCP 创建的项目，重复创建不复
   assert.deepEqual(await reopened.call('create_project', args), first)
 })
 
+test('按集和单镜读取资产时包括全剧通用项，不暴露图片数据或其他集专用项', async () => {
+  const { a, queue } = setup()
+  a.assets = [[], [1], [2]].map((episodes, i) => ({
+    id: String(i),
+    kind: 'scene',
+    name: ['全剧', '第一集', '第二集'][i],
+    description: '',
+    variant: '',
+    image: 'data:image/jpeg;base64,YQ==',
+    episodes,
+  }))
+  for (const shot of [1, undefined]) {
+    const result = (await queue.call('get_project', { projectId: a.id, episode: 1, shot })) as {
+      assets: { name: string }[]
+    }
+    assert.deepEqual(
+      result.assets.map((asset) => asset.name),
+      ['全剧', '第一集'],
+    )
+    assert.doesNotMatch(JSON.stringify(result), /data:image/)
+  }
+})
+
 test('并发提交和重启后重发同一 requestId 仅执行一次，参数冲突拒绝，隐藏任务指令', async () => {
   const hold = gate()
   let calls = 0
@@ -196,6 +219,7 @@ test('暂停在检查点生效，项目与标记共同落盘，意外退出重�
   await finish(queue, job.jobId, 'paused')
   assert.deepEqual(done, [1])
   assert.equal(projects.get(a.id)?.title, '已完成第一镜')
+  await queue.call('update_project', { projectId: a.id, title: '续作版' })
   const saved = ledgers.get(a.id)!.jobs[0]
   assert.equal(saved.base, projects.get(a.id)?.updated)
   assert.equal(saved.keys.length, 1)
@@ -208,6 +232,7 @@ test('暂停在检查点生效，项目与标记共同落盘，意外退出重�
   await restarted.call('resume_job', { jobId: job.jobId })
   await finish(restarted, job.jobId, 'completed')
   assert.deepEqual(done, [1, 2])
+  assert.equal(projects.get(a.id)?.title, '续作版')
 })
 
 test('失败后不自动重试，重发返回原状态，显式续作只运行未完成项且不会泄露密钥', async () => {
@@ -269,6 +294,152 @@ test('跨项目的任务串行运行，排队项可暂停且不阻塞下一项',
   assert.equal(peak, 1)
 })
 
+test('只允许排队任务提前一位或置顶，不打断当前工作，不改变其余顺序', async () => {
+  const hold = gate()
+  const order: string[] = []
+  const { a, b, queue, args } = setup(async (p, ctx) => {
+    order.push(ctx.request.requestId)
+    await hold.promise
+    return p
+  })
+  const enqueue = async (requestId: string, projectId = a.id) =>
+    (await queue.call('generate_audio', { ...args, requestId, projectId })) as JobView
+  const running = await enqueue('first')
+  const paused = await enqueue('paused')
+  await queue.call('pause_job', { jobId: paused.jobId })
+  await enqueue('a')
+  await enqueue('b', b.id)
+  const c = await enqueue('c')
+  const d = await enqueue('d', b.id)
+  await assert.rejects(queue.moveQueued(running.jobId), /排队/)
+  await assert.rejects(queue.moveQueued(paused.jobId), /排队/)
+  await assert.rejects(queue.moveQueued('missing'), /排队/)
+  await queue.moveQueued(c.jobId, 'up')
+  await queue.moveQueued(d.jobId, 'top')
+  assert.deepEqual(order, ['first'])
+  assert.deepEqual(
+    queue.jobs.filter((j) => j.state === 'queued').map((j) => j.request.requestId),
+    ['d', 'a', 'c', 'b'],
+  )
+  hold.open()
+  await finish(queue, c.jobId, 'completed')
+  await finish(queue, d.jobId, 'completed')
+  assert.deepEqual(order, ['first', 'd', 'a', 'c', 'b'])
+  await assert.rejects(queue.moveQueued(d.jobId), /排队/)
+})
+
+test('等待 GPU 时暂停会取消等待，即使刚好拿到资源也不会提交；恢复后只执行一次', async () => {
+  const hold = gate()
+  const entered = gate()
+  let calls = 0
+  const { queue, args, host } = setup(async (p) => {
+    calls++
+    return p
+  })
+  let waiting: AbortSignal | undefined
+  host.withGpu = async (id, signal, work) => {
+    assert.equal(id, args.projectId)
+    waiting = signal
+    entered.open()
+    await hold.promise
+    return work()
+  }
+  const job = (await queue.call('generate_video', args)) as JobView
+  await entered.promise
+  await queue.call('pause_job', { jobId: job.jobId })
+  assert.equal(waiting?.aborted, true)
+  hold.open()
+  await finish(queue, job.jobId, 'paused')
+  assert.equal(calls, 0)
+  await queue.call('resume_job', { jobId: job.jobId })
+  await finish(queue, job.jobId, 'completed')
+  assert.equal(calls, 1)
+})
+
+test('GPU 包装仅用于本机制作阶段，已开始的工作仍等检查点再暂停', async () => {
+  const hold = gate()
+  const entered = gate()
+  const order: string[] = []
+  let reserved = false
+  const { queue, args, host } = setup(async (p, ctx) => {
+    order.push(ctx.request.action + (reserved ? ' gpu' : ''))
+    if (ctx.request.action === 'generate_assets' && !ctx.done('first')) {
+      entered.open()
+      await hold.promise
+      ctx.signal.throwIfAborted()
+      await ctx.checkpoint(p, 'first', '第一张')
+    }
+    return p
+  })
+  host.withGpu = async (_id, _signal, work) => {
+    reserved = true
+    try {
+      return await work()
+    } finally {
+      reserved = false
+    }
+  }
+  const job = (await queue.call('auto_direct', args)) as JobView
+  await entered.promise
+  await queue.call('pause_job', { jobId: job.jobId })
+  hold.open()
+  const paused = await finish(queue, job.jobId, 'paused')
+  assert.equal(reserved, false)
+  assert.deepEqual(paused.keys, ['generate_assets:first'])
+  await queue.call('resume_job', { jobId: job.jobId })
+  await finish(queue, job.jobId, 'completed')
+  assert.deepEqual(order, [
+    'generate_assets gpu',
+    'generate_assets gpu',
+    'generate_video gpu',
+    'generate_audio',
+    'export_episode',
+  ])
+})
+
+test('暂停后多次更改项目名可以继续，保留检查点', async () => {
+  const hold = gate()
+  const entered = gate()
+  const completed: string[] = []
+  const { queue, args, host, a } = setup(async (p, ctx) => {
+    if (!ctx.done('first')) {
+      entered.open()
+      await hold.promise
+      completed.push(p.title)
+      await ctx.checkpoint(p, 'first', '第一镜')
+    }
+    completed.push(p.title)
+    return p
+  })
+  const job = (await queue.call('generate_video', args)) as JobView
+  await entered.promise
+  const lookup = { jobId: job.jobId }
+  await queue.call('pause_job', lookup)
+  hold.open()
+  await finish(queue, job.jobId, 'paused')
+  const rename = { projectId: a.id, title: '改名后' }
+  await queue.call('update_project', rename)
+  await queue.call('update_project', { ...rename, title: '改名两次后' })
+  await queue.call('resume_job', lookup)
+  await finish(queue, job.jobId, 'completed')
+  assert.deepEqual(completed, [a.title, '改名两次后'])
+  assert.equal(host.projects().find((p) => p.id === a.id)?.title, '改名两次后')
+})
+
+test('改变其他输入后再改名仍拒绝原任务续作', async () => {
+  const { queue, args, host, a } = setup(async () => {
+    throw Error('未完成')
+  })
+  const job = (await queue.call('generate_video', args)) as JobView
+  await finish(queue, job.jobId, 'blocked')
+  await queue.call('update_project', { projectId: a.id, title: '同时改画幅', ratio: '16:9' })
+  await queue.call('update_project', { projectId: a.id, title: '再次改名' })
+  const restarted = new WorkflowQueue(host)
+  restarted.configure(write)
+  await assert.rejects(restarted.call('resume_job', { jobId: job.jobId }), /更改/)
+  await assert.rejects(queue.call('resume_job', { jobId: job.jobId }), /更改/)
+})
+
 test('项目更新后拒绝用旧结果覆盖或续跑，编辑中禁止新任务', async () => {
   const hold = gate(),
     entered = gate()
@@ -327,4 +498,189 @@ test('自动导演遇到明确不通过的镜头中止导出，保留前面各�
   assert.ok(actions.includes('generate_video'))
   assert.ok(!actions.includes('export_episode'))
   assert.match((await status(queue, job.jobId)).error!, /未通过|拒绝/)
+})
+
+test('MCP create_project 持久化每集目标时长，并在列表、详情与计划中返回目标与当前总秒数', async () => {
+  const { queue, projects } = setup()
+  queue.configure({ ...write, scope: 'new' })
+  const created = (await queue.call('create_project', {
+    title: '第 404 号柜',
+    idea: '地铁末班车后的失物招领处',
+    episodes: 10,
+    episodeMinutes: 3,
+    style: presets[3].name,
+    requestId: 'locker-404',
+  })) as { projectId: string; episodeMinutes: number; targetSeconds: number }
+  assert.equal(created.episodeMinutes, 3)
+  assert.equal(created.targetSeconds, 180)
+  assert.equal(projects.get(created.projectId)?.episodeMinutes, 3)
+  await assert.rejects(
+    queue.call('create_project', {
+      title: '第 404 号柜',
+      idea: '地铁末班车后的失物招领处',
+      episodes: 10,
+      episodeMinutes: 5,
+      style: presets[3].name,
+      requestId: 'locker-404',
+    }),
+    /requestId/,
+  )
+  const detail = (await queue.call('get_project', { projectId: created.projectId })) as {
+    episodeMinutes: number
+    targetSeconds: number
+    chapters: { seconds: number }[]
+  }
+  assert.equal(detail.episodeMinutes, 3)
+  assert.equal(detail.targetSeconds, 180)
+  assert.equal(detail.chapters.length, 10)
+  assert.equal(detail.chapters[0].seconds, 0)
+  const plan = (await queue.call('plan_episode', { projectId: created.projectId, episode: 1 })) as {
+    episodeMinutes: number
+    targetSeconds: number
+    currentSeconds: number
+  }
+  assert.equal(plan.episodeMinutes, 3)
+  assert.equal(plan.targetSeconds, 180)
+  assert.equal(plan.currentSeconds, 0)
+})
+
+test('MCP 状态查询、启动本机服务、取消待找回任务以及修改工程与分镜均遵守权限与防丢片规则', async () => {
+  const { queue, host, a, projects } = setup()
+  let started: string[] = []
+  host.refreshConnections = async () =>
+    ({
+      providers: { antigravity: { ready: true, detail: 'ok' } },
+      media: {
+        frameInspector: true,
+        antigravityImage: true,
+        codexImage: false,
+        comfyui: {
+          ready: true,
+          port: 8188,
+          canStart: false,
+          canStartH3: true,
+          detail: '本机端口 8188',
+          videos: { 'minimax-h3-i2v-int8': { ready: true, port: 8191, detail: 'H3 就绪' } },
+        },
+      },
+    }) as never
+  host.startLocalService = async (service) => {
+    started.push(service)
+    return host.refreshConnections!()
+  }
+  host.cancelPending = async () => ({ state: 'done', detail: '已完成' })
+
+  // Read-only allows get_studio_status, blocks writes.
+  queue.configure({ ...disabledAccess, scope: a.id })
+  const st = (await queue.call('get_studio_status', {})) as {
+    media: { frameInspector: boolean; comfyui: { port: number; canStartH3: boolean } }
+  }
+  assert.equal(st.media.frameInspector, true)
+  assert.equal(st.media.comfyui.port, 8188)
+  assert.equal(st.media.comfyui.canStartH3, true)
+  await assert.rejects(queue.call('start_local_service', { service: 'h3' }), /只读/)
+  await assert.rejects(queue.call('cancel_pending_video', { projectId: a.id, episode: 1, shot: 1 }), /只读/)
+  await assert.rejects(queue.call('update_project', { projectId: a.id, title: '新标题' }), /只读/)
+  await assert.rejects(queue.call('update_shot', { projectId: a.id, episode: 1, shot: 1, seconds: 4 }), /只读/)
+
+  // Write permission enables service startup, pending recovery guard, and metadata updates.
+  queue.configure({ ...write, scope: a.id })
+  const svc = (await queue.call('start_local_service', { service: 'h3' })) as { ready: boolean }
+  assert.equal(svc.ready, true)
+  assert.deepEqual(started, ['h3'])
+
+  // Inject a pendingRun onto shot 1: when receipt is already done, cancel_pending_video must NOT clear it!
+  const withPending = structuredClone(projects.get(a.id)!)
+  withPending.episodes[0].shots[0].pendingRun = {
+    id: '00000000-0000-0000-0000-000000000001',
+    seed: 1,
+    model: 'minimax-h3-i2v-int8',
+    resolution: '576p',
+    prompt: 'test',
+    created: Date.now(),
+    attempt: 0,
+    inputKey: 'k',
+    vision: false,
+    director: 'demo',
+    autoTiming: false,
+    performance: { duration: 3, lines: [], speech: [], cues: [] } as never,
+    dialogue: '',
+    ratio: '9:16',
+    seconds: 3,
+  }
+  projects.set(a.id, withPending)
+  await assert.rejects(
+    queue.call('update_shot', { projectId: a.id, episode: 1, shot: 1, seconds: 4 }),
+    /待找回/,
+  )
+  const kept = (await queue.call('cancel_pending_video', { projectId: a.id, episode: 1, shot: 1 })) as {
+    cleared: boolean
+    state: string
+  }
+  assert.equal(kept.cleared, false)
+  assert.equal(kept.state, 'done')
+  assert.ok(projects.get(a.id)!.episodes[0].shots[0].pendingRun)
+
+  const target = { projectId: a.id, episode: 1, shot: 1 }
+  for (const state of ['unknown', 'pending']) {
+    host.cancelPending = async () => ({ state, detail: state })
+    const result = (await queue.call('cancel_pending_video', target)) as { cleared: boolean }
+    assert.equal(result.cleared, false)
+    assert.ok(projects.get(a.id)!.episodes[0].shots[0].pendingRun)
+  }
+  host.cancelPending = async () => {
+    throw Error('超时')
+  }
+  await assert.rejects(queue.call('cancel_pending_video', target), /超时/)
+  assert.ok(projects.get(a.id)!.episodes[0].shots[0].pendingRun)
+  host.cancelPending = undefined
+  await assert.rejects(queue.call('cancel_pending_video', target), /保留/)
+
+  // An unrelated edit completed while the renderer was confirming cancellation.
+  host.cancelPending = async () => {
+    const p = projects.get(a.id)!
+    projects.set(a.id, { ...p, title: '手动改名', updated: p.updated + 1 })
+    return { state: 'cancelled', detail: '已取消' }
+  }
+  const cleared = (await queue.call('cancel_pending_video', target)) as { cleared: boolean }
+  assert.equal(cleared.cleared, true)
+  assert.equal(projects.get(a.id)!.title, '手动改名')
+  assert.equal(projects.get(a.id)!.episodes[0].shots[0].pendingRun, undefined)
+
+  // update_project & update_shot persist cleanly and mark outdated flags on existing media.
+  const proj = (await queue.call('update_project', {
+    projectId: a.id,
+    title: '森之小餐厅',
+    episodeMinutes: 2.6,
+  })) as { title: string; episodeMinutes: number }
+  assert.equal(proj.title, '森之小餐厅')
+  assert.equal(proj.episodeMinutes, 2.6)
+
+  const shotOut = (await queue.call('update_shot', {
+    projectId: a.id,
+    episode: 1,
+    shot: 1,
+    camera: '中景，平视固定',
+    description: '芽衣缓步入林',
+    seconds: 4,
+    tier: 'premium',
+    beatCue: '0.6s 落拍',
+    transition: '平滑硬切',
+  })) as { seconds: number; tier: string; framesOutdated: boolean; videoOutdated: boolean }
+  assert.equal(shotOut.seconds, 4)
+  assert.equal(shotOut.tier, 'premium')
+  assert.equal(shotOut.framesOutdated, true)
+  assert.equal(shotOut.videoOutdated, true)
+
+  // Never clear a different receipt attached to the same shot in the meantime.
+  projects.set(a.id, withPending)
+  const replacement = structuredClone(withPending)
+  replacement.episodes[0].shots[0].pendingRun!.id = '00000000-0000-0000-0000-000000000002'
+  replacement.updated++
+  host.cancelPending = async () => {
+    projects.set(a.id, replacement)
+    return { state: 'cancelled', detail: '已取消' }
+  }
+  await assert.rejects(queue.call('cancel_pending_video', target), /更改/)
+  assert.equal(projects.get(a.id), replacement)
 })

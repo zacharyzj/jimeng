@@ -36,10 +36,11 @@ export async function callDesktop(name: string, args: Record<string, unknown>, s
   } catch {
     throw Error(unavailable)
   }
+  const waitMs = name === 'start_local_service' ? 185000 : 18000
   const reply = await fetch('http://127.0.0.1:' + conn.port + '/automation/command', {
     method: 'POST',
     redirect: 'error',
-    signal: AbortSignal.any([signal, AbortSignal.timeout(18000)]),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(waitMs)]),
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + conn.token },
     body: JSON.stringify({ name, args: validateCall(name, args) }),
   }).catch((e) => {
@@ -80,8 +81,9 @@ export function automationBridge(port: number, desktop: boolean) {
     if (pending.size >= 24) throw Error('请求过多，请稍后重试。')
     if (typeof data.name !== 'string') throw Error('工具名不合法。')
     const packet = { id: randomUUID(), name: data.name, args: validateCall(data.name, data.args) }
+    const waitMs = data.name === 'start_local_service' ? 180000 : 15000
     return new Promise((resolve) => {
-      const timer = setTimeout(() => settle({ error: timeout }), 15000)
+      const timer = setTimeout(() => settle({ error: timeout }), waitMs)
       function settle(result: unknown) {
         clearTimeout(timer)
         pending.delete(packet.id)
@@ -90,6 +92,13 @@ export function automationBridge(port: number, desktop: boolean) {
       pending.set(packet.id, { packet, sent: false, settle })
       wake?.()
     })
+  }
+  function serverConfig() {
+    return {
+      command: process.execPath,
+      args: [...(isSea() ? [] : [fileURLToPath(new URL('./index.ts', import.meta.url))]), '--mcp'],
+      env: { MUXU_AUTOMATION_DIR: directory },
+    }
   }
   async function ui(data: Record<string, unknown>, signal: AbortSignal) {
     if (!enabled) throw Error(unavailable)
@@ -108,11 +117,7 @@ export function automationBridge(port: number, desktop: boolean) {
         throw Error(unavailable)
       }
       await rename(tmp, session)
-      return {
-        command: process.execPath,
-        args: [...(isSea() ? [] : [fileURLToPath(new URL('./index.ts', import.meta.url))]), '--mcp'],
-        env: { MUXU_AUTOMATION_DIR: directory },
-      }
+      return serverConfig()
     }
     if (!owner || client !== owner) throw Error(unavailable)
     if (data.op === 'disconnect') {
@@ -173,5 +178,5 @@ export function automationBridge(port: number, desktop: boolean) {
       await unlink(tmp).catch(() => {})
     }
   }
-  return { enabled, authorized, command, ui, saveExport }
+  return { enabled, authorized, command, ui, saveExport, serverConfig }
 }

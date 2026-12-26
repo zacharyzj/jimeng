@@ -155,7 +155,7 @@ internal static class Acceptance
         await web.ExecuteScriptAsync(@"window.fillTestText=(el,text)=>{
             Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,text);
             el.dispatchEvent(new Event('input',{bubbles:true}));
-        }; document.querySelector('.writing-tabs button:last-child').click()");
+        }; Array.from(document.querySelectorAll('.writing-tabs button')).find(b=>b.textContent.includes('上传剧本')).click()");
         await Check(web, "document.querySelector('.composer .drop .btn:last-child')");
         await web.ExecuteScriptAsync("document.querySelector('.composer .drop .btn:last-child').click()");
         await Check(web, "document.querySelector('[aria-label=剧本原文]')");

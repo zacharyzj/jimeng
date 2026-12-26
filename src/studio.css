@@ -569,3 +569,71 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+.audio-workbench {
+  display: grid;
+  gap: 14px;
+  padding: 14px 0 6px;
+}
+.audio-summary {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--bg);
+  border: 1px solid #ffffff16;
+}
+.audio-summary strong {
+  display: block;
+  font-size: 14px;
+}
+.audio-preview {
+  width: 100%;
+  height: 36px;
+}
+.audio-sections {
+  gap: 6px;
+}
+.audio-section-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: #ffffff10;
+  color: var(--muted);
+}
+.audio-section-pill.energy-high {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--text);
+}
+.audio-section-pill.energy-medium {
+  background: #ffffff18;
+  color: var(--text);
+}
+.audio-inputs {
+  display: grid;
+  gap: 10px;
+}
+.audio-inputs label {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.audio-inputs textarea {
+  width: 100%;
+  resize: vertical;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #ffffff18;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
+}
+.audio-script-bar {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  background: #ffffff08;
+  border: 1px solid #ffffff14;
+}

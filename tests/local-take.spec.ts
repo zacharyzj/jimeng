@@ -230,6 +230,29 @@ test('本机断联后刷新，从已提交的任务找回原视频，工程写�
   expect(requests).toHaveLength(1)
 })
 
+test('取消原任务断联时仍保留编号，取消途中完成的成片可直接找回', async ({ page }) => {
+  const { requests, button, click, complete, beforeAck } = await studio(page, true)
+  const id = requests[0].localRun.id
+  await expect(button('放弃原任务')).toBeVisible()
+  let attempts = 0
+  await page.route('**/api/local-video-status', (route) => {
+    if (route.request().postDataJSON().action !== 'cancel') return route.fallback()
+    if (++attempts === 1) return route.abort('connectionreset')
+    complete()
+    return route.fallback()
+  })
+  await click('放弃原任务')
+  await expect(page.getByText(/未能确认取消结果/)).toBeVisible()
+  expect((await stored(page)).pending?.id).toBe(id)
+  await click('放弃原任务')
+  await expect(button('找回并复核')).toBeEnabled()
+  expect((await stored(page)).pending?.id).toBe(id)
+  await click('找回并复核')
+  await expect.poll(() => beforeAck.length).toBe(1)
+  expect(beforeAck[0].take).toBe(id)
+  expect(requests).toHaveLength(1)
+})
+
 test('导演连续两次判定动作失败，原镜头只用同一种子和首帧返工一次', async ({ page }) => {
   const { requests, beforePost, beforeAck, checks, count, button } = await studio(page, false)
   await expect.poll(() => beforeAck.length, { timeout: 35000 }).toBe(2)

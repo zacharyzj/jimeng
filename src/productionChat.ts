@@ -1,4 +1,7 @@
+import { audioPromptContext, formatTimecode, shotAudioCueInfo } from './audioVideo.ts'
 import { usesLocalVideo } from './media.ts'
+import { episodeTargetSeconds, formatEpisodeMinutes } from './project.ts'
+import { startAt } from './sound.ts'
 import { simpleSceneRules } from './simpleScenes.ts'
 import { defaultVideoPrompt } from './skills.ts'
 import { tierRules, tierSuggestion } from './storyboardTier.ts'
@@ -7,6 +10,8 @@ import type { ProductionChange, ProductionTarget, Project, Shot } from './types.
 const shotFields = {
   camera: '景别与运镜',
   expectation: '预期效果与衔接',
+  transition: '转场',
+  beatCue: '踩点节奏',
   voiceDirection: '语气与重音',
   intonation: '音调',
   description: '画面与动作',
@@ -63,29 +68,61 @@ export function productionBrief(p: Project, t: ProductionTarget): string {
   const selected = position(episode.shots, t.shot)
   const video = t.kind === 'video'
   const example = '格式 {"reply":"答复","edits":[{"shot":' + (selected ?? 1)
-  const shots = episode.shots.map((s, i) => ({
-    shot: i + 1,
-    scene: s.scene,
-    characters: s.characters,
-    camera: s.camera,
-    description: s.description,
-    expectation: s.expectation,
-    voiceDirection: s.voiceDirection,
-    intonation: s.intonation,
-    dialogue: s.dialogue,
-    seconds: s.seconds,
-    directorTier: video ? undefined : s.directorTier,
-    tierReason: video ? undefined : s.tierReason,
-    videoPrompt: video ? shotText(s, 'videoPrompt') : undefined,
-    hasFirstFrame: !!s.firstFrame,
-    hasVideo: !!s.video,
-  }))
+  const shots = episode.shots.map((s, i) => {
+    const start = startAt(episode.shots, i)
+    const audioWindow = p.audioPlan ? shotAudioCueInfo(p.audioPlan, start, s.seconds) : undefined
+    return {
+      shot: i + 1,
+      scene: s.scene,
+      characters: s.characters,
+      camera: s.camera,
+      description: s.description,
+      expectation: s.expectation,
+      ...(s.transition ? { transition: s.transition } : {}),
+      ...(s.beatCue ? { beatCue: s.beatCue } : {}),
+      ...(audioWindow
+        ? {
+            audioWindow: `${formatTimecode(start)}–${formatTimecode(start + s.seconds)}`,
+            audioHits: audioWindow.hits.map((h) => `+${h.offset}s`),
+            ...(audioWindow.lyrics.length ? { lyrics: audioWindow.lyrics } : {}),
+          }
+        : {}),
+      voiceDirection: s.voiceDirection,
+      intonation: s.intonation,
+      dialogue: s.dialogue,
+      seconds: s.seconds,
+      directorTier: video ? undefined : s.directorTier,
+      tierReason: video ? undefined : s.tierReason,
+      videoPrompt: video ? shotText(s, 'videoPrompt') : undefined,
+      hasFirstFrame: !!s.firstFrame,
+      hasVideo: !!s.video,
+    }
+  })
+  const targetSeconds = p.audioPlan ? Math.round(p.audioPlan.duration) : episodeTargetSeconds(p.episodeMinutes)
+  const currentSeconds = episode.shots.reduce((n, s) => n + s.seconds, 0)
   return [
     video
       ? '你是视频导演，结合前后镜头改进视频生成提示词。videoPrompt 替代原画面和运镜，须同时包含动作、构图和镜头运动。不改分镜。'
       : '你是分镜导演，结合本集剧本和前后镜头调整分镜。沿用角色和场景名称。时长为 3 到 ' +
         durationLimit(p) +
-        ' 的整数秒，空镜人物为 []，无对白用空字符串。',
+        ' 的整数秒，空镜人物为 []，无对白用空字符串。' +
+        (p.audioPlan
+          ? '本项目为音频驱动成片（总长约 ' +
+            targetSeconds +
+            ' 秒，约 ' +
+            p.audioPlan.bpm +
+            ' BPM），当前分镜合计 ' +
+            currentSeconds +
+            ' 秒，可一并调整 transition（转场）和 beatCue（踩点节奏）。'
+          : targetSeconds
+            ? '本集目标总时长约 ' +
+              formatEpisodeMinutes(p.episodeMinutes) +
+              '（约 ' +
+              targetSeconds +
+              ' 秒），当前合计 ' +
+              currentSeconds +
+              ' 秒。'
+            : ''),
     '第 ' + t.episode + ' 集，' + (selected ? '只允许修改镜头 ' + selected + '。' : '可讨论本集全部镜头。'),
     ...simpleSceneRules(p, video ? 'video' : 'shotReview'),
     rules,
@@ -93,9 +130,17 @@ export function productionBrief(p: Project, t: ProductionTarget): string {
     example +
       (video
         ? ',"videoPrompt":"新视频提示词"}]}'
-        : ',"camera":"运镜","description":"画面和动作","expectation":"可检查的结果与切点","voiceDirection":"语气、重音和停顿","intonation":"自然、上扬、下落、先扬后落、先降后扬之一","scene":"地点","characters":["姓名"],"dialogue":"对白","seconds":4,"directorTier":"standard","tierReason":"日常对话，以交代信息为主"}]}'),
+        : ',"camera":"运镜","description":"画面和动作","expectation":"可检查的结果与切点","transition":"转场方式","beatCue":"镜内踩点节奏","voiceDirection":"语气、重音和停顿","intonation":"自然、上扬、下落、先扬后落、先降后扬之一","scene":"地点","characters":["姓名"],"dialogue":"对白","seconds":4,"directorTier":"standard","tierReason":"日常对话，以交代信息为主"}]}'),
     '本集资料 ' +
-      JSON.stringify({ title: episode.title, outline: episode.outline, body: episode.body, assets, shots }),
+      JSON.stringify({
+        title: episode.title,
+        outline: episode.outline,
+        body: episode.body,
+        ...(targetSeconds ? { targetSeconds, currentSeconds } : {}),
+        ...(p.audioPlan ? { audioPlan: audioPromptContext(p.audioPlan, durationLimit(p)) } : {}),
+        assets,
+        shots,
+      }),
   ].join('\n')
 }
 
@@ -118,7 +163,10 @@ function newShotText(p: Project, field: ShotField, value: unknown) {
   }
   if (field === 'intonation' && !['', '自然', '上扬', '下落', '先扬后落', '先降后扬'].includes(String(value)))
     throw Error('请指定有效音调。')
-  return newText(value, ['dialogue', 'expectation', 'voiceDirection', 'intonation'].includes(field))
+  return newText(
+    value,
+    ['dialogue', 'expectation', 'transition', 'beatCue', 'voiceDirection', 'intonation'].includes(field),
+  )
 }
 
 export function parseProductionEdits(p: Project, t: ProductionTarget, edits: unknown[]): ProductionChange[] {

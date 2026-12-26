@@ -167,6 +167,21 @@
 .brief-settings input[type='range'] {
   flex: 1;
 }
+.brief-duration {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 6px;
+}
+.brief-duration input[type='number'] {
+  width: 6.5em;
+}
+.brief-presets {
+  gap: 6px;
+}
+.brief-presets .soft.active {
+  border-color: var(--ink);
+  color: var(--ink);
+}
 @media (max-width: 760px) {
   .agent-head {
     display: none;

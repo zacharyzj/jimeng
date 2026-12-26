@@ -188,6 +188,48 @@ test('a persisted local receipt recovers an interrupted render without resubmiss
   assert.equal(calls.length,3)
 })
 
+test('本机视频在保存后暂停仍释放缓存，保存失败时保留缓存以便找回', async (t) => {
+  const native = globalThis.fetch
+  const calls: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.startsWith('data:')) return native(url)
+    if (url === '/api/video') {
+      calls.push('submit')
+      return Response.json({ value: 'data:video/mp4;base64,AAAA' })
+    }
+    assert.equal(url, '/api/local-video-status')
+    const { action } = JSON.parse(String(init.body))
+    calls.push(action)
+    return Response.json({ value: { state: 'done', video: 'data:video/mp4;base64,AAAA' } })
+  })
+  const p = project()
+  const { ctx, saved } = context(p, 'generate_video', { shot: 1 })
+  const failure = Error('write failed')
+  await assert.rejects(
+    runSteps(p, {
+      ...ctx,
+      async checkpoint() {
+        throw failure
+      },
+    }),
+    (e) => e === failure,
+  )
+  assert.deepEqual(calls, ['submit', 'status'])
+  const paused = Error('pause')
+  await assert.rejects(
+    runSteps(saved[0], {
+      ...ctx,
+      async checkpoint(...args) {
+        await ctx.checkpoint(...args)
+        throw paused
+      },
+    }),
+    (e) => e === paused,
+  )
+  await runSteps(saved.at(-1)!, ctx)
+  assert.deepEqual(calls, ['submit', 'status', 'fetch', 'ack'])
+})
+
 test('repair requires a single target and explicit permission, never replaces an approved version with an unverified one',async t=>{
   const p=project()
   const prior=p.episodes[0].shots[0]

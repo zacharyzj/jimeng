@@ -1,5 +1,5 @@
 import { testVideo } from './videoFixture.ts'
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect, type Page, type Route } from '@playwright/test'
 
 const actions = ['林晚走向码头。', '林晚挥手告别。', '林晚敲响舱门。', '林晚走进船舱。']
 const script = [
@@ -136,6 +136,69 @@ test('Wan 按镜头、按集、全部生成只补空缺，每镜用 Klein 合成
   }
 })
 
+test('跨集制作时能从空镜开始预览已有视频，后续任务不切走正在查看的镜头', async ({ page }) => {
+  const { click, dialog, confirm, strip, player, videos } = await project(page, 2)
+  await strip.nth(1).click()
+  await click('生成视频')
+  await confirm(1)
+
+  let release!: () => void
+  const pending = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route(
+    '**/api/video',
+    async (route) => {
+      await pending
+      await route.fallback()
+    },
+    { times: 1 },
+  )
+  await click('批量生成视频')
+  await dialog.getByRole('button', { name: '全部生成' }).click()
+  const started = page.waitForRequest('**/api/video')
+  await click('确认生成')
+  await started
+  const episode = page.getByLabel('选择分集')
+  try {
+    await click('剪辑')
+    await episode.selectOption('1')
+    await expect(page.getByText('尚未生成镜头视频')).toBeVisible()
+    await episode.selectOption('0')
+    await expect(strip.first()).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByRole('button', { name: '导出本集' })).toBeDisabled()
+    await click('连播已生成镜头')
+    await expect(strip.nth(1)).toHaveAttribute('aria-pressed', 'true')
+    await expect(player).toHaveJSProperty('paused', false)
+  } finally {
+    release()
+  }
+  await expect(page.getByRole('button', { name: '停止', exact: true })).toHaveCount(0)
+  expect(videos()).toHaveLength(4)
+  await expect(episode).toHaveValue('0')
+  await expect(strip.nth(1)).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByRole('button', { name: '导出本集' })).toBeEnabled()
+})
+
+test('未完成整集时按剪辑顺序连播，跳过中间的空镜并在末镜停止', async ({ page }) => {
+  const { click, confirm, strip, player } = await project(page, 1)
+  await click('生成视频')
+  await confirm(1)
+  await click('添加镜头')
+  await page.getByLabel('画面与动作').fill('林晚放下手。')
+  await click('保存镜头')
+  await click('生成视频')
+  await confirm(2)
+  await click('剪辑')
+  await click('连播已生成镜头')
+  await expect(strip.first()).toHaveAttribute('aria-pressed', 'true')
+  await expect(player).toHaveJSProperty('paused', false)
+  await expect(strip.nth(2)).toHaveAttribute('aria-pressed', 'true', { timeout: 8000 })
+  await expect(player).toHaveJSProperty('paused', false)
+  await expect(page.getByRole('button', { name: '连播已生成镜头' })).toBeVisible({ timeout: 8000 })
+  await expect(page.getByRole('button', { name: '导出本集' })).toBeDisabled()
+})
+
 test('整集替换预演时保留正式片，生成失败仍能播放原片并重试', async ({ page }) => {
   test.setTimeout(90_000)
   const { calls, videos, click, confirm, strip, player, switchVideo, failNext } = await project(page, 1)
@@ -175,6 +238,62 @@ test('整集替换预演时保留正式片，生成失败仍能播放原片并�
   await expect(page.locator('.feed')).toContainText('正式片重拍失败')
   await expect(player).toHaveAttribute('src', original!)
   await expect(player).toHaveJSProperty('videoWidth', 96)
+})
+
+test('任务中心在当前镜头完成后暂停，继续只补下一镜，收起面板不打断生成', async ({ page }) => {
+  const { calls, videos, click, player } = await project(page, 1)
+  const center = page.getByRole('dialog', { name: '任务中心' })
+  const task = center.getByRole('article').filter({ hasText: '生成视频' })
+  // Hold each response until the UI has exercised the corresponding task controls.
+  const pending: Route[] = []
+  await page.route('**/api/video', (route) => {
+    pending.push(route)
+  })
+  await click('生成本集视频')
+  await click('确认生成')
+  await expect.poll(() => pending.length).toBe(1)
+  await click('任务中心')
+  await task.getByRole('button', { name: '暂停', exact: true }).click()
+  await expect(task).toContainText('暂停中')
+  await pending[0].fallback()
+  await expect(task).toContainText('已暂停')
+  await expect(task).toContainText('50%')
+  await expect(player).toHaveJSProperty('videoWidth', 96)
+  expect(pending).toHaveLength(1)
+  expect(calls.map((c) => c.path)).toEqual(['/api/image', '/api/video'])
+  await task.getByRole('button', { name: '继续', exact: true }).click()
+  await expect.poll(() => pending.length).toBe(2)
+  await click('收起任务中心')
+  await expect(center).not.toBeVisible()
+  await pending[1].fallback()
+  await expect(page.locator('html')).toHaveAttribute('data-busy', 'false')
+  await expect(page.locator('.pr')).toContainText('正式视频 2 / 2')
+  expect(videos()).toHaveLength(2)
+  expect(videos()[0].prompt).toContain(actions[0])
+  expect(videos()[1].prompt).toContain(actions[1])
+})
+
+test('跨集失败后重启，从任务中心核对原批次，只提交未完成的镜头', async ({ page }) => {
+  const { click, dialog, confirm, videos, failNext } = await project(page, 2)
+  let submitted = 0
+  await page.route('**/api/video', (route) => {
+    if (++submitted === 2) failNext('测试中断')
+    return route.fallback()
+  })
+  await click('批量生成视频')
+  await dialog.getByRole('button', { name: '全部生成' }).click()
+  await click('确认生成')
+  await expect(page.locator('.feed')).toContainText('测试中断')
+  await expect(page.locator('html')).toHaveAttribute('data-busy', 'false')
+  await page.reload()
+  await click('任务中心')
+  await click('核对重试')
+  await expect(dialog).toContainText('上次未完成的镜头')
+  await expect(dialog.locator('.vb-list input:checked')).toHaveCount(3)
+  expect(videos()).toHaveLength(2)
+  await confirm(5)
+  expect(videos().filter((v) => v.prompt.includes(actions[0]))).toHaveLength(1)
+  expect(videos()[4].prompt).toContain(actions[3])
 })
 
 test('停止一集的首个 Wan 请求后不启动后续镜头，重试复用已完成的首帧', async ({ page }) => {

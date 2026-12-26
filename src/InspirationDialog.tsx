@@ -4,7 +4,7 @@ import { api, canUse, loginPending, message } from './api.ts'
 import type { Connections } from './api.ts'
 import { inspirationPrompt, offlineInspiration, readInspiration } from './inspiration.ts'
 import type { Brief } from './inspiration.ts'
-import { labels } from './project.ts'
+import { formatEpisodeMinutes, labels } from './project.ts'
 import { providerIds, type AgentOptions, type Provider, type Style } from './types.ts'
 import { optionSummary, invalidOptions } from './agentSettings.ts'
 import { AgentSelect, Modal, RenderTime } from './ui.tsx'
@@ -89,7 +89,9 @@ export function InspirationDialog({
           <div>
             <b>{brief.style.name}</b>
             <small>
-              {brief.audience} · {brief.count} 集 · {brief.ratio}
+              {brief.audience} · {brief.count} 集
+              {brief.episodeMinutes ? ' · 每集约 ' + formatEpisodeMinutes(brief.episodeMinutes) : ''} ·{' '}
+              {brief.ratio}
               {brief.simpleScenes && ' · 简化场景'}
             </small>
           </div>
@@ -135,7 +137,9 @@ export function InspirationDialog({
                     ? '当前列表不支持已保存的编剧设置，请返回「生成设置」修改。'
                     : !ready
                       ? '请先接入 ' + labels[provider] + '，或切换到其他编剧。'
-                      : '仅发送风格名称与描述、观众、集数和画面比例' +
+                      : '仅发送风格名称与描述、观众、集数' +
+                        (brief.episodeMinutes ? '、每集时长' : '') +
+                        '和画面比例' +
                         (brief.simpleScenes ? '，并要求简化场景' : '') +
                         '。调用 ' +
                         labels[provider] +

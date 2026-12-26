@@ -80,6 +80,49 @@ test('多人重复、光照与角度独立检查，制服相似、双胞胎、�
       .issues.length,
     0,
   )
+  const animalAssets = [
+    {
+      id: 'fox',
+      kind: 'character' as const,
+      name: '琥珀',
+      variant: '主厨正装',
+      description: '拟人化优雅红狐狸，戴高厨师帽、系墨绿围裙。',
+      episodes: [1],
+    },
+    {
+      id: 'bear',
+      kind: 'character' as const,
+      name: '栗子',
+      variant: '红领结造型',
+      description: '毛茸茸的焦糖色掌心迷你小熊。',
+      episodes: [1],
+    },
+  ]
+  assert.equal(
+    frameEvidence(
+      { ...shot, camera: '中景', description: '琥珀优雅鞠躬，栗子在桌布上起舞。', characters: ['琥珀', '栗子'] },
+      sample(),
+      '576p',
+      animalAssets,
+    ).issues.length,
+    0,
+  )
+  assert.equal(
+    frameEvidence(
+      { ...shot, camera: '桌面斜俯固定近景', description: '白手套指尖捏住银质餐盖顶钮。', characters: ['芽衣'] },
+      sample(),
+      '576p',
+    ).issues.length,
+    0,
+  )
+  assert.equal(
+    frameEvidence(
+      { ...shot, camera: '中景，平视固定', description: '芽衣从画面下方沿青苔小径步步向纵深缓行。', characters: ['芽衣'] },
+      sample(),
+      '576p',
+    ).issues.length,
+    0,
+  )
 })
 
 test('按每次新证据重构，保留参考关系，只有最后一张通过', async () => {

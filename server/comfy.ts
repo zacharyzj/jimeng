@@ -53,7 +53,7 @@ async function local(port: Port, path: string, signal: AbortSignal, init: Reques
       { ...init, credentials: 'omit' },
       signal,
     )
-    if (response.ok) return response
+    if (response.ok || (response.status === 404 && path.endsWith('/cancel'))) return response
     await response.body?.cancel()
     if (path === '/prompt' && response.status === 400)
       throw new RenderFailure('ComfyUI 未接受工作流，请检查原生节点版本和模型文件。')
@@ -588,23 +588,45 @@ async function download(port: Port, filename: string, signal: AbortSignal, png: 
   return bytes
 }
 
+async function queuedJob(port: Port, job: string, signal: AbortSignal) {
+  const queue = await json(port, '/queue', signal)
+  if (!Array.isArray(queue?.queue_running) || !Array.isArray(queue?.queue_pending))
+    throw Error('本机任务队列暂时不可用。')
+  return [queue.queue_running, queue.queue_pending].some((group) =>
+    group.some((item: unknown) => Array.isArray(item) && item[1] === job),
+  )
+}
+
+async function videoFromHistory(port: Port, job: string, token: string, signal: AbortSignal) {
+  const history = await json(port, '/history/' + job, signal)
+  if (!history || typeof history !== 'object' || Array.isArray(history))
+    throw Error('本机任务历史暂时不可用。')
+  if (!Object.keys(history).length) return
+  const filename = resultFile(history[job], token, false)
+  if (!filename) throw Error('本机任务历史尚不完整。')
+  return download(port, filename, signal, false)
+}
+
 const transport: Transport = {
   async inspect({ port, job, token }, signal) {
-    const history = await json(port, '/history/' + job, signal)
-    const filename = resultFile(history?.[job], token, false)
-    if (filename) return download(port, filename, signal, false)
-    const queue = await json(port, '/queue', signal)
-    for (const group of [queue?.queue_running, queue?.queue_pending]) {
-      if (Array.isArray(group) && group.some((item) => Array.isArray(item) && item[1] === job))
-        return 'pending'
-    }
-    return 'unknown'
+    const video = await videoFromHistory(port, job, token, signal)
+    if (video) return video
+    return (await queuedJob(port, job, signal)) ? 'pending' : 'unknown'
   },
-  async cancel({ port, job }) {
+  async cancel(remote) {
+    const { port, job } = remote
     const response = await local(port, '/api/jobs/' + job + '/cancel', AbortSignal.timeout(5000), {
       method: 'POST',
     })
     await response.body?.cancel()
+    if (response.status !== 404) return
+    // A missing cancel route can also return 404. Read history last to catch
+    // jobs leaving the queue just as the cancellation request arrived.
+    const signal = AbortSignal.timeout(8000)
+    const queued = await queuedJob(port, job, signal)
+    const video = await videoFromHistory(port, job, remote.token, signal)
+    if (video) return video
+    if (queued) throw Error('原任务仍在本机队列中。')
   },
 }
 

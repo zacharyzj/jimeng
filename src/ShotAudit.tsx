@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { categories, localReview, soundEvidence, type Audit } from './directorReview.ts'
 import { labels } from './project.ts'
-import type { Episode } from './types.ts'
+import type { Episode, Project } from './types.ts'
+import { sceneVisits } from './sceneContinuity.ts'
 import type { TimingReport, TimingScore } from './sound.ts'
 import { deliveries } from './performance.ts'
 
@@ -109,7 +110,31 @@ function TrackCheck({ episode, index }: { episode: Episode; index: number }) {
   )
 }
 
-export function ShotAudit({ episode, index }: { episode: Episode; index: number }) {
+type ShotContext = { project: Project; episode: Episode; index: number }
+
+function SceneCheck({ project, episode, index }: ShotContext) {
+  const { asset, plan } = sceneVisits(project, episode)[index]
+  if (!plan) return null
+  return (
+    <>
+      <strong>同场空间核对 · {asset?.name || episode.shots[index].scene}</strong>
+      {plan.reference === 'available' && asset?.image?.startsWith('data:image/') ? (
+        <img src={asset.image} alt="同场全景参考" style={{ width: '100%', maxHeight: 220, objectFit: 'contain' }} />
+      ) : (
+        <small className="warn">
+          {plan.reference === 'outdated' ? '场景图已过期' : '缺少可用的场景全景图'}，请先在场景资产中补齐，空间关系待核验。
+        </small>
+      )}
+      <small>{plan.layout || '待补充基准机位、地标位置、出入口和通行路线。'}</small>
+      {plan.previous && (
+        <small>上次同场为第 {plan.previous} 镜。{plan.previousEnd || '请回看镜尾的站位和道具状态。'}</small>
+      )}
+      <small>换机位先核对地标与朝向，再对照镜尾和本镜首、中、尾的走位、视线与道具状态。反打允许画面左右互换。</small>
+    </>
+  )
+}
+
+export function ShotAudit({ project, episode, index }: ShotContext) {
   const [open, toggle] = useState(false)
   const shot = episode.shots[index]
   const review = shot.audit ?? localReview(episode, index)
@@ -129,6 +154,7 @@ export function ShotAudit({ episode, index }: { episode: Episode; index: number 
       </summary>
       {open && (
         <div>
+          <SceneCheck project={project} episode={episode} index={index} />
           <AuditLines audit={review} title="分镜审查" />
           {review.delivery && <small>导演建议语气 · {deliveries[review.delivery]}</small>}
           {shot.videoOutdated && <small className="warn">分镜已修改。下方影像与口型记录对应旧版本。</small>}

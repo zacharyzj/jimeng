@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { BookOpen, Check, ChevronLeft, Download, FileText, RotateCcw, X } from 'lucide-react'
-import { download, hasBody, restore, scriptText } from './project.ts'
+import { audioPlanSummary, formatTimecode } from './audioVideo.ts'
+import { download, formatEpisodeMinutes, hasBody, restore, scriptText } from './project.ts'
 import type { Episode, Project, Version } from './types.ts'
 import { Modal } from './ui.tsx'
 
@@ -128,13 +129,34 @@ export function ScriptEditor({ p, index, setIndex, update, busy, outline, setOut
           <div className="row spread caption">
             <small>
               {outline
-                ? '点击分集标题或段落即可修改'
+                ? busy
+                  ? '制作期间可切换分集查看剧本'
+                  : '点击分集标题或段落即可修改'
                 : '当前集 ' + episode.body.length.toLocaleString() + ' 字'}
             </small>
             <small>
               {p.style.name} · {p.ratio}
+              {p.audioPlan
+                ? ' · 音频 ' + formatTimecode(p.audioPlan.duration) + ' · ' + p.audioPlan.bpm + ' BPM'
+                : p.episodeMinutes
+                  ? ' · 每集约 ' + formatEpisodeMinutes(p.episodeMinutes)
+                  : ''}
             </small>
           </div>
+          {p.audioPlan && (
+            <div className="audio-script-bar">
+              <small>
+                <strong>音频成片</strong> · {p.audioPlan.fileName} · {audioPlanSummary(p.audioPlan)}
+              </small>
+              <div className="row wrap audio-sections">
+                {p.audioPlan.sections.map((s, i) => (
+                  <span key={i} className={'audio-section-pill energy-' + s.energy}>
+                    {formatTimecode(s.start)}–{formatTimecode(s.end)} {s.label}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
           <article className="paper">
             {p.episodes.map(
               (e, i) =>

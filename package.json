@@ -1,6 +1,6 @@
 {
   "name": "jimeng-studio",
-  "version": "0.5.22",
+  "version": "0.5.28",
   "private": true,
   "type": "module",
   "engines": {
@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "node server/index.ts --dev",
     "mcp": "node server/index.ts --mcp",
+    "mcp:install": "node scripts/install-mcp.mjs",
     "comfy:setup": "node scripts/setup-comfy.mjs",
     "comfy:s2v": "node scripts/setup-comfy.mjs s2v",
     "comfy:14b": "node scripts/setup-comfy.mjs 14b",

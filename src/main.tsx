@@ -9,6 +9,7 @@ import {
   FileVideo,
   House,
   LoaderCircle,
+  ListVideo,
   PanelLeft,
   Plus,
   Search,
@@ -31,6 +32,8 @@ import { Conflict, loadLocal, removeProject, removeStyle, saveProject, saveStyle
 import type { Project, Style } from './types.ts'
 import { Modal } from './ui.tsx'
 import { useAutomation } from './Automation.tsx'
+import { background } from './background.ts'
+import { TaskCenter, type VisitTask } from './TaskCenter.tsx'
 
 type DesktopMessages = {
   postMessage: (command: 'open-project-folder') => void
@@ -51,7 +54,11 @@ function App() {
   const [page, setPage] = useState('studio')
   const [opened, setOpened] = useState<string[]>([])
   const [initial, setInitial] = useState('')
-  const [active, setActive] = useState<string[]>([])
+  const [, refreshTasks] = useState(0)
+  useEffect(() => background.subscribe(() => refreshTasks(background.snapshot())), [])
+  const active = background.active
+  const [tasks, showTasks] = useState(false)
+  const [visit, setVisit] = useState<VisitTask>()
   const [saves, setSaves] = useState<Record<string, string>>({})
   const [connections, setConnections] = useState<Connections>()
   const connectionRevision = useRef(0)
@@ -73,11 +80,18 @@ function App() {
   const automation = useAutomation({
     projects,
     connections,
+    refreshConnections: () => refresh(),
     ready,
-    busy: (id) => active.includes(id) || saving.current.has(id) || saves[id] === '未保存' || initial === id,
+    busy: (id) =>
+      !!background.current(id) || saving.current.has(id) || saves[id] === '未保存' || initial === id,
     update: (p) => setProjects((ps) => [p, ...ps.filter((item) => item.id !== p.id)]),
   })
   const inCanvas = opened.includes(page)
+  const taskCount =
+    active +
+    (automation.queue?.jobs.filter((j) => ['running', 'queued', 'pausing'].includes(j.state)).length ?? 0)
+  background.blocked = automation.locked
+  background.notify = notify
   const importInput = useRef<HTMLInputElement>(null)
   const [reading, setReading] = useState(false)
   const section = menu.find(([id]) => id === page)
@@ -98,25 +112,28 @@ function App() {
     desktopMessages.addEventListener('message', onFolderResult)
     return () => desktopMessages.removeEventListener('message', onFolderResult)
   }, [connections?.desktop])
-  function refresh(next?: Connections) {
+  function refresh(next?: Connections): Promise<Connections | undefined> {
     const revision = ++connectionRevision.current
     if (next) {
       setConnections(next)
-      return
+      return Promise.resolve(next)
     }
     const defaults = loadModelDefaults()
-    void api<Connections>(Object.keys(defaults).length ? 'config' : 'status', defaults)
+    return api<Connections>(Object.keys(defaults).length ? 'config' : 'status', defaults)
       .then((state) => {
         if (revision === connectionRevision.current) setConnections(state)
+        return state
       })
       .catch(() => {
         if (revision === connectionRevision.current) notify('未能连接本地模型服务，请重新启动工作室。')
+        return undefined
       })
   }
   useEffect(() => {
     refresh()
     loadLocal()
       .then(([ps, ss]) => {
+        background.restore(new Set(ps.map((p) => p.id)))
         setProjects(ps)
         // Some desktop workspaces already have a bundled style saved as a custom one.
         setStyles(ss.filter((s) => !presets.some((p) => p.name === s.name && p.prompt === s.prompt)))
@@ -138,14 +155,14 @@ function App() {
     // A native window close does not dispatch the browser's beforeunload event.
     document.documentElement.dataset.busy = String(
       !!automation.running ||
-        active.length > 0 ||
+        active > 0 ||
         saving.current.size > 0 ||
         Object.values(saves).includes('未保存'),
     )
     const warn = (e: BeforeUnloadEvent) => {
       if (
         automation.running ||
-        active.length ||
+        background.active ||
         saving.current.size ||
         Object.values(saves).includes('未保存')
       ) {
@@ -183,7 +200,7 @@ function App() {
   }
   function commit(p: Project) {
     if (automation.locked(p.id)) return notify('Agent 正在制作，请先暂停再编辑。')
-    const current = { ...p, updated: Date.now() }
+    const current = { ...p, updated: Math.max(Date.now(), p.updated + 1) }
     setProjects((ps) => [current, ...ps.filter((item) => item.id !== p.id)])
     void persist(current)
   }
@@ -192,7 +209,7 @@ function App() {
     setPage(id)
   }
   function close(id: string) {
-    if (active.includes(id)) return notify('请先停止此项目中正在运行的任务。')
+    if (background.current(id)) return notify('请先在任务中心停止此项目中正在运行的任务。')
     if (saves[id] === '未保存') return notify('请先将未保存的内容另存为副本。')
     setOpened((ids) => ids.filter((item) => item !== id))
     if (page === id) setPage('studio')
@@ -239,7 +256,7 @@ function App() {
   async function remove(p: Project) {
     if (
       automation.locked(p.id) ||
-      active.includes(p.id) ||
+      background.current(p.id) ||
       saving.current.has(p.id) ||
       saves[p.id] === '未保存'
     ) {
@@ -248,6 +265,7 @@ function App() {
     }
     try {
       await removeProject(p.id)
+      for (const entry of background.records) if (entry.projectId === p.id) background.clear(entry.id)
       close(p.id)
       setProjects((ps) => ps.filter((item) => item.id !== p.id))
       setDeleting(undefined)
@@ -341,7 +359,7 @@ function App() {
               return (
                 <div key={id} className={'top-tab ' + (page === id ? 'current' : '')}>
                   <button className="row" onClick={() => setPage(id)}>
-                    {active.includes(id) || automation.locked(id) ? (
+                    {background.current(id) || automation.locked(id) ? (
                       <LoaderCircle className="spin" size={15} />
                     ) : (
                       <FileText size={15} />
@@ -401,6 +419,16 @@ function App() {
               </button>
             </>
           )}
+          <button
+            className="btn project-folder task-entry"
+            aria-label="任务中心"
+            title={taskCount ? '任务中心 · ' + taskCount + ' 项进行中' : '任务中心'}
+            onClick={() => showTasks(true)}
+          >
+            <ListVideo size={16} />
+            <span>任务中心</span>
+            {taskCount > 0 && <b>{taskCount}</b>}
+          </button>
           {automation.button}
           <button className="model-status" onClick={() => configure()} title="查看模型接入情况">
             <span className={connections ? 'dot' : 'dot wait'} />
@@ -491,10 +519,14 @@ function App() {
                 const p = projects.find((x) => x.id === id)
                 return (
                   p && (
-                    <div key={id} className="page" hidden={id !== page} inert={automation.locked(id)}>
+                    <div key={id} className="page" hidden={id !== page}>
                       <Canvas
                         p={p}
                         visible={page === id}
+                        agentBusy={automation.locked(id)}
+                        openTasks={() => showTasks(true)}
+                        visit={visit?.projectId === id ? visit : undefined}
+                        visited={() => setVisit(undefined)}
                         commit={commit}
                         checkpoint={() => checkpoint(id)}
                         duplicate={() => void duplicate(p)}
@@ -502,9 +534,6 @@ function App() {
                         started={() => setInitial('')}
                         saved={saves[id] || '已保存'}
                         {...{ connections, configure, notify, refresh }}
-                        onBusy={(busy) =>
-                          setActive((ids) => (busy ? [...ids, id] : ids.filter((x) => x !== id)))
-                        }
                       />
                     </div>
                   )
@@ -514,6 +543,22 @@ function App() {
           )}
         </div>
       </div>
+      {tasks && (
+        <TaskCenter
+          projects={sorted}
+          queue={automation.queue}
+          close={() => showTasks(false)}
+          visit={(target) => {
+            showTasks(false)
+            open(target.projectId)
+            setVisit(target)
+          }}
+          configure={() => {
+            showTasks(false)
+            automation.open()
+          }}
+        />
+      )}
       {settings && (
         <Settings
           {...{ connections, refresh }}

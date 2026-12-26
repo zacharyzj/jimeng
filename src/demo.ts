@@ -1,4 +1,5 @@
 import { deliveries, deliveryFor } from './performance.ts'
+import { formatTimecode, shotAudioCueInfo, type AudioPlan } from './audioVideo.ts'
 import { simpleScenesEnabled } from './simpleScenes.ts'
 import { classifyStoryboard } from './storyboardTier.ts'
 import type { Asset, Episode, Project, Shot, Task } from './types.ts'
@@ -358,9 +359,95 @@ function direct(episode: Episode, limit: number, simple: boolean) {
   return classifyStoryboard(shots, episode.shots)
 }
 
+function audioDemo(p: Project, plan: AudioPlan, task: Task, index: number, note: string): Partial<Project> {
+  const episodes = [...p.episodes]
+  const baseTitle = plan.fileName.replace(/\.[^.]+$/, '').trim() || '音频短片'
+  const lead = '林昼'
+  const places = ['雨夜霓虹站台', '旧胶片天台', '逆光长廊']
+  if (task === 'outline') {
+    const segSummary = plan.sections
+      .map(
+        (s, i) =>
+          `[${formatTimecode(s.start)}–${formatTimecode(s.end)} ${s.label}] ${lead}在${places[i % places.length]}随${s.energy === 'high' ? '强拍爆发推进' : s.energy === 'low' ? '静谧节奏铺陈' : '律动切换场景'}。`,
+      )
+      .join(' ')
+    return {
+      title: p.title && p.title !== '新剧本' ? p.title : baseTitle,
+      episodes: episodes.map((e, i) =>
+        i === 0
+          ? {
+              ...e,
+              title: e.title || `${baseTitle} · 节奏短片`,
+              outline:
+                `按音频「${plan.fileName}」（${formatTimecode(plan.duration)}，${plan.bpm} BPM）与「${p.style.name}」风格编排的视觉短片。${segSummary}` +
+                (note ? `\n创作要求：${note}` : ''),
+            }
+          : e,
+      ),
+    }
+  }
+  if (task === 'body') {
+    const scenes = plan.sections.map((s, i) => {
+      const place = places[i % places.length]
+      const lyric = plan.timedLyrics?.find((l) => l.start >= s.start - 0.3 && l.start < s.end)?.text
+      const transition =
+        s.energy === 'high' ? '踩强拍硬切进入高光镜头' : i === 0 ? '黑屏渐显随首拍入画' : '匹配剪辑顺势转场'
+      return [
+        `场1-${i + 1} [${formatTimecode(s.start)}–${formatTimecode(s.end)} ${s.label}] 夜 外 ${place}`,
+        `出场人物：${lead}（黑色风衣、银色耳机）`,
+        `道具：旧随身听、微光车票`,
+        `△ ${lead}在${place}停步，${lyric ? `呼应歌词「${lyric}」，` : ''}${s.energy === 'high' ? '在爆发重拍瞬间转身奔跑，光影随之炸裂切换' : '随节拍缓慢抬头望向远处灯火'}。${transition}。`,
+      ].join('\n')
+    })
+    const body = scenes.join('\n\n') + (note ? `\n\n【改稿提示】${note}` : '')
+    episodes[index] = { ...episodes[index], body }
+    return { episodes }
+  }
+  const limit = Math.max(3, Math.min(p.shotLength, 8))
+  const total = Math.max(3, Math.round(plan.duration))
+  const shots: Shot[] = []
+  let elapsed = 0
+  while (elapsed < total) {
+    const remaining = total - elapsed
+    const sec = remaining <= limit ? Math.max(3, remaining) : remaining < limit + 3 ? Math.floor(remaining / 2) : limit
+    const info = shotAudioCueInfo(plan, elapsed, sec)
+    const sectionIdx = Math.max(
+      0,
+      plan.sections.findIndex((s) => s === info.section),
+    )
+    const scene = places[sectionIdx % places.length]
+    const hit = info.hits[0]
+    const high = info.section?.energy === 'high'
+    const transition = high ? '踩重拍硬切接下镜' : elapsed === 0 ? '黑场随节拍渐入' : '动作匹配顺滑切镜'
+    const beatCue = hit
+      ? `${hit.offset} 秒踩${hit.kind === 'drop' ? '爆发重拍' : '节拍重音'}触发核心动作`
+      : `按 ${plan.bpm} BPM 保持稳定推镜律动`
+    shots.push({
+      id: crypto.randomUUID(),
+      scene,
+      characters: [lead],
+      camera: high ? '中近景 · 快速前推' : '中景 · 缓慢横移',
+      description: `${lead}在${scene}${info.lyrics[0] ? `呼应「${info.lyrics[0]}」` : ''}随节拍完成转身与视线落点，画面呈现${p.style.name}光影层次。`,
+      expectation: `${beatCue}，镜尾留出运动方向以便「${transition}」。`,
+      transition,
+      beatCue,
+      ...(hit && hit.offset > 0 && hit.offset < sec
+        ? { cues: [{ kind: hit.kind === 'drop' ? 'impact' : 'turn', start: hit.offset, source: 'plan' as const }] }
+        : {}),
+      dialogue: '',
+      seconds: sec,
+    })
+    elapsed += sec
+    if (remaining <= limit) break
+  }
+  episodes[index] = { ...episodes[index], shots: classifyStoryboard(shots, episodes[index].shots) }
+  return { episodes }
+}
+
 export function demoResult(p: Project, task: Task, index: number, instruction: string): Partial<Project> {
   const note = instruction.trim()
   if (task === 'analyze') return { assets: analyze(p.episodes) }
+  if (p.audioPlan) return audioDemo(p, p.audioPlan, task, index, note)
   const simple = simpleScenesEnabled(p)
   const episodes = [...p.episodes]
   if (task === 'outline') {

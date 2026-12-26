@@ -1,7 +1,10 @@
+import { episodeTargetSeconds } from './project.ts'
 import { mediaAgent, shotTier, shotVideoAgent } from './media.ts'
 import { videoModelFor, videoStats } from './videoPlan.ts'
 import { isPreview } from './videoSource.ts'
-import type { WorkflowAction, WorkflowRequest } from './automationTypes.ts'
+import { scenePlan } from './sceneContinuity.ts'
+import { inImageScope } from './imagePlan.ts'
+import type { WorkflowAction, WorkflowLedger, WorkflowRequest } from './automationTypes.ts'
 import type { Project, Shot, ComfyStatus } from './types.ts'
 
 export const actionLabels: Record<WorkflowAction, string> = {
@@ -17,6 +20,33 @@ export const actionLabels: Record<WorkflowAction, string> = {
   postprocess: '后处理',
   export_episode: '导出',
   auto_direct: '自动导演',
+}
+
+// The editor replaces changed project fields, including the script history on rename.
+// Only advance checkpoints that were current *before* this isolated title change.
+export function ledgerAfterRename(previous: Project, next: Project, ledger: WorkflowLedger): WorkflowLedger {
+  if (previous.title === next.title || next.updated <= previous.updated) return ledger
+  if (previous.versions !== next.versions) {
+    const added = next.versions.length - previous.versions.length
+    if (
+      added < 1 ||
+      next.versions[0].title !== next.title ||
+      next.versions.slice(0, added).some((item) => item.label !== '重命名') ||
+      previous.versions.some((item, i) => item !== next.versions[added + i])
+    )
+      return ledger
+  }
+  const fields = new Set([...Object.keys(previous), ...Object.keys(next)] as (keyof Project)[])
+  for (const field of fields) {
+    if (field === 'title' || field === 'updated' || field === 'versions') continue
+    if (previous[field] !== next[field]) return ledger
+  }
+  return {
+    ...ledger,
+    jobs: ledger.jobs.map((job) =>
+      job.state !== 'completed' && job.base === previous.updated ? { ...job, base: next.updated } : job,
+    ),
+  }
 }
 
 type Range = { episode: number; shot?: number }
@@ -38,7 +68,8 @@ export function autoActions(p: Project, r: Range & Pick<WorkflowRequest, 'effect
   const real = shots.length
     ? shots.some((s) => shotVideoAgent(p, s).provider !== 'demo')
     : mediaAgent(p, 'video').provider !== 'demo'
-  if (real) actions.push('generate_voice')
+  const skipVoice = !!p.audioPlan && (!shots.length || shots.every((s) => !s.dialogue.trim()))
+  if (real && !skipVoice) actions.push('generate_voice')
   if (!p.cutId && mediaAgent(p, 'image').provider !== 'demo') actions.push('generate_frames')
   actions.push('generate_video', 'generate_audio')
   if (r.effects?.length) actions.push('postprocess')
@@ -47,10 +78,25 @@ export function autoActions(p: Project, r: Range & Pick<WorkflowRequest, 'effect
 }
 
 export function summary(p: Project) {
+  const targetSeconds = episodeTargetSeconds(p.episodeMinutes)
+  const audio = p.audioPlan
   return {
     projectId: p.id,
     title: p.title,
     episodes: p.episodes.length,
+    ...(targetSeconds ? { episodeMinutes: p.episodeMinutes, targetSeconds } : {}),
+    ...(audio
+      ? {
+          audioPlan: {
+            fileName: audio.fileName,
+            duration: audio.duration,
+            bpm: audio.bpm,
+            sections: audio.sections.length,
+            hits: audio.hits.length,
+            hasLyrics: !!(audio.timedLyrics?.length || audio.lyrics),
+          },
+        }
+      : {}),
     style: p.style.name,
     ratio: p.ratio,
     updated: p.updated,
@@ -60,10 +106,12 @@ export function summary(p: Project) {
 export function stageView(p: Project, s: Shot, position: number, state?: ComfyStatus) {
   const agent = shotVideoAgent(p, s)
   const run = s.renderRun
+  const location = scenePlan(p, s)
   return {
     shot: position,
     seconds: s.seconds,
     scene: s.scene,
+    ...(location ? { scenePlan: location } : {}),
     characters: s.characters,
     tier: shotTier(s),
     tierReason: s.tierReason,
@@ -73,6 +121,8 @@ export function stageView(p: Project, s: Shot, position: number, state?: ComfySt
     framesOutdated: !!s.framesOutdated,
     voice: !!s.dubbing,
     voiceDirection: s.voiceDirection,
+    ...(s.transition ? { transition: s.transition } : {}),
+    ...(s.beatCue ? { beatCue: s.beatCue } : {}),
     ambience: !!s.ambience,
     processed: !!s.processed,
     synced: !!s.synced,
@@ -115,6 +165,7 @@ export function projectView(p: Project, episode?: number, shot?: number, state?:
         title: e.title,
         script: !!e.body,
         shots: e.shots.length,
+        seconds: e.shots.reduce((n, s) => n + s.seconds, 0),
         ...videoStats(e.shots),
       })),
     }
@@ -124,11 +175,12 @@ export function projectView(p: Project, episode?: number, shot?: number, state?:
     ...base,
     episode,
     episodeTitle: e.title,
+    episodeSeconds: e.shots.reduce((n, s) => n + s.seconds, 0),
     outline: e.outline,
     body: shot ? undefined : e.body.slice(0, 12000),
     bodyTruncated: !shot && e.body.length > 12000,
     assets: p.assets
-      .filter((a) => a.episodes.includes(episode))
+      .filter((a) => inImageScope(a, { kind: 'episode', episode }))
       .map((a) => ({ name: a.name, kind: a.kind, variant: a.variant, image: !!a.image })),
     items: shots.map((s, i) => ({
       ...stageView(p, s, shot || i + 1, state),

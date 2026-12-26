@@ -423,7 +423,7 @@ export async function exportCut(
     await startExportAudio(audio, signal)
     if (music) {
       backing.buffer = await audio.decodeAudioData(await music.audio.arrayBuffer())
-      backing.loop = true
+      backing.loop = !music.primary
       musicLevel.gain.value = music.volume
     }
     // Decode one shot ahead to avoid holding a full episode of PCM in memory.
@@ -485,7 +485,7 @@ export async function exportCut(
           if (!input) throw new Error(`镜头 ${i + 1} 缺少视频`)
           if (!prepared) throw new Error(`镜头 ${i + 1} 的配音或环境音无法读取，请重新生成。`)
           const { video, original } = slots[i % 2]
-          original.gain.value = shot.dubbing || shot.videoS2V?.speech ? 0 : 1
+          original.gain.value = shot.dubbing || shot.videoS2V?.speech || music?.primary ? 0 : 1
           // Pausing also rejects a pending play() if the user cancels while
           // the decoder is still starting up.
           const stop = () => video.pause()
@@ -499,7 +499,11 @@ export async function exportCut(
             signal.removeEventListener('abort', stop)
           }
           signal.throwIfAborted()
-          if (!i && backing.buffer) backing.start(0, startAt(episode.shots, first) % backing.buffer.duration)
+          if (!i && backing.buffer) {
+            const startOffset = startAt(episode.shots, first)
+            if (backing.loop) backing.start(0, startOffset % backing.buffer.duration)
+            else if (startOffset < backing.buffer.duration) backing.start(0, startOffset)
+          }
           const when = audio.currentTime
           const offset = video.currentTime
           const layers = prepared.map(({ buffer, volume }) => {

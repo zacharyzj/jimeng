@@ -1,0 +1,119 @@
+.task-entry {
+  position: relative;
+}
+.task-entry b {
+  font-size: 11px;
+  line-height: 17px;
+  min-width: 17px;
+  padding: 0 4px;
+  border-radius: 12px;
+  color: var(--bg);
+  background: var(--accent);
+}
+@media (max-width: 900px) {
+  .task-entry b {
+    position: absolute;
+    top: -5px;
+    right: -5px;
+  }
+}
+.task-center {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+  font-size: 13px;
+}
+.task-center nav {
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.task-center nav button {
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--muted);
+}
+.task-center nav span {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.task-center nav button[aria-pressed='true'] {
+  background: var(--lime-bg);
+  color: var(--accent);
+}
+.task-center select {
+  max-width: min(220px, 100%);
+}
+.task-rows {
+  display: grid;
+  gap: 10px;
+  max-height: 52dvh;
+  overflow: auto;
+  grid-template-columns: minmax(0, 1fr);
+}
+.tasks-empty {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 38px 18px;
+  color: var(--muted);
+}
+.task-rows article {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+  padding: 16px;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.task-title {
+  flex-wrap: wrap;
+  font-size: 15px;
+}
+.task-title small {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--raised);
+}
+.task-title svg,
+.task-rows .live,
+.task-rows strong {
+  color: var(--accent);
+}
+.task-location,
+.task-rows summary {
+  color: var(--muted);
+  font-size: 12px;
+}
+.task-rows progress {
+  width: 100%;
+  height: 7px;
+  accent-color: var(--accent);
+}
+.task-rows summary {
+  cursor: pointer;
+}
+.task-rows pre {
+  white-space: pre-wrap;
+  font-size: 12px;
+}
+.task-rows .btn {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+.task-rows .spread > b {
+  white-space: nowrap;
+  font-size: 12px;
+}
+.task-rows .row {
+  gap: 7px;
+}
+.task-rows p {
+  line-height: 1.55;
+}
+.task-rows button:focus-visible {
+  outline-offset: 0;
+}

@@ -8,6 +8,7 @@ import {
   FileUp,
   LayoutGrid,
   LoaderCircle,
+  Music,
   Paperclip,
   PenLine,
   Plus,
@@ -18,13 +19,32 @@ import {
   Upload,
   X,
 } from 'lucide-react'
-import { emptyEpisode, labels, makeProject, presets, ratios, stage } from './project.ts'
+import {
+  emptyEpisode,
+  episodeMinutePresets,
+  episodeMinuteRange,
+  episodeTargetSeconds,
+  formatEpisodeMinutes,
+  labels,
+  makeProject,
+  parseEpisodeMinutes,
+  presets,
+  ratios,
+  stage,
+} from './project.ts'
+import {
+  analyzeAudioFile,
+  audioPlanSummary,
+  formatTimecode,
+  parseLyrics,
+  type AudioPlan,
+} from './audioVideo.ts'
 import { NewStyle } from './NewStyle.tsx'
 import { InspirationDialog } from './InspirationDialog.tsx'
 import { readReference, readScript } from './importFiles.ts'
 import { readCut } from './cutImport.ts'
 import { importScript } from './skills.ts'
-import { CheckBadge, Modal, Pop } from './ui.tsx'
+import { CheckBadge, Modal, Pop, useMediaUrl } from './ui.tsx'
 import { Agents, SceneOption } from './Agents.tsx'
 import { StyleBadge, StyleGuide } from './StyleBadge.tsx'
 import { simpleScenesEnabled } from './simpleScenes.ts'
@@ -62,7 +82,11 @@ export function ProjectList({ projects, open, remove }: Pick<Props, 'projects' |
             <div>
               <b>{p.title}</b>
               <small>
-                {stage(p)} · {p.episodes.length} 集 · {p.ratio}
+                {stage(p)} ·{' '}
+                {p.audioPlan
+                  ? `音频成片 · ${formatTimecode(p.audioPlan.duration)} · ${p.audioPlan.bpm} BPM`
+                  : `${p.episodes.length} 集${p.episodeMinutes ? ' · 每集 ' + formatEpisodeMinutes(p.episodeMinutes) : ''}`}{' '}
+                · {p.ratio}
               </small>
               <time>
                 {new Date(p.updated).toLocaleString('zh-CN', {
@@ -132,11 +156,16 @@ export function Studio({
   library,
   chosen,
 }: Props) {
-  const [mode, setMode] = useState<'new' | 'upload'>('new')
+  const [mode, setMode] = useState<'new' | 'upload' | 'audio'>('new')
   const [text, setText] = useState('')
   const [source, setSource] = useState('')
   const [filename, setFilename] = useState('')
   const [paste, setPaste] = useState(false)
+  const [audioBlob, setAudioBlob] = useState<Blob>()
+  const [audioPlan, setAudioPlan] = useState<AudioPlan>()
+  const [lyrics, setLyrics] = useState('')
+  const [audioBrief, setAudioBrief] = useState('')
+  const audioUrl = useMediaUrl(audioBlob)
   const [refs, setRefs] = useState<Reference[]>([])
   const [loading, setLoading] = useState(false)
   const [drag, setDrag] = useState(false)
@@ -152,6 +181,9 @@ export function Studio({
   const [ratio, setRatio] = useState('9:16')
   const [audience, setAudience] = useState('中国大陆观众')
   const [count, setCount] = useState('3')
+  const [episodeMinutes, setEpisodeMinutes] = useState('')
+  const targetMinutes = parseEpisodeMinutes(episodeMinutes)
+  const targetSeconds = episodeTargetSeconds(targetMinutes ?? undefined)
   const [defaults, setAgents] = useState(loadAgentDefaults)
   const { agents, agentOptions, mediaAgents, simpleScenes } = defaults
   const localVideo =
@@ -168,10 +200,21 @@ export function Studio({
   }
   const [dialog, setDialog] = useState<'styles' | 'custom' | 'settings' | 'sample' | null>(null)
   const file = useRef<HTMLInputElement>(null)
+  const lyricsFile = useRef<HTMLInputElement>(null)
   const cutFile = useRef<HTMLInputElement>(null)
   const area = useRef<HTMLTextAreaElement>(null)
   const writing = mode === 'new'
-  const validBrief = !!audience.trim() && Number.isInteger(+count) && +count >= 1 && +count <= 100
+  const audioMode = mode === 'audio'
+  const liveAudioPlan =
+    audioPlan &&
+    ({
+      ...audioPlan,
+      lyrics: undefined,
+      timedLyrics: undefined,
+      ...parseLyrics(lyrics, audioPlan.duration),
+    } satisfies AudioPlan)
+  const validBrief =
+    !!audience.trim() && Number.isInteger(+count) && +count >= 1 && +count <= 100 && targetMinutes !== null
   const all = [...presets, ...styles]
   function choose(s: Style) {
     setStyle(s)
@@ -196,7 +239,17 @@ export function Studio({
     if (!files.length || loading) return
     setLoading(true)
     try {
-      if (writing) {
+      if (audioMode) {
+        if (files.length > 1) throw Error('请一次上传一个音频或歌词文件。')
+        const f = files[0]
+        if (/\.(?:lrc|txt)$/i.test(f.name)) {
+          setLyrics(await readScript(f))
+        } else {
+          const result = await analyzeAudioFile(f, lyrics)
+          setAudioBlob(result.audio)
+          setAudioPlan(result.plan)
+        }
+      } else if (writing) {
         if (files.length + refs.length > 6) throw Error('最多添加 6 个参考文件。')
         const result = [...refs, ...(await Promise.all(files.map(readReference)))]
         if (result.reduce((n, r) => n + r.data.length, 0) > 30 * 1024 * 1024)
@@ -216,6 +269,51 @@ export function Studio({
     }
   }
   function submit() {
+    if (audioMode) {
+      if (!audioBlob || !liveAudioPlan) return notify('请先上传要生成视频的音频文件。')
+      if (!canUse(agents.writer, connections)) {
+        notify('请先接入 ' + labels[agents.writer] + ' 或选择离线演示。')
+        configure()
+        return
+      }
+      if (invalidOptions(agents.writer, agentOptions?.writer, connections)) {
+        setDialog('settings')
+        return
+      }
+      const title =
+        audioBrief.match(/《([^》\n]{1,40})》/)?.[1] ||
+        liveAudioPlan.fileName.replace(/\.[^.]+$/, '').trim().slice(0, 40) ||
+        '音频短片'
+      const musicEpisode = {
+        ...emptyEpisode(),
+        music: {
+          prompt: '音频成片原声轨 · ' + liveAudioPlan.fileName,
+          volume: 1,
+          audio: audioBlob,
+          primary: true,
+        },
+      }
+      const p = makeProject({
+        title,
+        episodes: [musicEpisode],
+        agents,
+        style,
+        ratio,
+        prompt:
+          audioBrief.trim() ||
+          `按音频「${liveAudioPlan.fileName}」的节拍起伏、${style.name}画面风格与歌词意象，策划完整的视觉剧情、转场与踩点分镜。`,
+        audience: audience.trim() || '中国大陆观众',
+        episodeMinutes: Math.max(0.5, Math.min(30, +(liveAudioPlan.duration / 60).toFixed(1))),
+        audioPlan: liveAudioPlan,
+        references: [],
+      })
+      create({ ...p, mediaAgents, agentOptions, simpleScenes }, true)
+      setAudioBlob(undefined)
+      setAudioPlan(undefined)
+      setLyrics('')
+      setAudioBrief('')
+      return
+    }
     if (writing && !text.trim() && !refs.length) {
       area.current?.focus()
       return notify('请输入创作构想或添加参考文件。')
@@ -261,6 +359,7 @@ export function Studio({
         ratio,
         prompt: writing ? text.trim() : '',
         audience: audience.trim(),
+        episodeMinutes: writing ? (targetMinutes ?? undefined) : undefined,
         references: writing ? refs : [],
       })
       create({ ...p, mediaAgents, agentOptions, simpleScenes }, writing)
@@ -314,15 +413,15 @@ export function Studio({
         >
           <div className="row spread">
             <nav className="row writing-tabs">
-              {(['new', 'upload'] as const).map((m) => (
+              {(['new', 'upload', 'audio'] as const).map((m) => (
                 <button
                   key={m}
                   disabled={loading}
                   className={mode === m ? 'active' : ''}
                   onClick={() => setMode(m)}
                 >
-                  {m === 'new' ? <PenLine /> : <FileUp />}
-                  {m === 'new' ? '剧本创作' : '上传剧本'}
+                  {m === 'new' ? <PenLine /> : m === 'upload' ? <FileUp /> : <Music />}
+                  {m === 'new' ? '剧本创作' : m === 'upload' ? '上传剧本' : '音频成片'}
                 </button>
               ))}
             </nav>
@@ -339,19 +438,117 @@ export function Studio({
             type="file"
             multiple={writing}
             accept={
-              inputTypes +
-              (writing ? ',image/png,image/jpeg,image/webp,video/mp4,video/webm,video/quicktime' : '')
+              audioMode
+                ? 'audio/*,.mp3,.wav,.m4a,.ogg,.flac,.aac,.webm'
+                : inputTypes +
+                  (writing ? ',image/png,image/jpeg,image/webp,video/mp4,video/webm,video/quicktime' : '')
             }
             onChange={(e) => {
               if (e.target.files) void load(e.target.files)
               e.target.value = ''
             }}
           />
+          {audioMode && (
+            <input
+              hidden
+              ref={lyricsFile}
+              type="file"
+              accept=".lrc,.txt"
+              onChange={(e) => {
+                const f = e.target.files?.[0]
+                e.target.value = ''
+                if (f) void readScript(f).then(setLyrics, (err) => notify(message(err)))
+              }}
+            />
+          )}
           {loading ? (
             <div className="drop">
               <LoaderCircle className="spin" />
-              正在读取文件
+              {audioMode ? '正在解析音频节拍与能量段落' : '正在读取文件'}
             </div>
+          ) : audioMode ? (
+            liveAudioPlan ? (
+              <div className="audio-workbench">
+                <div className="audio-summary">
+                  <div className="row spread">
+                    <div>
+                      <strong>{liveAudioPlan.fileName}</strong>
+                      <small>{audioPlanSummary(liveAudioPlan)}</small>
+                    </div>
+                    <div className="row">
+                      <button className="soft" onClick={() => file.current?.click()}>
+                        更换音频
+                      </button>
+                      <button
+                        className="icon-btn"
+                        aria-label="移除音频"
+                        onClick={() => {
+                          setAudioBlob(undefined)
+                          setAudioPlan(undefined)
+                        }}
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+                  </div>
+                  <small>{liveAudioPlan.mood}</small>
+                  {audioUrl && <audio controls src={audioUrl} className="audio-preview" />}
+                  <div className="row wrap audio-sections">
+                    {liveAudioPlan.sections.map((s, i) => (
+                      <span key={i} className={'audio-section-pill energy-' + s.energy}>
+                        {formatTimecode(s.start)} {s.label}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                <div className="audio-inputs">
+                  <label>
+                    <span className="row spread">
+                      <span>歌词（可选，支持 LRC 时间轴或纯文本）</span>
+                      <button
+                        type="button"
+                        className="soft"
+                        onClick={() => lyricsFile.current?.click()}
+                      >
+                        导入 LRC / TXT
+                      </button>
+                    </span>
+                    <textarea
+                      aria-label="歌词内容"
+                      rows={4}
+                      value={lyrics}
+                      maxLength={20000}
+                      placeholder="粘贴带时间轴的 LRC（如 [00:12.50] 霓虹落进雨里）或纯文本歌词；纯音乐可留空…"
+                      onChange={(e) => setLyrics(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    <span>剧情主题与画面方向（可选）</span>
+                    <textarea
+                      aria-label="音频剧情方向"
+                      rows={2}
+                      value={audioBrief}
+                      maxLength={8000}
+                      placeholder="例如：写一段赛博雨夜追逐与重逢，副歌爆发处用瞳孔匹配剪辑切入异世界；留空则由 Agent 自动策划…"
+                      onChange={(e) => setAudioBrief(e.target.value)}
+                    />
+                  </label>
+                </div>
+              </div>
+            ) : (
+              <div className="drop">
+                <div className="row">
+                  <button className="btn" onClick={() => file.current?.click()}>
+                    <Music size={15} />
+                    上传音频
+                  </button>
+                </div>
+                <small>
+                  拖入 MP3、WAV、M4A、OGG 或 FLAC（最长 10 分钟），自动识别 BPM、能量段落与踩点，由 Agent
+                  设计剧本、转场和踩点分镜
+                </small>
+              </div>
+            )
           ) : writing ? (
             <>
               <textarea
@@ -474,7 +671,12 @@ export function Studio({
               <button className="chip" title="生成设置" onClick={() => setDialog('settings')}>
                 <SlidersHorizontal size={15} />
                 <span>{labels[agents.writer]}</span>
-                {writing ? ' · ' + count + ' 集' : ''}
+                {writing
+                  ? ' · ' +
+                    count +
+                    ' 集' +
+                    (targetMinutes ? ' · 每集 ' + formatEpisodeMinutes(targetMinutes) : '')
+                  : ''}
               </button>
               {localVideo && (
                 <SceneOption
@@ -486,7 +688,7 @@ export function Studio({
               )}
             </div>
             <button className="primary submit" disabled={loading} onClick={submit}>
-              {writing ? '生成大纲' : '进入画布'} <ArrowUp size={18} />
+              {writing ? '生成大纲' : audioMode ? '生成音频剧本' : '进入画布'} <ArrowUp size={18} />
             </button>
           </div>
         </section>
@@ -553,6 +755,7 @@ export function Studio({
             audience: audience.trim(),
             count: +count,
             ratio,
+            episodeMinutes: targetMinutes ?? undefined,
             simpleScenes: simpleScenesEnabled(defaults),
           }}
           writer={agents.writer}
@@ -610,6 +813,50 @@ export function Studio({
                     集
                   </div>
                 </label>
+                <div className="brief-duration">
+                  <label>
+                    每集目标时长
+                    <div className="row wrap">
+                      <input
+                        type="number"
+                        aria-label="每集目标时长"
+                        min={episodeMinuteRange.min}
+                        max={episodeMinuteRange.max}
+                        step={0.5}
+                        placeholder="不限"
+                        value={episodeMinutes}
+                        onChange={(e) => setEpisodeMinutes(e.target.value)}
+                      />
+                      <span>分钟</span>
+                      <div className="row wrap brief-presets">
+                        <button
+                          type="button"
+                          className={'soft' + (episodeMinutes.trim() === '' ? ' active' : '')}
+                          onClick={() => setEpisodeMinutes('')}
+                        >
+                          不限
+                        </button>
+                        {episodeMinutePresets.map((m) => (
+                          <button
+                            type="button"
+                            key={m}
+                            className={'soft' + (targetMinutes === m ? ' active' : '')}
+                            onClick={() => setEpisodeMinutes(String(m))}
+                          >
+                            {m} 分
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </label>
+                  <small className={targetMinutes === null ? 'warn' : ''}>
+                    {targetMinutes === null
+                      ? `请输入 ${episodeMinuteRange.min} 至 ${episodeMinuteRange.max} 分钟（最多一位小数），或留空不限。`
+                      : targetSeconds
+                        ? `每集约 ${targetSeconds} 秒，大纲、正文与分镜将按该体量规划节奏。`
+                        : '留空则由编剧与分镜导演按剧情自由把握每集时长。'}
+                  </small>
+                </div>
               </div>
             )}
             <Agents

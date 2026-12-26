@@ -1,9 +1,11 @@
 import { loadAgentDefaults } from './agentSettings.ts'
-import { emptyEpisode, makeProject, presets } from './project.ts'
+import { h3Model, wan14Model, wanSoundModel } from './media.ts'
+import { emptyEpisode, episodeTargetSeconds, makeProject, presets } from './project.ts'
 import {
   actionLabels,
   assertReadyForExport,
   autoActions,
+  ledgerAfterRename,
   projectView,
   selected,
   stageView,
@@ -13,6 +15,7 @@ import type { Connections } from './api.ts'
 import type { Project } from './types.ts'
 import {
   workflowActions,
+  type WorkflowAction,
   type WorkflowRequest,
   type WorkflowContext,
   type WorkflowLedger,
@@ -20,14 +23,19 @@ import {
   type Access,
 } from './automationTypes.ts'
 
+type LocalService = 'comfyui' | 'h3' | 'wan14' | 'wan-sound'
 type Host = {
   projects: () => Project[]
   ledger: (id: string) => WorkflowLedger | undefined
   busy: (id: string) => boolean
   connections: () => Connections | undefined
+  refreshConnections?: () => Promise<Connections | undefined>
+  startLocalService?: (service: LocalService) => Promise<Connections | undefined>
+  cancelPending?: (runId: string) => Promise<{ state: string; detail?: string }>
   persist: (p: Project, ledger: WorkflowLedger) => Promise<void>
   exportFile: (blob: Blob, job: WorkflowJob, filename: string) => Promise<string>
   run: (p: Project, ctx: WorkflowContext) => Promise<Project>
+  withGpu?: (id: string, signal: AbortSignal, work: () => Promise<Project>) => Promise<Project>
   external: (p: Project, r: WorkflowRequest) => boolean
   changed: () => void
 }
@@ -36,6 +44,14 @@ const closed = '请先在幕序「Agent 任务」开启本机 MCP。'
 const blocked = '工程未共享或已删除。'
 const stale = '工程已更改。请重新读取分镜和计划，使用新的 requestId。'
 const pause = new Error('暂停')
+const gpuStages = new Set<WorkflowAction>([
+  'generate_assets',
+  'generate_voice',
+  'generate_frames',
+  'generate_video',
+  'repair_shot',
+  'postprocess',
+])
 const stable = (o: object) => JSON.stringify(o, Object.keys(o).sort())
 const inFlight = (j: WorkflowJob) => ['running', 'pausing', 'queued'].includes(j.state)
 const sanitize = (s: string) =>
@@ -57,7 +73,10 @@ export class WorkflowQueue {
   access = disabledAccess
   jobs: WorkflowJob[] = []
   private executing?: WorkflowJob
+  private startedAt = 0
   private controller?: AbortController
+  private waitingForGpu = false
+  private savingProject?: string
   private admitting = new Set<WorkflowJob>()
   private serial = Promise.resolve()
   private writes = Promise.resolve()
@@ -78,6 +97,7 @@ export class WorkflowQueue {
   }
   locked(id: string) {
     return (
+      this.savingProject === id ||
       this.executing?.request.projectId === id ||
       this.jobs.some((j) => j.request.projectId === id && inFlight(j))
     )
@@ -88,6 +108,14 @@ export class WorkflowQueue {
       this.access.scope === id ||
       (this.access.scope === 'new' && !!this.host.ledger(id)?.createdBy)
     )
+  }
+  canControl(id: string) {
+    return this.access.write && this.visible(id)
+  }
+  elapsed(job: WorkflowJob) {
+    return job === this.executing && (job.state === 'running' || job.state === 'pausing')
+      ? Math.max(job.elapsedMs, Math.round(performance.now() - this.startedAt))
+      : job.elapsedMs
   }
   private project(id: string) {
     const p = this.host.projects().find((p) => p.id === id)
@@ -127,6 +155,31 @@ export class WorkflowQueue {
     await work
     this.host.changed()
   }
+  private async persistProject(previous: Project, next: Project) {
+    const id = next.id
+    const work = this.writes.then(async () => {
+      this.requireWrite()
+      const current = this.project(id)
+      if (this.host.busy(id) || this.locked(id)) throw Error('工程正在编辑或执行任务，请稍后重试。')
+      if (current.updated !== previous.updated) throw Error(stale)
+      const saved: Project = { ...next, updated: Math.max(Date.now(), current.updated + 1) }
+      const existing = this.host.ledger(id)
+      this.savingProject = id
+      try {
+        this.host.changed()
+        await this.host.persist(saved, existing ? ledgerAfterRename(current, saved, existing) : { jobs: [] })
+      } finally {
+        this.savingProject = undefined
+        this.host.changed()
+      }
+      return saved
+    })
+    this.writes = work.then(
+      () => {},
+      () => {},
+    )
+    return work
+  }
   configure(access: Access) {
     const revoked = this.access.external && !access.external
     this.access = { ...access }
@@ -146,13 +199,31 @@ export class WorkflowQueue {
       }
     this.host.changed()
   }
-  call(name: string, args: Record<string, unknown>): Promise<unknown> {
-    const result = this.serial.then(() => this.dispatch(name, args))
+  private serialized<T>(work: () => Promise<T> | T): Promise<T> {
+    const result = this.serial.then(work)
     this.serial = result.then(
       () => {},
       () => {},
     )
     return result
+  }
+  call(name: string, args: Record<string, unknown>): Promise<unknown> {
+    return this.serialized(() => this.dispatch(name, args))
+  }
+  // Only queued jobs have a run order. Restart always restores them paused.
+  moveQueued(jobId: string, position: 'up' | 'top' = 'top'): Promise<void> {
+    return this.serialized(() => {
+      this.requireWrite()
+      const queued = this.jobs.filter((j) => j.state === 'queued' && this.visible(j.request.projectId))
+      const index = queued.findIndex((j) => j.jobId === jobId)
+      if (index < 0) throw Error('只能调整仍在排队的任务。')
+      if (index === 0) return
+      const job = queued[index]
+      const before = queued[position === 'top' ? 0 : index - 1]
+      this.jobs.splice(this.jobs.indexOf(job), 1)
+      this.jobs.splice(this.jobs.indexOf(before), 0, job)
+      this.host.changed()
+    })
   }
   private async dispatch(name: string, args: Record<string, unknown>) {
     if (!this.access.scope) throw Error(closed)
@@ -160,6 +231,61 @@ export class WorkflowQueue {
     const jobs = this.jobs.filter((j) => all.some((p) => p.id === j.request.projectId))
     const id = String(args.projectId)
     const state = this.host.connections()?.media?.comfyui
+    if (name === 'get_studio_status') {
+      const conn = (await this.host.refreshConnections?.()) ?? this.host.connections()
+      const comfy = conn?.media?.comfyui
+      return {
+        access: this.access,
+        providers: conn?.providers ?? {},
+        media: conn?.media
+          ? {
+              frameInspector: !!conn.media.frameInspector,
+              antigravityImage: !!conn.media.antigravityImage,
+              codexImage: !!conn.media.codexImage,
+              comfyui: comfy
+                ? {
+                    ready: !!comfy.ready,
+                    port: comfy.port,
+                    detail: comfy.detail,
+                    canStart: !!comfy.canStart,
+                    canStartH3: !!comfy.canStartH3,
+                    canStart14: !!comfy.canStart14,
+                    canStartSound: !!comfy.canStartSound,
+                    images: comfy.images,
+                    videos: comfy.videos,
+                  }
+                : undefined,
+            }
+          : undefined,
+      }
+    }
+    if (name === 'start_local_service') {
+      this.requireWrite()
+      if (!this.host.startLocalService) throw Error('当前运行环境不支持通过 MCP 启动本机服务。')
+      const service = args.service as LocalService
+      const conn = await this.host.startLocalService(service)
+      const comfy = conn?.media?.comfyui
+      return {
+        service,
+        ready:
+          service === 'h3'
+            ? !!comfy?.videos?.[h3Model.id]?.ready
+            : service === 'wan14'
+              ? !!comfy?.videos?.[wan14Model.id]?.ready
+              : service === 'wan-sound'
+                ? !!comfy?.videos?.[wanSoundModel.id]?.ready
+                : !!comfy?.port,
+        comfyui: comfy
+          ? {
+              ready: !!comfy.ready,
+              port: comfy.port,
+              detail: comfy.detail,
+              images: comfy.images,
+              videos: comfy.videos,
+            }
+          : undefined,
+      }
+    }
     if (name === 'list_projects')
       return { projects: all.map(summary), access: this.access, styles: presets.map((s) => s.name) }
     if (name === 'list_jobs')
@@ -174,16 +300,23 @@ export class WorkflowQueue {
       if (name === 'get_job_status') return jobView(j)
       this.requireWrite()
       if (name === 'pause_job') {
-        if (j === this.executing && inFlight(j)) j.state = 'pausing'
-        else if (j.state === 'queued') {
+        if (j === this.executing && inFlight(j)) {
+          j.state = 'pausing'
+          if (this.waitingForGpu) this.controller?.abort()
+        } else if (j.state === 'queued') {
           j.state = 'paused'
           await this.persist(j)
         }
       } else if (j.state === 'blocked' || j.state === 'paused') {
         const p = this.project(j.request.projectId)
-        if (j.base !== p.updated) throw Error(stale)
         this.requireWrite(j.request.overwrite)
         if (j === this.executing || this.host.busy(p.id)) throw Error('项目正在保存，请稍后再试。')
+        if (j.base !== p.updated) {
+          // A title-only edit advances the durable checkpoint in the same write.
+          const saved = this.host.ledger(p.id)?.jobs.find((item) => item.jobId === j.jobId)
+          if (saved?.base !== p.updated) throw Error(stale)
+          j.base = saved.base
+        }
         j.state = 'queued'
         j.error = undefined
         this.admitting.add(j)
@@ -224,6 +357,7 @@ export class WorkflowQueue {
           agents: defaults.agents,
           references: [],
           episodes: Array.from({ length: Number(args.episodes || 1) }, emptyEpisode),
+          episodeMinutes: typeof args.episodeMinutes === 'number' ? args.episodeMinutes : undefined,
         }),
         ...defaults,
       }
@@ -231,22 +365,132 @@ export class WorkflowQueue {
       return summary(project)
     }
     const p = this.project(id)
+    if (name === 'update_project') {
+      this.requireWrite()
+      if (this.host.busy(id) || this.locked(id)) throw Error('工程正在编辑或执行任务，请稍后重试。')
+      const next: Project = { ...p }
+      if (typeof args.title === 'string') next.title = args.title.trim()
+      if (typeof args.ratio === 'string') next.ratio = args.ratio
+      if (typeof args.episodeMinutes === 'number') next.episodeMinutes = args.episodeMinutes
+      if (typeof args.style === 'string') {
+        const style = presets.find((s) => s.name === args.style)
+        if (!style) throw Error('未知风格，请通过 list_projects 查看可选风格。')
+        next.style = style
+      }
+      const saved = await this.persistProject(p, next)
+      return summary(saved)
+    }
     const episode = Number(args.episode) || undefined
     const shot = Number(args.shot) || undefined
     if (name === 'get_project') return projectView(p, episode, shot, state)
     if (!episode) throw Error('需要指定集数。')
+    if (name === 'cancel_pending_video') {
+      this.requireWrite()
+      if (!shot) throw Error('需要指定镜头序号。')
+      if (this.host.busy(id) || this.locked(id)) throw Error('工程正在编辑或执行任务，请稍后重试。')
+      const target = selected(p, { episode, shot })[0]
+      if (!target.pendingRun)
+        return { cleared: false, state: 'none', message: '该镜没有待找回的本机任务。' }
+      const runId = target.pendingRun.id
+      if (!this.host.cancelPending) throw Error('无法确认取消结果，已保留原任务记录。')
+      const result = await this.host.cancelPending(runId)
+      if (result.state === 'done') {
+        return {
+          cleared: false,
+          runId,
+          state: 'done',
+          message: '原任务已完成，请调用 generate_video 找回成片，未丢弃已有结果。',
+        }
+      }
+      if (!['cancelled', 'failed', 'missing'].includes(result.state))
+        return { cleared: false, runId, state: result.state, message: '尚未确认任务结束，已保留原任务记录。' }
+      // A user can edit while the local renderer handles cancellation. Apply only
+      // to the same receipt on the same shot, preserving even a reordered episode.
+      const current = this.project(id)
+      const original = current.episodes[episode - 1]?.shots.find((s) => s.id === target.id)
+      if (original?.pendingRun?.id !== runId) throw Error(stale)
+      const next: Project = {
+        ...current,
+        episodes: current.episodes.map((ep, i) =>
+          i !== episode - 1
+            ? ep
+            : {
+                ...ep,
+                shots: ep.shots.map((s) => (s === original ? { ...s, pendingRun: undefined } : s)),
+              },
+        ),
+      }
+      await this.persistProject(current, next)
+      return { cleared: true, runId, state: result.state, message: '已放弃原任务，可重新生成该镜。' }
+    }
+    if (name === 'update_shot') {
+      this.requireWrite()
+      if (!shot) throw Error('需要指定镜头序号。')
+      if (this.host.busy(id) || this.locked(id)) throw Error('工程正在编辑或执行任务，请稍后重试。')
+      const target = selected(p, { episode, shot })[0]
+      if (target.pendingRun) throw Error('该镜有待找回的本机任务，请先找回或放弃原任务。')
+      const updated = { ...target }
+      let visualChanged = false
+      let timingChanged = false
+      if (typeof args.camera === 'string' && args.camera !== updated.camera) {
+        updated.camera = args.camera.trim()
+        visualChanged = true
+      }
+      if (typeof args.description === 'string' && args.description !== updated.description) {
+        updated.description = args.description.trim()
+        visualChanged = true
+      }
+      if (typeof args.dialogue === 'string' && args.dialogue !== updated.dialogue) {
+        updated.dialogue = args.dialogue
+        visualChanged = true
+      }
+      if (typeof args.expectation === 'string') {
+        const val = args.expectation.trim() || undefined
+        if (val !== updated.expectation) {
+          updated.expectation = val
+          visualChanged = true
+        }
+      }
+      if (typeof args.seconds === 'number' && args.seconds !== updated.seconds) {
+        updated.seconds = args.seconds
+        timingChanged = true
+      }
+      if (typeof args.tier === 'string') {
+        updated.tierOverride = args.tier === 'auto' ? undefined : (args.tier as 'standard' | 'premium')
+      }
+      if (typeof args.beatCue === 'string') updated.beatCue = args.beatCue.trim() || undefined
+      if (typeof args.transition === 'string') updated.transition = args.transition.trim() || undefined
+      if (visualChanged && (updated.firstFrame || updated.keyFrame)) updated.framesOutdated = true
+      if ((visualChanged || timingChanged) && updated.video) updated.videoOutdated = true
+      const next: Project = {
+        ...p,
+        episodes: p.episodes.map((ep, i) =>
+          i !== episode - 1
+            ? ep
+            : { ...ep, shots: ep.shots.map((s) => (s.id === target.id ? updated : s)) },
+        ),
+      }
+      const saved = await this.persistProject(p, next)
+      return stageView(saved, updated, shot, state)
+    }
     if (name === 'plan_episode') {
       const steps = autoActions(p, { episode, shot })
+      const shots = selected(p, { episode, shot })
+      const targetSeconds = p.audioPlan ? Math.round(p.audioPlan.duration) : episodeTargetSeconds(p.episodeMinutes)
       return {
         projectId: id,
         episode,
         shot,
+        ...(p.episodeMinutes ? { episodeMinutes: p.episodeMinutes } : {}),
+        ...(targetSeconds ? { targetSeconds } : {}),
+        ...(p.audioPlan ? { audioBpm: p.audioPlan.bpm, audioFile: p.audioPlan.fileName } : {}),
+        currentSeconds: shots.reduce((n, s) => n + s.seconds, 0),
         steps: steps.map((action) => ({
           action,
           label: actionLabels[action],
           external: this.host.external(p, { projectId: id, requestId: 'plan', episode, shot, action }),
         })),
-        items: selected(p, { episode, shot }).map((s, i) => stageView(p, s, shot || i + 1, state)),
+        items: shots.map((s, i) => stageView(p, s, shot || i + 1, state)),
         write: this.access.write,
         externalAllowed: this.access.external,
         autoRetries: 1,
@@ -304,13 +548,30 @@ export class WorkflowQueue {
       this.kick()
     })
   }
+  private async runStage(p: Project, ctx: WorkflowContext, boundary: () => void) {
+    if (!this.host.withGpu || !gpuStages.has(ctx.request.action)) return this.host.run(p, ctx)
+    this.waitingForGpu = true
+    try {
+      ctx.progress(actionLabels[ctx.request.action] + ' · 等待本机资源')
+      return await this.host.withGpu(p.id, ctx.signal, () => {
+        this.waitingForGpu = false
+        ctx.signal.throwIfAborted()
+        boundary()
+        this.check(p, ctx.request)
+        ctx.connections = this.host.connections()
+        ctx.progress(actionLabels[ctx.request.action])
+        return this.host.run(p, ctx)
+      })
+    } finally {
+      this.waitingForGpu = false
+    }
+  }
   private async execute(j: WorkflowJob) {
     const r = j.request
-    const clock = performance.now()
+    this.startedAt = performance.now() - j.elapsedMs
     const controller = (this.controller = new AbortController())
-    const startMs = j.elapsedMs
     const tick = () => {
-      j.elapsedMs = startMs + Math.round(performance.now() - clock)
+      j.elapsedMs = Math.round(performance.now() - this.startedAt)
     }
     const boundary = () => {
       tick()
@@ -347,7 +608,7 @@ export class WorkflowQueue {
         progress(actionLabels[action])
         const keyFor = (key: string) => action + ':' + key
         const started = performance.now()
-        const result = await this.host.run(p, {
+        const ctx: WorkflowContext = {
           request,
           signal: controller.signal,
           connections: this.host.connections(),
@@ -366,7 +627,8 @@ export class WorkflowQueue {
           exportFile: async (blob, filename) => {
             if (!j.output) j.output = await this.host.exportFile(blob, j, filename)
           },
-        })
+        }
+        const result = await this.runStage(p, ctx, boundary)
         note(actionLabels[action] + ' · ' + ((performance.now() - started) / 1000).toFixed(1) + ' 秒')
         tick()
         await this.persist(j, result, 'stage:' + action)

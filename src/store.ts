@@ -3,6 +3,7 @@ import { readDataURL } from './importFiles.ts'
 import { restoredMediaAgents } from './media.ts'
 import { stampVoice, scriptChanged } from './shotTimeline.ts'
 import { markLegacyPreviews } from './videoSource.ts'
+import { ledgerAfterRename } from './automationPlan.ts'
 import type { WorkflowLedger } from './automationTypes.ts'
 
 const db = new Promise<IDBDatabase>((resolve, reject) => {
@@ -40,6 +41,12 @@ type Stored = Omit<Project, 'assets' | 'episodes'> & {
 }
 const ledgers = new Map<string, WorkflowLedger>()
 export const workflowLedgerFor = (id: string) => ledgers.get(id)
+// Retain the last committed references only while a job may need to resume.
+const checkpoints = new Map<string, Project>()
+function rememberCheckpoint(p: Project, ledger?: WorkflowLedger) {
+  if (ledger?.jobs.some((j) => j.state !== 'completed' && j.base === p.updated)) checkpoints.set(p.id, p)
+  else checkpoints.delete(p.id)
+}
 const images = new WeakMap<Asset, Blob>()
 const frames = new WeakMap<Shot, Partial<Record<FrameKey, { url: string; blob: Blob }>>>()
 const frameKeys = ['firstFrame', 'keyFrame', 'wanEndFrame'] as const
@@ -126,6 +133,7 @@ export async function loadLocal(): Promise<[Project[], Style[]]> {
     }),
   )
   await markLegacyPreviews(loaded.filter((_, i) => !projects[i].videoDefaultsVersion))
+  for (const p of loaded) rememberCheckpoint(p, ledgers.get(p.id))
   return [loaded, styles]
 }
 
@@ -154,13 +162,19 @@ async function write(id: string, project?: Stored) {
       } else {
         seen.delete(id)
         ledgers.delete(id)
+        checkpoints.delete(id)
       }
       resolve()
     }
   })
 }
 
-export async function saveProject(p: Project, ledger = ledgers.get(p.id)) {
+export async function saveProject(p: Project, ledger?: WorkflowLedger) {
+  if (!ledger) {
+    const existing = ledgers.get(p.id)
+    const previous = checkpoints.get(p.id)
+    ledger = existing && previous ? ledgerAfterRename(previous, p, existing) : existing
+  }
   // IndexedDB persists blobs outside the structured record, avoiding huge base64 copies.
   const assets = await Promise.all(
     p.assets.map(async (a) => {
@@ -174,7 +188,7 @@ export async function saveProject(p: Project, ledger = ledgers.get(p.id)) {
     }),
   )
   const episodes = await mapShots(p.episodes, storeShot)
-  return write(p.id, {
+  await write(p.id, {
     ...p,
     assets,
     episodes,
@@ -182,6 +196,7 @@ export async function saveProject(p: Project, ledger = ledgers.get(p.id)) {
     videoDefaultsVersion: 2,
     revision: crypto.randomUUID(),
   })
+  rememberCheckpoint(p, ledger)
 }
 export const removeProject = (id: string) => write(id)
 export const saveStyle = (style: Style) => transaction('styles', 'readwrite', (s) => s.put(style))

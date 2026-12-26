@@ -21,6 +21,7 @@ import type { Config } from './providers.ts'
 import type { Reference } from '../src/types.ts'
 import { defaultTextTimeout, isTimeout, textTimeoutChoices } from '../src/timeouts.ts'
 import { automationBridge, callDesktop } from './automation.ts'
+import { inspectMcpClients, installMcpClient, mcpClients, type McpClient } from './mcp-clients.ts'
 import { runStdio } from './mcp-stdio.ts'
 
 if (process.argv.includes('--mcp')) {
@@ -36,6 +37,9 @@ const reviewSkill = (
     ? getAsset('director-review.md', 'utf8')
     : await readFile(new URL('../skills/director-review/SKILL.md', import.meta.url), 'utf8')
 ).replace(/^---[\s\S]+?\n---\s*/, '')
+const directorSkill = packaged
+  ? getAsset('muxu-director.md', 'utf8')
+  : await readFile(new URL('../skills/muxu-director/SKILL.md', import.meta.url), 'utf8')
 const desktop = packaged && process.argv.includes('--desktop')
 const automation = automationBridge(port, desktop)
 const ticket = desktop ? process.env.MUXU_DESKTOP_TICKET : undefined
@@ -98,6 +102,21 @@ async function body(req: IncomingMessage, limit = 48 * 1024 * 1024) {
 
 async function api(path: string, data: Record<string, unknown>, signal: AbortSignal) {
   if (path === '/api/automation') return automation.ui(data, signal)
+  if (path === '/api/mcp-clients') {
+    if (!automation.enabled) throw Error('本机 MCP 服务未启用。')
+    return inspectMcpClients()
+  }
+  if (path === '/api/install-mcp') {
+    if (!automation.enabled) throw Error('本机 MCP 服务未启用。')
+    const client = data.client as McpClient
+    if (!mcpClients.includes(client)) throw Error('不支持的 MCP 客户端。')
+    const installedClient = await installMcpClient({
+      client,
+      config: automation.serverConfig(),
+      skillContent: data.installSkill === false ? undefined : directorSkill,
+    })
+    return { ...installedClient, clients: await inspectMcpClients() }
+  }
   if (path === '/api/video-task') return videoTask(config, data, signal)
   if (path === '/api/local-video-status') return localVideoStatus(data, signal)
   if (path === '/api/sound-status') return soundStatus()

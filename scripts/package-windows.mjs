@@ -96,6 +96,7 @@ try {
   await writeFile(notices, await licenses(webViewNotices))
   assets['licenses.txt'] = notices
   assets['director-review.md'] = join(root, 'skills', 'director-review', 'SKILL.md')
+  assets['muxu-director.md'] = join(root, 'skills', 'muxu-director', 'SKILL.md')
   await writeFile(
     config,
     JSON.stringify({

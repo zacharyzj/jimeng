@@ -1,6 +1,7 @@
 import { api, message } from './api.ts'
 import { actionBeats } from './actionBeats.ts'
 import { stagingNotes } from './directorReview.ts'
+import { scenePlan } from './sceneContinuity.ts'
 import { simpleSceneRules, simpleScenesEnabled } from './simpleScenes.ts'
 import type { Asset, Project, Provider, Shot } from './types.ts'
 
@@ -47,16 +48,21 @@ import { voiceStages } from './voiceDirection.ts'
 import { shotTimeline } from './shotTimeline.ts'
 function brief(p: Project, shot: Shot, designs: Asset[], instruction: string) {
   const custom = shot.videoPrompt?.trim()
+  const location = scenePlan(p, shot)
   const { frame, motion } = stagingNotes(shot, instruction)
   return {
     ratio: p.ratio,
     seconds: shot.seconds,
     scene: shot.scene,
+    sharedSet: location ? { previousEnd: location.previousEnd } : undefined,
     characters: shot.characters,
     ...(custom ? { videoPrompt: custom } : { description: shot.description, camera: shot.camera }),
     adjacent: neighbouringBeats(p, shot),
     dialogue: shot.dialogue,
     expectation: shot.expectation,
+    ...(shot.beatCue ? { beatCue: shot.beatCue } : {}),
+    ...(shot.transition ? { transition: shot.transition } : {}),
+    ...(p.audioPlan ? { audioBpm: p.audioPlan.bpm } : {}),
     timeline: shot.dubbing || shot.cues?.length ? shotTimeline(shot) : undefined,
     voiceStages: voiceStages(shot),
     voiceDirection: shot.voiceDirection,
@@ -87,6 +93,7 @@ export function directionKey(p: Project, shot: Shot, designs: Asset[], instructi
 }
 
 const rules = `你是短剧单镜导演。为同一个连续镜头写剧情首帧构图和视频动作提示词。
+sharedSet 表示同一地点多次使用。按 designs 的场景全景布局写出本机位可见地标、主体与地标的位置关系和运动路线。previousEnd 仅作上次同场的收尾参考，承接状态，不重演动作。反打按新视角推算，固定布景不得镜像、换位或随人漂移，不为特写增添画外物件。
 严格返回一个 JSON 对象 {"frame":"...","motion":"..."}，仅这两个非空字符串，不要 Markdown 或解释。
 两个字段分别用简洁、具体、可直接执行的英文电影指令，保留中文人名，分别控制在约 100 和 80 个英文词内。
 只拍资料中能看见的本镜内容。忠于原文，优先落实本次 instruction 与 videoPrompt。设计资料只用于匹配造型与环境，不添加其他人物、回忆、闪回或剧情。对白只体现口型和情绪，画外音不增加出镜者。内心活动与独白仅由眼神、耳朵和姿态表演，嘴巴保持自然闭合。对白按说话节奏分配开闭口，短叫只做一次张口，持续惊叫时明确下颌下落、元音持续张口和尾音收口，不能把上镜闭口姿态保持到发声段。无字幕、水印、拼图或设定图。
@@ -143,6 +150,7 @@ function localDirection(input: ReturnType<typeof brief>, simple: boolean, gallop
     input.voiceDirection,
     input.intonation && '音调' + input.intonation,
     seconds + ' 秒，延续首帧，保持一镜一动作，主体与背景的空间关系连贯',
+    input.sharedSet && '沿既定轴线和通道运动，地标相对位置不变，门窗与陈设不得镜像或漂移',
     walking && '连续交替迈步，脚掌接地、承重、蹬离，重心前移，负重与衣摆自然随动，不滑步',
     walking &&
       group &&

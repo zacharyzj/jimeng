@@ -1,4 +1,4 @@
-import { assetsForShot } from './skills.ts'
+import { assetsForShot } from './shotAssets.ts'
 import type { Project, Shot, Asset } from './types.ts'
 
 const formation =

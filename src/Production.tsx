@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   Clapperboard,
   Download,
+  Eye,
   Film,
   ImagePlus,
   MapPin,
@@ -30,12 +31,14 @@ import {
 } from 'lucide-react'
 import type { Asset, Project, Shot } from './types.ts'
 import type { Connections } from './api.ts'
+import { formatTimecode, shotAudioCueInfo } from './audioVideo.ts'
+import { background } from './background.ts'
 import { exportEpisode } from './cutExport.ts'
 import { videoContext } from './shotDesign.ts'
 import { readReference } from './importFiles.ts'
-import { download, labels as providerLabels } from './project.ts'
+import { download, episodeTargetSeconds, labels as providerLabels } from './project.ts'
 import { Modal, useMediaUrl } from './ui.tsx'
-import { SoundPanel } from './SoundPanel.tsx'
+import { applyShotDraft } from './shotDraft.ts'
 import { ShotAudit } from './ShotAudit.tsx'
 import { SubtitleOverlay } from './SubtitleOverlay.tsx'
 import { clipDuration } from './subtitles.ts'
@@ -69,6 +72,10 @@ import './shotTier.css'
 
 type Props = {
   p: Project
+  visible: boolean
+  exporting?: number
+  focusShot?: number
+  onSound: (panel: 'sound' | 'post', index: number, shotId: string) => void
   connections?: Connections
   openAgents: () => void
   tab: 'assets' | 'shots' | 'edit'
@@ -236,7 +243,7 @@ function AssetLibrary({
       <div className="pr-head">
         <select
           className="ib-view"
-          disabled={busy || loading}
+          disabled={loading}
           aria-label="资产查看范围"
           value={value}
           onChange={(e) => switchView(e.target.value)}
@@ -588,17 +595,23 @@ function EpisodeCards({
                     <small>
                       正式视频 {stats.finished} · 离线预演 {stats.previews} · 待生成 {stats.missing}　
                       {seconds(ep.shots)} 秒
+                      {(p.audioPlan ? Math.round(p.audioPlan.duration) : episodeTargetSeconds(p.episodeMinutes))
+                        ? ' / 目标 ' +
+                          (p.audioPlan
+                            ? Math.round(p.audioPlan.duration)
+                            : episodeTargetSeconds(p.episodeMinutes)) +
+                          ' 秒'
+                        : ''}
                     </small>
                     <button
                       className="pr-btn pr-end"
-                      disabled={busy}
                       onClick={() => {
                         setIndex(i)
                         open()
                       }}
                     >
-                      <Pencil />
-                      编辑分镜
+                      {busy ? <Eye /> : <Pencil />}
+                      {busy ? '查看分镜' : '编辑分镜'}
                     </button>
                   </>
                 ) : (
@@ -628,85 +641,44 @@ function EpisodeCards({
 
 function ShotForm({
   shot,
-  exists,
+  current,
+  adding,
+  locked,
   close,
   save,
 }: {
   shot: Shot
-  exists: boolean
+  current?: Shot
+  adding?: boolean
+  locked: boolean
   close: () => void
   save: (s: Shot) => void
 }) {
   const [draft, write] = useState(shot)
   const [characters, cast] = useState(shot.characters.join('、'))
+  const [error, setError] = useState('')
   return (
-    <Modal title={exists ? '编辑镜头' : '添加镜头'} close={close}>
+    <Modal title={adding ? '添加镜头' : '编辑镜头'} close={close}>
       <form
         className="pr-form"
+        onChange={() => setError('')}
         onSubmit={(e) => {
           e.preventDefault()
-          if (exists && draft === shot && characters === shot.characters.join('、')) return close()
-          if (
-            exists &&
-            characters === shot.characters.join('、') &&
-            (['scene', 'camera', 'seconds', 'description', 'dialogue'] as const).every(
-              (key) => draft[key] === shot[key],
-            )
-          ) {
-            save({
-              ...draft,
-              videoOutdated: !!(shot.video || shot.synced),
-              audit: undefined,
-              quality: undefined,
-              draftDirection: undefined,
-              ...(draft.expectation !== shot.expectation && shot.keyFrame ? { framesOutdated: true } : {}),
-            })
-            return
-          }
-          if (shot.video || shot.dubbing || shot.pendingRun) {
-            save({
-              ...draft,
-              characters: characters
-                .split(/[,，、]/)
-                .map((n) => n.trim())
-                .filter(Boolean),
-              framesOutdated: !!(shot.storyFirst || shot.keyFrame),
-              videoOutdated: !!shot.video,
-              cues: shot.cues?.filter((a) => a.source === 'plan' && a.start < draft.seconds),
-              draftDirection: undefined,
-              audit: undefined,
-              videoPrompt:
-                shot.camera === draft.camera && shot.description === draft.description
-                  ? draft.videoPrompt
-                  : undefined,
-            })
-            return
-          }
-          save({
+          if (locked || !current) return
+          const edited = {
             ...draft,
             characters: characters
               .split(/[,，、]/)
-              .map((n) => n.trim())
+              .map((name) => name.trim())
               .filter(Boolean),
-            video: undefined,
-            videoSource: undefined,
-            framesOutdated: !!(shot.storyFirst || shot.keyFrame),
-            videoOutdated: undefined,
-            direction: undefined,
-            draftDirection: undefined,
-            quality: undefined,
-            audit: undefined,
-            videoPrompt:
-              shot.camera === draft.camera && shot.description === draft.description
-                ? draft.videoPrompt
-                : undefined,
-            synced: undefined,
-            timing: undefined,
-            lipSync: undefined,
-            mouth: undefined,
-            processed: undefined,
-            dubbing: shot.dialogue === draft.dialogue ? shot.dubbing : undefined,
-          })
+          }
+          try {
+            const next = applyShotDraft(shot, edited, current)
+            if (!adding && next === current) return close()
+            save(next)
+          } catch (err) {
+            setError(err instanceof Error ? err.message : '保存失败，请重试。')
+          }
         }}
       >
         <div className="pr-fields">
@@ -763,6 +735,26 @@ function ShotForm({
             onChange={(e) => write({ ...draft, expectation: e.target.value })}
           />
         </label>
+        <div className="pr-fields">
+          <label>
+            转场设计
+            <input
+              maxLength={120}
+              placeholder="例如：踩重拍硬切 / 瞳孔匹配剪辑"
+              value={draft.transition ?? ''}
+              onChange={(e) => write({ ...draft, transition: e.target.value })}
+            />
+          </label>
+          <label>
+            踩点节奏
+            <input
+              maxLength={240}
+              placeholder="例如：1.2 秒重鼓转身，2.8 秒切光推进"
+              value={draft.beatCue ?? ''}
+              onChange={(e) => write({ ...draft, beatCue: e.target.value })}
+            />
+          </label>
+        </div>
         <label>
           对白 / 声音
           <textarea
@@ -795,11 +787,20 @@ function ShotForm({
             </select>
           </label>
         </div>
-        {shot.dubbing && <small>修改表演要求后，可在配音面板选择「应用到现有配音」。</small>}
+        {current?.dubbing && <small>修改表演要求后，可在配音面板选择「应用到现有配音」。</small>}
+        {locked && <small>制作期间会保留草稿，任务结束后即可保存。</small>}
+        {!current && <small className="warn">原镜头已不存在，请复制草稿后关闭。</small>}
+        {error && (
+          <small role="alert" className="warn">
+            {error}
+          </small>
+        )}
         <div className="pr-row">
           <button
             className="pr-btn pr-main pr-end"
-            disabled={!draft.scene.trim() || !draft.description.trim() || !draft.camera.trim()}
+            disabled={
+              locked || !current || !draft.scene.trim() || !draft.description.trim() || !draft.camera.trim()
+            }
           >
             保存镜头
           </button>
@@ -966,16 +967,13 @@ function ShotRecords({ shot, label, pause }: { shot: Shot; label: string; pause:
 }
 
 function Studio(props: Props & { back: () => void }) {
-  const { p, tab, index, setIndex, run, update, busy, notify, back } = props
+  const { p, tab, index, setIndex, run, update, busy, visible, exporting, back } = props
   const { selected, select } = props
-  const [draft, edit] = useState<Shot>()
+  const [draft, edit] = useState<{ shot: Shot; adding?: boolean }>()
   const [playing, play] = useState(false)
-  const [sound, openSound] = useState<'sound' | 'post'>()
   const [frame, openFrame] = useState(false)
   const [soundControl, editSoundControl] = useState(false)
   const [ending, openEnding] = useState(false)
-  const [progress, setProgress] = useState<number>()
-  const stop = useRef<AbortController>(null)
   const clip = useRef<HTMLVideoElement>(null)
   const current = useRef<HTMLButtonElement>(null)
   const cutting = tab === 'edit'
@@ -997,14 +995,14 @@ function Studio(props: Props & { back: () => void }) {
   useEffect(() => {
     const v = clip.current
     if (!v) return
-    v.muted = !!speechUrl || !!(shot?.videoS2V?.speech && !embedded)
+    v.muted = !!speechUrl || !!(shot?.videoS2V?.speech && !embedded) || !!music?.primary
     const speech = speechUrl ? new Audio(speechUrl) : null
     const environment = ambienceUrl ? new Audio(ambienceUrl) : null
     if (environment) environment.volume = ambience?.volume ?? 1
     const backing = musicUrl ? new Audio(musicUrl) : null
     if (backing) {
-      backing.loop = true
-      backing.volume = music?.volume ?? 0.2
+      backing.loop = !music?.primary
+      backing.volume = music?.volume ?? (music?.primary ? 1 : 0.2)
     }
     const tracks = [speech, environment, backing].filter((a): a is HTMLAudioElement => !!a)
     const pause = () => tracks.forEach((a) => a.pause())
@@ -1012,7 +1010,12 @@ function Studio(props: Props & { back: () => void }) {
       for (const a of tracks) {
         a.playbackRate = v.playbackRate
         if (!Number.isFinite(a.duration) || a.duration <= 0) continue
-        const target = a.loop ? (offset + v.currentTime) % a.duration : Math.min(a.duration, v.currentTime)
+        const target =
+          a === backing
+            ? a.loop
+              ? (offset + v.currentTime) % a.duration
+              : Math.min(a.duration, offset + v.currentTime)
+            : Math.min(a.duration, v.currentTime)
         if (Math.abs(target - a.currentTime) > tolerance) a.currentTime = target
       }
     }
@@ -1023,8 +1026,10 @@ function Studio(props: Props & { back: () => void }) {
     const resume = () => {
       align()
       if (v.paused || v.ended) return
-      for (const a of tracks)
-        if (a.loop || !a.duration || v.currentTime < a.duration) void a.play().catch(() => {})
+      for (const a of tracks) {
+        const position = a === backing ? offset + v.currentTime : v.currentTime
+        if (a.loop || !a.duration || position < a.duration) void a.play().catch(() => {})
+      }
     }
     for (const a of tracks) {
       a.preload = 'auto'
@@ -1052,12 +1057,14 @@ function Studio(props: Props & { back: () => void }) {
     speechUrl,
     musicUrl,
     music?.volume,
+    music?.primary,
     ambienceUrl,
     ambience?.volume,
     offset,
   ])
   const { finished, previews, missing } = videoStats(shots)
   const ready = finished + previews
+  const nextClip = (after: number) => shots.findIndex((s, i) => i > after && !!s.video)
   const agent = shotVideoAgent(p, shot)
   const { provider, model } = agent
   const s2v = agent.provider === 'comfyui' && model === wanSoundModel.id
@@ -1066,14 +1073,12 @@ function Studio(props: Props & { back: () => void }) {
   const defaultFast = a14b && shot && shotVideoAgent(p, { ...shot, lightx2v: undefined }).lightx2v
   const tier = shot && shotTier(shot)
   const demo = provider === 'demo'
-  const exporting = progress !== undefined
-  const locked = busy || exporting
+  const locked = busy || exporting !== undefined
   const name = `${p.title}-第${index + 1}集`
   const assets = shot ? videoContext(p, shot, index, '').designs : []
   const save = (newShots: Shot[]) =>
     update({ episodes: p.episodes.map((e, i) => (i === index ? { ...e, shots: newShots } : e)) })
 
-  useEffect(() => () => stop.current?.abort(), [])
   useEffect(() => {
     const item = current.current
     const strip = item?.parentElement
@@ -1083,8 +1088,11 @@ function Studio(props: Props & { back: () => void }) {
       strip.scrollBy({ left: left + (item.clientWidth - strip.clientWidth) / 2 })
   }, [pos])
   useEffect(() => {
-    if (playing && videoUrl) clip.current?.play().catch(() => play(false))
-  }, [playing, videoUrl, shot?.id])
+    if (!visible) {
+      clip.current?.pause()
+      play(false)
+    } else if (playing && videoUrl) clip.current?.play().catch(() => play(false))
+  }, [visible, playing, videoUrl, shot?.id])
   function choose(i: number) {
     play(false)
     select(i)
@@ -1092,7 +1100,7 @@ function Studio(props: Props & { back: () => void }) {
   function openPanel(panel: 'sound' | 'post') {
     play(false)
     clip.current?.pause()
-    openSound(panel)
+    props.onSound(panel, index, shot.id)
   }
   function move(step: number) {
     const list = shots.slice()
@@ -1101,29 +1109,33 @@ function Studio(props: Props & { back: () => void }) {
     save(list)
     choose(pos + step)
   }
-  async function downloadEpisode(onlyShot?: number) {
-    const controller = new AbortController()
-    stop.current = controller
+  function downloadEpisode(onlyShot?: number) {
     clip.current?.pause()
     play(false)
-    setProgress(0)
-    try {
-      const blob = await exportEpisode(
-        p,
-        { ...p.episodes[index], shots },
-        controller.signal,
-        setProgress,
-        onlyShot,
-      )
-      const url = URL.createObjectURL(blob)
-      const title = onlyShot === undefined ? name : name + '-镜头' + num(onlyShot)
-      download(url, title + (blob.type.includes('webm') ? '.webm' : '.mp4'))
-      setTimeout(() => URL.revokeObjectURL(url), 60_000)
-    } catch (err) {
-      if (!controller.signal.aborted) notify(err instanceof Error ? err.message : '导出失败')
-    } finally {
-      setProgress(undefined)
-    }
+    // Keep the submitted episode and shot fixed while the editor navigates elsewhere.
+    return background.run(
+      p.id,
+      {
+        kind: 'export',
+        title: onlyShot === undefined ? '导出本集' : '导出本镜',
+        episode: index + 1,
+        shotId: onlyShot === undefined ? undefined : shots[onlyShot].id,
+      },
+      async (task) => {
+        const blob = await exportEpisode(
+          p,
+          p.episodes[index],
+          task.signal,
+          (percent) => task.progress('正在合并画面与声音', percent),
+          onlyShot,
+        )
+        task.signal.throwIfAborted()
+        const url = URL.createObjectURL(blob)
+        const title = onlyShot === undefined ? name : name + '-镜头' + num(onlyShot)
+        download(url, title + (blob.type.includes('webm') ? '.webm' : '.mp4'))
+        setTimeout(() => URL.revokeObjectURL(url), 60_000)
+      },
+    )
   }
   return (
     <>
@@ -1168,12 +1180,7 @@ function Studio(props: Props & { back: () => void }) {
               </button>
             </>
           )}
-          <select
-            aria-label="选择分集"
-            value={index}
-            disabled={locked}
-            onChange={(e) => setIndex(Number(e.target.value))}
-          >
+          <select aria-label="选择分集" value={index} onChange={(e) => setIndex(Number(e.target.value))}>
             {p.episodes.map((ep, i) => (
               <option key={i} value={i}>
                 第 {i + 1} 集 · {ep.title}
@@ -1182,11 +1189,11 @@ function Studio(props: Props & { back: () => void }) {
           </select>
         </div>
         {shot &&
-          (cutting || exporting) &&
-          (exporting ? (
-            <button className="pr-btn" onClick={() => stop.current?.abort()}>
+          (cutting || exporting !== undefined) &&
+          (exporting !== undefined ? (
+            <button className="pr-btn" onClick={() => background.stop(p.id)}>
               <X />
-              取消导出 {progress}%
+              取消导出 {exporting}%
             </button>
           ) : (
             <button
@@ -1215,7 +1222,7 @@ function Studio(props: Props & { back: () => void }) {
               <div className="pr-script">
                 <div className="pr-row">
                   <h3>镜头 {num(pos)}</h3>
-                  <button className="pr-btn pr-end" disabled={locked} onClick={() => edit(shot)}>
+                  <button className="pr-btn pr-end" disabled={locked} onClick={() => edit({ shot })}>
                     <Pencil />
                     编辑镜头
                   </button>
@@ -1327,6 +1334,36 @@ function Studio(props: Props & { back: () => void }) {
                     <p>{shot.expectation}</p>
                   </>
                 )}
+                {(shot.transition || shot.beatCue) && (
+                  <>
+                    <small>转场与踩点</small>
+                    <p>{[shot.transition && '转场：' + shot.transition, shot.beatCue].filter(Boolean).join(' · ')}</p>
+                  </>
+                )}
+                {p.audioPlan &&
+                  (() => {
+                    const info = shotAudioCueInfo(p.audioPlan, offset, shot.seconds)
+                    return (
+                      <>
+                        <small>
+                          音频对齐 · {formatTimecode(offset)}–{formatTimecode(offset + shot.seconds)}
+                          {info.section ? ' · ' + info.section.label : ''}
+                        </small>
+                        <p>
+                          {info.hits.length
+                            ? '踩点：' +
+                              info.hits
+                                .map(
+                                  (h) =>
+                                    `+${h.offset}s${h.kind === 'drop' ? '（爆发）' : h.kind === 'downbeat' ? '（重拍）' : ''}`,
+                                )
+                                .join('、')
+                            : '本镜无强重拍，可保持平滑运镜'}
+                          {info.lyrics.length ? ' · 歌词：' + info.lyrics.join(' / ') : ''}
+                        </p>
+                      </>
+                    )
+                  })()}
                 {(shot.voiceDirection || shot.intonation) && (
                   <>
                     <small>语气与音调</small>
@@ -1335,7 +1372,7 @@ function Studio(props: Props & { back: () => void }) {
                 )}
                 <small>对白 / 声音</small>
                 <p>{shot.dialogue || '无'}</p>
-                <ShotAudit episode={p.episodes[index]} index={pos} />
+                <ShotAudit project={p} episode={p.episodes[index]} index={pos} />
                 <StoryImages shot={shot} />
                 {shot.frameReview && <FrameReview key={shot.id} shot={shot} />}
                 {shot.framesOutdated && <small className="warn">分镜或参考图有变化，请核对现有画面。</small>}
@@ -1436,7 +1473,9 @@ function Studio(props: Props & { back: () => void }) {
                     ref={clip}
                     src={videoUrl}
                     onEnded={() => {
-                      if (playing && pos + 1 < shots.length) select(pos + 1)
+                      if (!visible || !playing) return
+                      const next = nextClip(pos)
+                      if (next >= 0) select(next)
                       else play(false)
                     }}
                   />
@@ -1474,25 +1513,25 @@ function Studio(props: Props & { back: () => void }) {
                 {a14b && (!cutting || !shot.video) && (
                   <small>本次 · {fast ? '加速 4 步' : '标准 20 步'}</small>
                 )}
-                {cutting && shot.video ? (
+                {cutting && ready > 0 && (
                   <button
                     className="pr-btn"
-                    disabled={locked || ready < shots.length}
                     onClick={() => {
                       if (playing) {
                         clip.current?.pause()
                         play(false)
                       } else {
                         if (clip.current) clip.current.currentTime = 0
-                        select(0)
+                        select(nextClip(-1))
                         play(true)
                       }
                     }}
                   >
                     <Play />
-                    {playing ? '停止连播' : '从头连播'}
+                    {playing ? '停止连播' : missing ? '连播已生成镜头' : '从头连播'}
                   </button>
-                ) : (
+                )}
+                {(!cutting || !shot.video) && (
                   <button
                     className="pr-btn pr-main"
                     disabled={locked || (demo && !!shot.video && !isPreview(shot))}
@@ -1530,11 +1569,18 @@ function Studio(props: Props & { back: () => void }) {
                 {cutting ? '剪辑顺序' : '镜头列表'}　
                 <small>
                   {shots.length} 个镜头 · {seconds(shots)} 秒
+                  {(p.audioPlan ? Math.round(p.audioPlan.duration) : episodeTargetSeconds(p.episodeMinutes))
+                    ? ' / 目标 ' +
+                      (p.audioPlan
+                        ? Math.round(p.audioPlan.duration)
+                        : episodeTargetSeconds(p.episodeMinutes)) +
+                      ' 秒'
+                    : ''}
                 </small>
               </h3>
               <small>
-                {exporting
-                  ? '正在实时合并，请保持当前页面可见'
+                {exporting !== undefined
+                  ? '正在后台导出，可切换页签，请保持工作室窗口可见'
                   : `正式视频 ${finished} / ${shots.length} · 离线预演 ${previews} · 待生成 ${missing}`}
                 {cutting && previews > 0 && <span className="pr-offline">　导出将包含预演</span>}
               </small>
@@ -1560,13 +1606,16 @@ function Studio(props: Props & { back: () => void }) {
                 disabled={locked}
                 onClick={() =>
                   edit({
-                    id: crypto.randomUUID(),
-                    scene: shot.scene,
-                    characters: shot.characters,
-                    seconds: shot.seconds,
-                    camera: shot.camera,
-                    description: '',
-                    dialogue: '',
+                    adding: true,
+                    shot: {
+                      id: crypto.randomUUID(),
+                      scene: shot.scene,
+                      characters: shot.characters,
+                      seconds: shot.seconds,
+                      camera: shot.camera,
+                      description: '',
+                      dialogue: '',
+                    },
                   })
                 }
               >
@@ -1586,7 +1635,6 @@ function Studio(props: Props & { back: () => void }) {
                 <button
                   key={s.id}
                   ref={pos === i ? current : null}
-                  disabled={exporting}
                   aria-pressed={pos === i}
                   title={s.description}
                   onClick={() => choose(i)}
@@ -1665,26 +1713,15 @@ function Studio(props: Props & { back: () => void }) {
               }}
             />
           )}
-          {sound && (
-            <SoundPanel
-              key={shot.id}
-              project={p}
-              initialPanel={sound}
-              episode={p.episodes[index]}
-              shot={shot}
-              close={() => openSound(undefined)}
-              commit={(patch) =>
-                update({ episodes: p.episodes.map((e, i) => (i === index ? { ...e, ...patch } : e)) })
-              }
-            />
-          )}
           {draft && (
             <ShotForm
-              shot={draft}
-              exists={draft.id === shot.id}
+              shot={draft.shot}
+              current={draft.adding ? draft.shot : shots.find((s) => s.id === draft.shot.id)}
+              adding={draft.adding}
+              locked={locked}
               close={() => edit(undefined)}
               save={(s) => {
-                if (s.id === shot.id) save(shots.map((item) => (item.id === s.id ? s : item)))
+                if (!draft.adding) save(shots.map((item) => (item.id === s.id ? s : item)))
                 else {
                   save([...shots, s])
                   choose(shots.length)
@@ -1701,7 +1738,10 @@ function Studio(props: Props & { back: () => void }) {
 
 export function Production(props: Props) {
   const [details, show] = useState(false)
-  const { p, tab, index } = props
+  const { p, tab, index, focusShot } = props
+  useEffect(() => {
+    if (focusShot && tab === 'shots') show(true)
+  }, [focusShot])
   return (
     <section className="pr">
       {tab === 'assets' ? (

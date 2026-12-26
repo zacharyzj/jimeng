@@ -69,6 +69,8 @@ export type Shot = {
   alternative?: Partial<Shot>
   sourceTake?: string
   expectation?: string
+  transition?: string
+  beatCue?: string
   voiceDirection?: string
   intonation?: string
   dialogue: string
@@ -167,6 +169,8 @@ export type ProductionChange = Change &
           | 'camera'
           | 'description'
           | 'expectation'
+          | 'transition'
+          | 'beatCue'
           | 'voiceDirection'
           | 'intonation'
           | 'scene'
@@ -225,6 +229,8 @@ export type Project = Script & {
   media?: 'demo' | 'gemini'
   portrait: string
   shotLength: number
+  episodeMinutes?: number
+  audioPlan?: import('./audioVideo.ts').AudioPlan
   messages: ProjectMessage[]
   scriptReview?: ReviewQueue
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
-import { emptyEpisode, makeProject } from '../src/project.ts'
+import { emptyEpisode, makeProject, record } from '../src/project.ts'
 import type { Project, Shot } from '../src/types.ts'
 
 // Supply only the IndexedDB and FileReader operations used by loadLocal and saveProject.
@@ -89,7 +89,7 @@ test('旧首帧字符串和新 Blob 双向兼容，重存未改动镜头不再�
       headers: { 'Content-Type': 'image/png' },
     })
   })
-  const { loadLocal, saveProject } = await import('../src/store.ts')
+  const { loadLocal, saveProject, workflowLedgerFor } = await import('../src/store.ts')
   const [[loaded]] = await loadLocal()
   assert.equal(loaded.mediaAgents?.video.provider, 'comfyui')
   assert.equal(loaded.episodes[0].shots[100].firstFrame, url(100))
@@ -108,4 +108,37 @@ test('旧首帧字符串和新 Blob 双向兼容，重存未改动镜头不再�
   await saveProject(restored)
   assert.equal(calls.mock.callCount(), 102)
   assert.equal(await (row.episodes[0].shots[0].firstFrame as Blob).text(), '999')
+
+  await t.test('界面单独重命名后可重启续作；即使改名记录相同也不能掩盖镜头改动', async () => {
+    const [[project]] = await loadLocal()
+    await saveProject(project, {
+      jobs: [
+        {
+          jobId: 'job',
+          request: { projectId: project.id, requestId: 'view', action: 'generate_frames', episode: 1 },
+          base: project.updated,
+          created: project.updated,
+          updated: project.updated,
+          state: 'paused',
+          progress: '已暂停',
+          stages: ['generate_frames'],
+          keys: ['generate_frames:first:0'],
+          notes: [],
+          elapsedMs: 0,
+        },
+      ],
+    })
+    const [[before]] = await loadLocal()
+    const renamed = record({ ...before, title: '月台新版', updated: before.updated + 1 }, '重命名')
+    await saveProject(renamed)
+    const [[reopened]] = await loadLocal()
+    assert.equal(workflowLedgerFor(project.id)?.jobs[0].base, renamed.updated)
+    const episodes = reopened.episodes.map((ep) => ({
+      ...ep,
+      shots: ep.shots.map((shot) => ({ ...shot, camera: '近景' })),
+    }))
+    await saveProject(record({ ...reopened, title: '改镜版', episodes, updated: reopened.updated + 1 }, '重命名'))
+    await loadLocal()
+    assert.equal(workflowLedgerFor(project.id)?.jobs[0].base, renamed.updated)
+  })
 })

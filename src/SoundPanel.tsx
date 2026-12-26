@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { LoaderCircle, Mic, Music, AudioLines, SlidersHorizontal } from 'lucide-react'
 import { api, message } from './api.ts'
+import { background, type TaskHandle } from './background.ts'
 import type { Episode, Shot, Project } from './types.ts'
 import { castVoices, initialVoice, speechRequest, voiceVersion } from './dubbingVoice.ts'
 import { readDataURL } from './importFiles.ts'
@@ -63,11 +64,17 @@ import { musicTimeout, speechTimeout, syncTimeout, postprocessTimeout } from './
 import './sound.css'
 
 type Panel = 'sound' | 'post'
+type JobKind = SoundTool | 'ambience' | 'timing' | 'acting'
 type Props = {
   project: Project
   initialPanel: Panel
   episode: Episode
   shot: Shot
+  visible: boolean
+  agentBusy: boolean
+  collapse: () => void
+  reveal: () => void
+  finish: () => void
   commit: (patch: Partial<Episode>) => void
   close: () => void
 }
@@ -78,7 +85,15 @@ const limits = {
   music: musicTimeout,
   postprocess: postprocessTimeout,
 }
-const tasks = { speech: '生成配音', sync: '同步口型', music: '生成音乐', postprocess: '处理本镜' }
+const tasks = {
+  speech: '生成配音',
+  sync: '同步口型',
+  music: '生成音乐',
+  postprocess: '处理本镜',
+  ambience: '生成环境音',
+  timing: '检查并校准口型',
+  acting: '调整配音表演',
+}
 const controls = { speech: Mic, sync: AudioLines, music: Music, postprocess: SlidersHorizontal }
 const keepOption = ['restoreFaces', 'KEEP 人脸修复', '多人跟踪 · 局部修复'] as const
 const options = [
@@ -88,7 +103,19 @@ const options = [
   ['upscale', '2× 超分辨率', 'Real-ESRGAN · 宽高翻倍'],
 ] as const
 
-export function SoundPanel({ project, initialPanel, episode, shot, commit, close }: Props) {
+export function SoundPanel({
+  project,
+  initialPanel,
+  episode,
+  shot,
+  visible,
+  agentBusy,
+  collapse,
+  reveal,
+  finish,
+  commit,
+  close,
+}: Props) {
   const [panel, open] = useState(initialPanel)
   const [status, setStatus] = useState<SoundStatus>()
   const [effects, choose] = useState<Effects>(() => postSettings(shot.processed))
@@ -151,18 +178,18 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
   const [narration, narrate] = useState(edited.dubbing?.narration ?? offscreen(shot.dialogue))
   const [manual, setManual] = useState(!!shot.mouth)
   const [mouth, setMouth] = useState(shot.mouth)
-  const [progress, showProgress] = useState('')
+  const [progress, setProgress] = useState('')
   const index = episode.shots.indexOf(shot)
   const [prompt, describe] = useState(
     episode.music?.prompt || '舒缓的电影配乐，钢琴与弦乐，克制、温暖，纯音乐，无人声',
   )
   const duration = Math.ceil(episode.shots.reduce((s, item) => s + clipDuration(item), 0))
   const [seconds, durationChange] = useState(Math.max(10, Math.min(120, duration)))
-  const [volume, changeVolume] = useState(episode.music?.volume ?? 0.2)
+  const [volume, changeVolume] = useState(episode.music?.volume ?? (episode.music?.primary ? 1 : 0.2))
   const [error, fail] = useState('')
   const [notice, note] = useState('')
-  const [job, setJob] = useState<{ kind: SoundTool | 'ambience' | 'timing' | 'acting'; since: number }>()
-  const busy = job?.kind
+  const [job, setJob] = useState<{ kind: JobKind; since: number }>()
+  const busy = !!job || agentBusy
   const [refresh, scan] = useState(0)
   const dialogue = useDialogue(shot, cast)
   const design = (key: string) => {
@@ -176,7 +203,6 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
   const voiceError = multi ? voiceIssue(dialogue, cast, status, instructed) : ''
   const directSingle = instructed && !reference && !preset.startsWith('kokoro:')
   const oldTools = multi && status?.latentsync?.ready && !status.latentsync.segmented
-  const abort = useRef<AbortController>(null)
   const speech = useMediaUrl(shot.dubbing?.audio)
   const bgm = useMediaUrl(episode.music?.audio)
   const sync = useMediaUrl(shot.synced)
@@ -207,19 +233,57 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
       })
     return () => c.abort()
   }, [refresh])
-  useEffect(() => () => abort.current?.abort(), [])
   const save = (patch: Partial<Shot>) =>
     commit({ shots: episode.shots.map((s) => (s.id === shot.id ? { ...s, ...patch } : s)) })
   function changeVoice(dubbing?: Shot['dubbing']) {
     save({ dubbing, ...removeLipSync(shot) })
   }
-  async function make(kind: SoundTool | 'ambience' | 'timing' | 'acting', batch = false) {
-    if (abort.current) return
-    const c = new AbortController()
-    abort.current = c
+  async function make(kind: JobKind, batch = false) {
+    if (busy) return
     fail('')
     note('')
     setJob({ kind, since: Date.now() })
+    setProgress('等待执行…')
+    const title = batch ? (kind === 'speech' ? '生成本集配音' : '生成本集环境音') : tasks[kind]
+    let started = false
+    try {
+      await background.run(
+        project.id,
+        {
+          title,
+          kind: 'sound',
+          panel,
+          episode: project.episodes.indexOf(episode) + 1,
+          shotId: shot.id,
+          model: kind === 'timing' || kind === 'ambience' || kind === 'acting' ? undefined : service(kind),
+          batch,
+          gpu: kind !== 'ambience',
+          reveal,
+        },
+        async (task) => {
+          started = true
+          setProgress('')
+          task.progress(title)
+          let summary = ''
+          await render(kind, batch, task, (text) => {
+            summary = text
+            note(text)
+          })
+          return summary
+        },
+      )
+      if (!started) fail('本次任务未启动，可在任务中心查看状态。')
+    } finally {
+      setProgress('')
+      setJob(undefined)
+      finish()
+    }
+  }
+  async function render(kind: JobKind, batch: boolean, c: TaskHandle, note: (text: string) => void) {
+    function showProgress(text: string) {
+      setProgress(text)
+      c.progress(text)
+    }
     const savedShot = shot
     try {
       const shot =
@@ -467,10 +531,7 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
       )
     } catch (e) {
       fail(c.signal.aborted ? '已取消本机任务。' : message(e))
-    } finally {
-      abort.current = null
-      showProgress('')
-      setJob(undefined)
+      throw e
     }
   }
   function effectOption([key, label, detail]: (typeof options)[number]) {
@@ -542,11 +603,11 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
         <button
           type="button"
           className="pr-btn"
-          disabled={!!busy || !component?.ready || disabled}
+          disabled={busy || !component?.ready || disabled}
           onClick={() => void make(kind)}
         >
-          {kind === busy ? <LoaderCircle className="spin" /> : <Icon />}
-          {busy === kind
+          {kind === job?.kind ? <LoaderCircle className="spin" /> : <Icon />}
+          {job?.kind === kind
             ? progress || '本机处理中…'
             : kind === 'speech' && multi
               ? '生成分段配音'
@@ -572,34 +633,36 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
       </div>
     )
   }
+  if (!visible) return null
   return (
-    <Modal
-      title="后期处理"
-      wide
-      close={() => {
-        abort.current?.abort()
-        close()
-      }}
-    >
+    <Modal title="后期处理" wide close={job ? collapse : close}>
       <div className="snd">
         <div className="snd-info">
           <span>
             本机渲染 · 镜头 {index + 1} · {+clipSeconds.toFixed(2)} 秒
           </span>
-          <button className="pr-btn" disabled={!!busy} onClick={() => scan((x) => x + 1)}>
-            刷新组件
-          </button>
+          {job ? (
+            <button className="pr-btn" onClick={collapse}>
+              收起
+            </button>
+          ) : (
+            <button className="pr-btn" disabled={agentBusy} onClick={() => scan((x) => x + 1)}>
+              刷新组件
+            </button>
+          )}
         </div>
+        {job && <small>收起后任务会继续进行，可从「任务中心」定位回这里。</small>}
+        {agentBusy && <small>Agent 正在制作，任务结束后可继续编辑。</small>}
         <div className="snd-tabs">
-          <button disabled={!!busy} aria-pressed={panel === 'sound'} onClick={() => open('sound')}>
+          <button disabled={busy} aria-pressed={panel === 'sound'} onClick={() => open('sound')}>
             配音与配乐
           </button>
-          <button disabled={!!busy} aria-pressed={panel === 'post'} onClick={() => open('post')}>
+          <button disabled={busy} aria-pressed={panel === 'post'} onClick={() => open('post')}>
             画面增强
           </button>
         </div>
         {panel === 'post' ? (
-          <fieldset disabled={!!busy}>
+          <fieldset disabled={busy}>
             <legend>镜头后期</legend>
             <small>
               {shot.video
@@ -659,14 +722,14 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
         ) : (
           <>
             <div className="snd-tabs" aria-label="配音方式">
-              <button disabled={!!busy} aria-pressed={!multi} onClick={() => setMulti(false)}>
+              <button disabled={busy} aria-pressed={!multi} onClick={() => setMulti(false)}>
                 单人配音
               </button>
-              <button disabled={!!busy} aria-pressed={multi} onClick={() => setMulti(true)}>
+              <button disabled={busy} aria-pressed={multi} onClick={() => setMulti(true)}>
                 多人分段
               </button>
             </div>
-            <fieldset disabled={!!busy}>
+            <fieldset disabled={busy}>
               <legend>{multi ? '分段配音' : '镜头配音'}</legend>
               {(shot.voiceDirection || shot.intonation) && (
                 <small>
@@ -942,7 +1005,7 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
                 </>
               )}
             </fieldset>
-            <fieldset disabled={!!busy}>
+            <fieldset disabled={busy}>
               <legend>对白口型</legend>
               <label>
                 <input
@@ -1168,7 +1231,7 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
             <AmbiencePanel
               episode={episode}
               index={index}
-              disabled={!!busy}
+              disabled={busy}
               progress={progress}
               make={(batch) => void make('ambience', batch)}
               save={(ambience) => save({ ambience })}
@@ -1176,10 +1239,10 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
             <SubtitlesPanel
               episode={episode}
               shot={shot}
-              disabled={!!busy}
+              disabled={busy}
               save={(subtitles) => commit({ subtitles })}
             />
-            <fieldset disabled={!!busy}>
+            <fieldset disabled={busy}>
               <legend>本集背景音乐</legend>
               <textarea
                 aria-label="配乐描述"
@@ -1217,7 +1280,11 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
                   />
                 </label>
               </div>
-              <small>本集约 {duration} 秒。音乐不足时循环播放，超出时随画面结束。</small>
+              <small>
+                {episode.music?.primary
+                  ? `当前为音频成片原声轨（约 ${duration} 秒），导出与播放将从 0:00 精准同步，不循环。`
+                  : `本集约 ${duration} 秒。音乐不足时循环播放，超出时随画面结束。`}
+              </small>
               {action('music', !prompt.trim() || !Number.isInteger(seconds) || seconds < 10 || seconds > 120)}
               {bgm && (
                 <div className="snd-row">
@@ -1239,13 +1306,13 @@ export function SoundPanel({ project, initialPanel, episode, shot, commit, close
             </fieldset>
           </>
         )}
-        {busy && (
-          <button className="pr-btn" onClick={() => abort.current?.abort()}>
+        {job && (
+          <button className="pr-btn" onClick={() => background.stop(project.id)}>
             停止生成
           </button>
         )}
         <div role="status" className={error ? 'warn' : ''}>
-          {error || notice || '生成结果自动保存在项目中。处理时关闭窗口将取消本次任务。'}
+          {error || notice || '生成结果自动保存在项目中。'}
         </div>
       </div>
     </Modal>

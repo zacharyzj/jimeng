@@ -228,7 +228,7 @@ export function offscreen(dialogue: string) {
     dialogue.trim(),
   )
 }
-export type Soundtrack = { prompt: string; volume: number; audio: Blob }
+export type Soundtrack = { prompt: string; volume: number; audio: Blob; primary?: boolean }
 export function startAt(shots: Parameters<typeof clipDuration>[0][], pos: number) {
   let offset = 0
   for (const item of shots.slice(0, pos)) offset += clipDuration(item)

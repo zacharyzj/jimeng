@@ -10,7 +10,14 @@ import {
   videoPrompt,
 } from '../src/skills.ts'
 import { demoResult } from '../src/demo.ts'
-import { scriptText } from '../src/project.ts'
+import {
+  episodeTargetSeconds,
+  formatEpisodeMinutes,
+  parseEpisodeMinutes,
+  scriptText,
+} from '../src/project.ts'
+import { chatPrompt } from '../src/chat.ts'
+import { inspirationPrompt, offlineInspiration } from '../src/inspiration.ts'
 import { readReference, readScript } from '../src/importFiles.ts'
 
 function project(): Project {
@@ -224,4 +231,63 @@ test('单集故事包含完整结尾，镜头按场景匹配人物造型并纳�
   assert.ok(assetsForShot(p, shot).some((a) => a.id === 'key'))
   const updated = demoResult(p, 'body', 0, '把黄色雨衣改成蓝色雨衣').episodes![0]
   assert.equal(updated.body, e.body.replaceAll('黄色雨衣', '蓝色雨衣'))
+})
+
+test('每集目标时长校验边界并将时长约束传入大纲、正文、分镜、对话与灵感提示词', () => {
+  assert.equal(parseEpisodeMinutes(''), undefined)
+  assert.equal(parseEpisodeMinutes('  '), undefined)
+  assert.equal(parseEpisodeMinutes('0.5'), 0.5)
+  assert.equal(parseEpisodeMinutes('3'), 3)
+  assert.equal(parseEpisodeMinutes('1.5'), 1.5)
+  assert.equal(parseEpisodeMinutes('30'), 30)
+  assert.equal(parseEpisodeMinutes('0.4'), null)
+  assert.equal(parseEpisodeMinutes('30.5'), null)
+  assert.equal(parseEpisodeMinutes('3.15'), null)
+  assert.equal(parseEpisodeMinutes('abc'), null)
+  assert.equal(episodeTargetSeconds(3), 180)
+  assert.equal(episodeTargetSeconds(undefined), undefined)
+  assert.equal(formatEpisodeMinutes(3), '3 分钟')
+
+  const p = project()
+  assert.ok(!buildPrompt(p, 'outline', 0, '').includes('每集目标时长'))
+  p.episodeMinutes = 3
+  p.episodes[0] = {
+    title: '初访',
+    outline: '夜班进入 404 号柜',
+    body: '场1-1 夜 内 招领处',
+    shots: [
+      {
+        id: 's1',
+        scene: '招领处',
+        characters: [],
+        camera: '中景',
+        description: '柜台微光',
+        dialogue: '',
+        seconds: 5,
+      },
+    ],
+  }
+  const outlinePrompt = buildPrompt(p, 'outline', 0, '')
+  const bodyPrompt = buildPrompt(p, 'body', 0, '')
+  const shotsPrompt = buildPrompt(p, 'shots', 0, '')
+  assert.match(outlinePrompt, /每集目标时长约 3 分钟（约 180 秒）/)
+  assert.match(bodyPrompt, /本集目标成片时长约 3 分钟（约 180 秒）/)
+  assert.match(shotsPrompt, /153 至 207 秒/)
+  assert.ok(shotsPrompt.includes('"每集目标秒数":180'))
+
+  const writerChat = chatPrompt(p, { kind: 'script', scope: 1, focus: 1, outline: false }, '检查节奏')
+  assert.match(writerChat, /每集目标时长约 3 分钟（约 180 秒）/)
+  const shotChat = chatPrompt(p, { kind: 'shots', episode: 1 }, '调整时长')
+  assert.match(shotChat, /目标总时长约 3 分钟（约 180 秒），当前合计 5 秒/)
+  assert.ok(shotChat.includes('"targetSeconds":180'))
+
+  const brief = {
+    style: p.style,
+    audience: p.audience,
+    count: 10,
+    ratio: '9:16',
+    episodeMinutes: 3,
+  }
+  assert.match(inspirationPrompt(brief), /10 集，画面比例：9:16，每集目标时长：约 3 分钟/)
+  assert.match(offlineInspiration(brief), /10 集（每集约 3 分钟） 9:16/)
 })

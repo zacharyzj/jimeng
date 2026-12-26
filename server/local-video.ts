@@ -39,7 +39,8 @@ export type Observer = {
 }
 export type Transport = {
   inspect: (remote: Remote, signal: AbortSignal) => Promise<Buffer | 'pending' | 'unknown'>
-  cancel: (remote: Remote) => Promise<void>
+  // The remote job may already have produced a recoverable video.
+  cancel: (remote: Remote) => Promise<void | Buffer>
 }
 // Only explicit workflow rejections and ComfyUI history errors are final.
 // A lost HTTP response or a deadline is never proof that generation failed.
@@ -174,6 +175,14 @@ function finish(run: Run, bytes: Buffer) {
 const url = (bytes: Buffer) => 'data:video/mp4;base64,' + bytes.toString('base64')
 const active = new Map<string, { controller: AbortController; result: Promise<string> }>()
 const uncertain = '暂时无法确认本机任务状态，请稍后查询，未重复提交。'
+function settled(run: Run) {
+  return (
+    run.state === 'failed' ||
+    run.state === 'cancelled' ||
+    run.acknowledged ||
+    (run.state === 'done' && existsSync(path(run.id, '.mp4')))
+  )
+}
 function response(run: Run, fetch = false) {
   const cached = run.state === 'done' && existsSync(path(run.id, '.mp4'))
   let video: string | undefined
@@ -202,7 +211,7 @@ export async function queryLocalVideo(
   const action = request.action ?? 'status'
   if (action !== 'status' && action !== 'fetch' && action !== 'cancel' && action !== 'ack')
     throw Error('未知本机视频任务操作。')
-  const run = read(id)
+  let run = read(id)
   if (!run)
     return { id, state: 'missing' as const, detail: '未找到本机视频任务。', cached: false, video: undefined }
   if (run.state === 'done' && action === 'ack') {
@@ -213,21 +222,29 @@ export async function queryLocalVideo(
     const file = path(id, '.mp4')
     if (existsSync(file)) unlinkSync(file)
   }
-  if (
-    run.state === 'failed' ||
-    run.state === 'cancelled' ||
-    run.acknowledged ||
-    (run.state === 'done' && existsSync(path(id, '.mp4')))
-  )
-    return response(run, action === 'fetch')
+  if (settled(run)) return response(run, action === 'fetch')
   if (action === 'ack') throw Error('本机视频尚未保存，无法释放缓存。')
   const running = active.get(id)
   if (action === 'cancel') {
+    if (run.state === 'done') return response(run)
     if (run.remote) {
-      // Cancellation is scoped to this server-generated ComfyUI ID only.
-      await transport.cancel(run.remote)
-      const latest = read(id)!
-      if (latest.state === 'done') return response(latest)
+      const remote = run.remote
+      const result = await transport.cancel(remote).catch(() => 'unknown' as const)
+      // Both completion and receipt of the final prompt ID can race the POST.
+      run = read(id)!
+      if (settled(run) || run.state === 'done') return response(run)
+      if (result === 'unknown' || run.remote?.job !== remote.job) {
+        return response({
+          ...run,
+          state: 'unknown',
+          detail: '未能确认原任务已取消。已保留任务记录，请稍后查询或重试取消。',
+        })
+      }
+      if (Buffer.isBuffer(result)) {
+        finish(run, result)
+        running?.controller.abort()
+        return response(run)
+      }
     }
     run.state = 'cancelled'
     run.detail = '本机任务已取消。'
@@ -238,26 +255,27 @@ export async function queryLocalVideo(
   if (running) return response(run)
   if (!run.remote)
     return response({ ...run, state: 'unknown', detail: '提交前中断，未找到对应的本机队列编号。' })
-  try {
-    const result = await transport.inspect(run.remote, AbortSignal.any([signal, AbortSignal.timeout(30_000)]))
-    const latest = read(id)!
-    if (latest.state === 'cancelled' || latest.acknowledged) return response(latest)
-    if (Buffer.isBuffer(result)) {
-      finish(run, result)
-      return response(run, action === 'fetch')
-    }
+  const result = await transport
+    .inspect(run.remote, AbortSignal.any([signal, AbortSignal.timeout(30_000)]))
+    .catch((err) => {
+      signal.throwIfAborted()
+      return err instanceof RenderFailure ? err : ('unknown' as const)
+    })
+  // A late poll (including a failed history read) cannot replace a newer
+  // completion, cancellation or acknowledgement from a concurrent request.
+  run = read(id)!
+  if (settled(run)) return response(run, action === 'fetch')
+  if (Buffer.isBuffer(result)) {
+    finish(run, result)
+    return response(run, action === 'fetch')
+  }
+  if (result instanceof RenderFailure) {
+    run.state = 'failed'
+    run.detail = result.message
+    save(run)
+  } else {
     run.state = result
     run.detail = result === 'pending' ? '本机任务仍在排队或渲染。' : uncertain
-  } catch (err) {
-    signal.throwIfAborted()
-    if (err instanceof RenderFailure) {
-      run.state = 'failed'
-      run.detail = err.message
-      save(run)
-    } else {
-      run.state = 'unknown'
-      run.detail = uncertain
-    }
   }
   return response(run)
 }

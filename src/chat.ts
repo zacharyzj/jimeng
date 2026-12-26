@@ -1,5 +1,6 @@
 import { api } from './api.ts'
-import { record } from './project.ts'
+import { audioPromptContext, formatTimecode } from './audioVideo.ts'
+import { episodeTargetSeconds, formatEpisodeMinutes, record } from './project.ts'
 import { simpleSceneRules } from './simpleScenes.ts'
 import { readObject } from './skills.ts'
 import {
@@ -75,6 +76,7 @@ function recent(p: Project, t: ChatTarget) {
 function writerBrief(p: Project, t: WriterTarget, queue?: ReviewQueue) {
   const number = t.scope === 'all' ? t.focus : t.scope
   const { title, outline, body } = p.episodes[number - 1]
+  const targetSeconds = episodeTargetSeconds(p.episodeMinutes)
   const notes = queue
     ? p.messages
         .flatMap(({ chat }) =>
@@ -90,6 +92,21 @@ function writerBrief(p: Project, t: WriterTarget, queue?: ReviewQueue) {
     '你是本剧编剧。本次只处理第 ' +
       number +
       ' 集，按用户要求审阅或改稿。审阅时指出具体情节、人物动机、节奏、衔接与可行修改。没有正文时只讨论已有大纲，不要臆测。',
+    p.audioPlan
+      ? '本项目为音频驱动成片，原音频「' +
+        p.audioPlan.fileName +
+        '」总长 ' +
+        formatTimecode(p.audioPlan.duration) +
+        '（约 ' +
+        p.audioPlan.bpm +
+        ' BPM），审阅和改稿时保持段落节奏、歌词意象、转场与踩点契合。'
+      : targetSeconds
+        ? '本剧每集目标时长约 ' +
+          formatEpisodeMinutes(p.episodeMinutes) +
+          '（约 ' +
+          targetSeconds +
+          ' 秒），审阅和改稿时注意单集篇幅与节奏匹配。'
+        : '',
     queue
       ? '系统将第 ' +
         queue.start +
@@ -108,6 +125,9 @@ function writerBrief(p: Project, t: WriterTarget, queue?: ReviewQueue) {
     JSON.stringify({
       创作构想: queue ? p.prompt.slice(0, 1000) : p.prompt,
       总集数: p.episodes.length,
+      每集目标时长: !p.audioPlan && targetSeconds ? formatEpisodeMinutes(p.episodeMinutes) : undefined,
+      每集目标秒数: !p.audioPlan ? targetSeconds : undefined,
+      音频方案: p.audioPlan ? audioPromptContext(p.audioPlan) : undefined,
       当前集: number,
       当前视图: t.outline ? '大纲' : '正文',
       前集要点: notes.length ? notes : undefined,
@@ -117,6 +137,7 @@ function writerBrief(p: Project, t: WriterTarget, queue?: ReviewQueue) {
 }
 
 export function chatPrompt(p: Project, t: ChatTarget, question: string, queue?: ReviewQueue) {
+  const targetSeconds = episodeTargetSeconds(p.episodeMinutes)
   return [
     t.kind === 'script' ? writerBrief(p, t, queue) : productionBrief(p, t),
     '只输出一个 JSON 对象。reply 用简体中文纯文本分段回答，edits 是数组。仅讨论、审阅、征求建议或意图不明时 edits 必须为空数组，需要时先澄清。改动是供用户确认的提案，不说已应用或已生成媒体。你只能看到文字，不能声称看过图片、视频或听过音频。',
@@ -128,6 +149,7 @@ export function chatPrompt(p: Project, t: ChatTarget, question: string, queue?: 
         风格: p.style.name,
         风格要求: p.style.prompt,
         画幅: p.ratio,
+        每集目标时长: targetSeconds ? formatEpisodeMinutes(p.episodeMinutes) : undefined,
         项目记忆: p.memoryEnabled ? p.memory : undefined,
       }),
     '本范围近期对话 ' + JSON.stringify(recent(p, t)),

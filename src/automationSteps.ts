@@ -445,8 +445,16 @@ async function render(p: Project, ctx: WorkflowContext, index: number, positions
     const kept = !!s.video && result.video === s.video
     const summary = kept ? '候选片已保存，仍沿用原片' : verdict(result)
     ctx.note(label + ' · ' + Math.round((Date.now() - started) / 1000) + ' 秒 · ' + summary)
-    await ctx.checkpoint(p, key, label + ' · ' + summary)
-    for (const id of active) void receipt(id, 'ack').catch(() => {})
+    try {
+      await ctx.checkpoint(p, key, label + ' · ' + summary)
+    } finally {
+      // A pause is raised just after the durable checkpoint. Never release
+      // the only copy of a video when the project write itself failed.
+      if (ctx.done(key)) {
+        for (const id of active)
+          await receipt(id, 'ack').catch(() => ctx.note(label + ' · 视频已保存，本机缓存未确认释放。'))
+      }
+    }
   }
   return p
 }

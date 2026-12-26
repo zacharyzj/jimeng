@@ -9,6 +9,8 @@ export type VideoSelection = {
   range: VideoRange
   index: number
   selected?: ReadonlySet<string>
+  // Reopen a previous selection, including shots from more than one episode.
+  reviewIds?: ReadonlySet<string>
   missing?: boolean
   previews?: boolean
   // Only the single-shot "重新生成" path can replace a finished clip.
@@ -81,9 +83,10 @@ export function planVideos(p: Project, selection: VideoSelection) {
   const chosen: VideoItem[] = []
   let emptyEpisodes = 0
   for (const [i, ep] of p.episodes.entries()) {
-    if (range !== 'all' && index !== i) continue
+    if (!selection.reviewIds && range !== 'all' && index !== i) continue
     if (!ep.shots.length) emptyEpisodes++
     for (const [pos, shot] of ep.shots.entries()) {
+      if (selection.reviewIds && !selection.reviewIds.has(shot.id)) continue
       const { provider } = shotVideoAgent(p, shot)
       const item = { index: i, pos, shot, label: '第 ' + (i + 1) + ' 集 · 镜头 ' + (pos + 1) }
       items.push(item)

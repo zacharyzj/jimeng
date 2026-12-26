@@ -4,16 +4,19 @@ import { mediaAgent, mediaReady, mediaSummary } from './media.ts'
 import type { Connections } from './api.ts'
 import { Modal } from './ui.tsx'
 
-export type FrameScope = { episodes: number[]; id?: string }
+export type FrameScope = { episodes: number[]; id?: string; remaining?: string[] }
 export type FrameStep = { index: number; pos: number; id: string; kind: 'first' | 'key' }
 export function frameSteps(p: Project, scope: FrameScope, replace = false) {
   const steps: FrameStep[] = []
+  const remaining = scope.remaining && new Set(scope.remaining)
   for (const index of scope.episodes) {
     p.episodes[index]?.shots.forEach((shot, pos) => {
       if (scope.id && shot.id !== scope.id) return
       const target = { id: shot.id, index, pos }
-      if (!shot.firstFrame || replace) steps.push({ ...target, kind: 'first' })
-      if (!shot.keyFrame || replace) steps.push({ ...target, kind: 'key' })
+      if ((!remaining || remaining.has(shot.id + ':first')) && (!shot.firstFrame || replace))
+        steps.push({ ...target, kind: 'first' })
+      if ((!remaining || remaining.has(shot.id + ':key')) && (!shot.keyFrame || replace))
+        steps.push({ ...target, kind: 'key' })
     })
   }
   return steps
@@ -69,7 +72,7 @@ export function StoryboardImages({
     <Modal title="确认生成分镜画面" close={close}>
       <div className="stack">
         <strong>
-          {target} · {all.length / 2} 个镜头
+          {scope.remaining ? '上次未完成的画面' : target} · {new Set(all.map((j) => j.id)).size} 个镜头
         </strong>
         <label className="row">
           <input type="checkbox" checked={first} onChange={(e) => setFirst(e.target.checked)} />

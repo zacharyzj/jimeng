@@ -21,6 +21,7 @@ import {
   supportsLightX2V,
 } from './media.ts'
 import { frameReferences, needsAutoFrame } from './autoFrame.ts'
+import { sharedScene } from './sceneContinuity.ts'
 import { videoContext } from './shotDesign.ts'
 import { canReview } from './videoReview.ts'
 import { labels } from './project.ts'
@@ -30,7 +31,7 @@ import type { Project, ComfyStatus, Shot } from './types.ts'
 import type { Step } from './generate.ts'
 import './videoBatch.css'
 
-export type VideoStart = { index: number; id?: string; retake?: boolean; replace?: boolean }
+export type VideoStart = { index: number; id?: string; retake?: boolean; replace?: boolean; reviewIds?: string[] }
 type Props = {
   p: Project
   initial: VideoStart
@@ -63,7 +64,8 @@ export function VideoBatch({
   close,
   submit,
 }: Props) {
-  const [range, switchRange] = useState<VideoRange>(initial.id ? 'shots' : 'episode')
+  const [range, switchRange] = useState<VideoRange>(initial.id || initial.reviewIds ? 'shots' : 'episode')
+  const [reviewIds, setReviewIds] = useState(() => initial.reviewIds && new Set(initial.reviewIds))
   const [index, chooseEpisode] = useState(initial.index)
   const [previews, setPreviews] = useState(true)
   const [missing, setMissing] = useState(!initial.replace)
@@ -87,7 +89,7 @@ export function VideoBatch({
   const settings = connections?.media?.customVideo?.settings
   const shots = p.episodes[index].shots
   const [ids, select] = useState(
-    () => new Set([initial.id ?? shots[selected]?.id ?? shots[0]?.id].filter(Boolean)),
+    () => new Set(initial.reviewIds ?? [initial.id ?? shots[selected]?.id ?? shots[0]?.id].filter(Boolean)),
   )
   const list = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -97,6 +99,7 @@ export function VideoBatch({
     index,
     range,
     selected: ids,
+    reviewIds,
     retakeId: initial.id,
     missing: range === 'shots' || missing,
     previews: range === 'shots' || previews,
@@ -166,7 +169,7 @@ export function VideoBatch({
   const frames = local ? localItems.filter(({ shot }) => needsAutoFrame(p, shot, note)).length : 0
   const previewable = local && !!focus && (!focus.shot.firstFrame || focus.shot.autoFrameKey !== undefined)
   const context = focus && frames ? videoContext(p, focus.shot, focus.index, note) : undefined
-  const refs = context ? frameReferences(context.shot, context.designs) : []
+  const refs = context ? frameReferences(context.shot, context.designs, sharedScene(p, context.shot)) : []
   const stale = chosen.some(({ index: i }) => p.episodes[i].shotSource !== p.episodes[i].body)
   const state = connections?.media?.comfyui
   const durable = !!(local && state?.localRuns)
@@ -390,6 +393,10 @@ export function VideoBatch({
                 key={key}
                 aria-pressed={range === key}
                 onClick={() => {
+                  if (reviewIds) {
+                    setReviewIds(undefined)
+                    changeEpisode(index)
+                  }
                   switchRange(key)
                   setMissing(true)
                   setPreviews(true)
@@ -402,7 +409,9 @@ export function VideoBatch({
           </div>
         )}
         <div className="row spread wrap">
-          {range !== 'all' && !fixed ? (
+          {reviewIds ? (
+            <b>上次未完成的镜头 · 请核对后再提交</b>
+          ) : range !== 'all' && !fixed ? (
             <select
               aria-label="生成集数"
               value={index + 1}
@@ -442,7 +451,7 @@ export function VideoBatch({
           </small>
         ) : single ? (
           <div className="vb-list" ref={list} key={index}>
-            {items.map(({ shot, pos }) => {
+            {items.map(({ shot, pos, index: episode }) => {
               const profile = configured(shot)
               const demo = profile.provider === 'demo'
               const disabled =
@@ -462,7 +471,7 @@ export function VideoBatch({
                       select(updated)
                     }}
                   />
-                  <b>镜头 {String(pos + 1).padStart(2, '0')}</b>
+                  <b>{reviewIds ? '第 ' + (episode + 1) + ' 集 · ' : ''}镜头 {String(pos + 1).padStart(2, '0')}</b>
                   <span title={shot.description}>
                     {shot.scene} · {shot.description}
                   </span>
@@ -850,7 +859,7 @@ export function VideoBatch({
           {(local || imageInput) && fresh.some(({ shot }) => shot.framesOutdated) && (
             <small className="warn">部分镜头已修改，生成前请核对已保存的首帧。</small>
           )}
-          {emptyEpisodes > 0 && <small>跳过 {emptyEpisodes} 集尚未制作的分镜。</small>}
+          {!reviewIds && emptyEpisodes > 0 && <small>跳过 {emptyEpisodes} 集尚未制作的分镜。</small>}
           {!!blocked.length && (
             <small className="warn">
               {configured(blocked[0].shot).model === h3Model.id ? 'MiniMax H3' : 'Wan'} 支持 3 至 5 秒。将跳过{' '}

@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
+import { background, type TaskHandle } from './background.ts'
+import type { VisitTask } from './TaskCenter.tsx'
+import { useProjectSound } from './ProjectSound.tsx'
 import {
   ArrowRight,
   BookOpen,
@@ -17,10 +20,22 @@ import {
   Workflow,
   X,
 } from 'lucide-react'
+import { formatTimecode } from './audioVideo.ts'
 import { receipt, type Receipt } from './localTake.ts'
 import { previousMotion } from './wanSound.ts'
 import { h3Model, wanSoundModel } from './media.ts'
-import { labels, planned, portraits, record, written } from './project.ts'
+import {
+  episodeMinutePresets,
+  episodeMinuteRange,
+  episodeTargetSeconds,
+  formatEpisodeMinutes,
+  labels,
+  parseEpisodeMinutes,
+  planned,
+  portraits,
+  record,
+  written,
+} from './project.ts'
 import { canUse, loginPending, message } from './api.ts'
 import type { Connections } from './api.ts'
 import { isTextCLI, type ChatTarget, type Project, type ReviewQueue, type Shot } from './types.ts'
@@ -79,6 +94,8 @@ const panels = [
 type Props = {
   p: Project
   visible: boolean
+  agentBusy: boolean
+  openTasks: () => void
   commit: (project: Project) => void
   checkpoint: () => Promise<boolean>
   notify: (text: string) => void
@@ -87,7 +104,8 @@ type Props = {
   refresh: (value: Connections) => void
   initial: boolean
   started: () => void
-  onBusy: (busy: boolean) => void
+  visit?: VisitTask
+  visited: () => void
   saved: string
   duplicate: () => void
 }
@@ -100,6 +118,57 @@ type Request = {
   preview?: boolean
 }
 const allImages: BatchOptions = { scope: { kind: 'all' }, mode: 'single', extras: true }
+
+function EpisodeDurationField({
+  value,
+  disabled,
+  onChange,
+}: {
+  value?: number
+  disabled?: boolean
+  onChange: (minutes?: number) => void
+}) {
+  const [draft, setDraft] = useState(value === undefined ? '' : String(value))
+  useEffect(() => {
+    setDraft(value === undefined ? '' : String(value))
+  }, [value])
+  const parsed = parseEpisodeMinutes(draft)
+  return (
+    <label className="row spread">
+      每集目标
+      <span className="row">
+        <input
+          type="number"
+          aria-label="每集目标时长"
+          min={episodeMinuteRange.min}
+          max={episodeMinuteRange.max}
+          step={0.5}
+          placeholder="不限"
+          list="canvas-episode-minutes"
+          disabled={disabled}
+          style={{ width: '5.5em' }}
+          value={draft}
+          onChange={(e) => {
+            const raw = e.target.value
+            setDraft(raw)
+            const next = parseEpisodeMinutes(raw)
+            if (next !== null) onChange(next)
+          }}
+          onBlur={() => {
+            if (parsed === null) setDraft(value === undefined ? '' : String(value))
+            else setDraft(parsed === undefined ? '' : String(parsed))
+          }}
+        />
+        分钟
+        <datalist id="canvas-episode-minutes">
+          {episodeMinutePresets.map((m) => (
+            <option key={m} value={m} />
+          ))}
+        </datalist>
+      </span>
+    </label>
+  )
+}
 
 const limited = (text: string) => (text.length > 280 ? text.slice(0, 280) + '…' : text)
 const providerLabel = (provider: ReturnType<typeof providerFor>) =>
@@ -175,6 +244,8 @@ function summary(p: Project, action: Action, i: number, n: number, demos = 0) {
 export function Canvas({
   p,
   visible,
+  agentBusy,
+  openTasks,
   commit,
   checkpoint,
   notify,
@@ -183,7 +254,8 @@ export function Canvas({
   configure,
   initial,
   started,
-  onBusy,
+  visit,
+  visited,
   saved,
   duplicate,
 }: Props) {
@@ -234,7 +306,16 @@ export function Canvas({
         pendingProvider !== 'custom' &&
         pendingProvider !== 'customVideo' &&
         optionSummary(pendingProvider, optionsFor(p, pendingAction), connections))
-  const [progress, setProgress] = useState('')
+  const [progress, showProgress] = useState('')
+  const [focusShot, focus] = useState(0)
+  const live = background.current(p.id)
+  const status = live?.record
+  const exporting = status?.kind === 'export' ? (status.percent ?? 0) : undefined
+  const { onSound, soundPanel } = useProjectSound({ p, visible, update, agentBusy })
+  function setProgress(text: string) {
+    if (text) background.current(p.id)?.progress(text)
+    showProgress(text)
+  }
   const [render, setRender] = useState<WaitInfo>()
   const textLimit = connections?.textTimeoutMinutes ?? defaultTextTimeout
   const [error, setError] = useState('')
@@ -244,7 +325,12 @@ export function Canvas({
   const controller = useRef<AbortController | null>(null)
   const current = useRef(p)
   current.current = p
-  const busy = !!progress
+  const busy = agentBusy || !!progress || !!live
+  // A batch may follow its current shot until the user starts browsing or playing a clip.
+  const followTask = useRef(false)
+  function browse() {
+    followTask.current = false
+  }
   const activeRun = useRef<string | undefined>(undefined)
   const unresolved = p.episodes.flatMap((ep, index) =>
     ep.shots.flatMap((s, pos) => (s.pendingRun ? [{ index, pos, shot: s, run: s.pendingRun }] : [])),
@@ -271,8 +357,48 @@ export function Canvas({
     }
   }, [runId, busy, visible])
   function stopJob() {
-    if (activeRun.current) void receipt(activeRun.current, 'cancel').catch(() => {})
-    controller.current?.abort()
+    background.stop(p.id)
+  }
+  async function abandonRun(target: (typeof unresolved)[number]) {
+    await background.run(
+      p.id,
+      { kind: 'receipt', title: '取消本机任务', episode: target.index + 1, shotId: target.shot.id },
+      async (task) => {
+        const id = target.run.id
+        let next: Receipt
+        try {
+          next = await receipt(id, 'cancel')
+        } catch (e) {
+          notify('未能确认取消结果，已保留任务编号，可稍后重查。')
+          throw e
+        }
+        task.signal.throwIfAborted()
+        if (next.id !== id || !['failed', 'missing', 'cancelled'].includes(next.state)) {
+          if (next.id === id) setReceiptStatus(next)
+          if (next.state === 'done') {
+            notify('原任务已完成，请点击“找回并复核”。')
+            return '原任务已完成，保留成片待找回。'
+          }
+          notify('本机任务状态尚未确认，已保留任务编号。')
+          throw Error('原任务状态尚未确认，请稍后重查。')
+        }
+        const episodes = current.current.episodes
+        if (!episodes[target.index]?.shots.some((s) => s.id === target.shot.id && s.pendingRun?.id === id))
+          return
+        update({
+          episodes: episodes.map((ep, i) =>
+            i !== target.index
+              ? ep
+              : {
+                  ...ep,
+                  shots: ep.shots.map((s) => (s.id === target.shot.id ? { ...s, pendingRun: undefined } : s)),
+                },
+          ),
+        })
+        setReceiptStatus(undefined)
+        notify(`已放弃第 ${target.index + 1} 集镜头 ${target.pos + 1} 原任务，可重新生成。`)
+      },
+    )
   }
   const next = p.episodes.findIndex((e) => !e.body.trim())
   const missing = p.assets.filter((a) => !a.image).length
@@ -329,6 +455,7 @@ export function Canvas({
   const ready = planned(p)
   const feed = useRef<HTMLDivElement>(null)
   function update(patch: Partial<Project>, label?: string) {
+    if (agentBusy) return notify('Agent 正在制作，请先暂停再编辑。')
     const changed = { ...current.current, ...patch }
     current.current = label ? record(changed, label) : changed
     commit(current.current)
@@ -340,6 +467,64 @@ export function Canvas({
     setPaused(false)
     setError('')
   }
+  useEffect(() => {
+    if (!visit || !visible) return
+    visited()
+    browse()
+    const i = Math.max(0, Math.min((visit.episode || 1) - 1, p.episodes.length - 1))
+    const pos = p.episodes[i]?.shots.findIndex((s) => s.id === visit.shotId) ?? -1
+    const kind = visit.kind
+    const retry = visit.review && !busy
+    setIndex(i)
+    if (pos >= 0) select(pos)
+    if (kind === 'sound' || kind === 'export' || kind === 'video' || kind === 'receipt') {
+      go('edit')
+      if (kind === 'sound') {
+        if (visit === status) live?.reveal?.()
+        else if (!busy && pos >= 0) onSound(visit.panel ?? 'sound', i, p.episodes[i].shots[pos].id)
+      }
+      if (retry && kind === 'video' && pos >= 0) {
+        const s = p.episodes[i].shots[pos]
+        if (s.pendingRun) setSelectedRun(s.pendingRun.id)
+        else if (visit.batch && visit.remaining?.length)
+          setVideoBatch({ index: i, reviewIds: visit.remaining })
+        else setVideoBatch({ index: i, id: s.id })
+      }
+    } else if (kind === 'image' || kind === 'analyze') {
+      go('assets')
+      setAssetView(allImages)
+      setAssetId(visit.assetId)
+      if (retry && kind === 'image' && p.assets.length) {
+        if (visit.remaining?.length) {
+          const chosen = new Set(visit.remaining)
+          setImageBatch({
+            ...allImages,
+            mode: visit.imageMode ?? 'single',
+            omitted: p.assets.filter((a) => !chosen.has(a.id)).map((a) => a.id),
+          })
+        } else if (visit.assetId) {
+          const jobs = steps(p, 'image', i, visit.assetId)
+          if (jobs.length)
+            setPending({ jobs, note: '', warning: '请核对当前造型与模型。确认生成后，新图将替换原图。' })
+          else notify('原资产已变动，请重新选择。')
+        }
+      }
+    } else if (kind === 'frames' || kind === 'shots') {
+      go('shots')
+      if (pos >= 0) focus((n) => n + 1)
+      if (retry && pos >= 0 && (kind === 'frames' || kind === 'shots'))
+        setFrameBatch(
+          visit.remaining?.length
+            ? { episodes: p.episodes.map((_, index) => index), remaining: visit.remaining }
+            : { episodes: [i], id: visit.shotId },
+        )
+    } else {
+      go('script')
+      setOutline(kind === 'outline')
+      setHelper(true)
+    }
+    if (visit.shotId && pos < 0) notify('原镜头已变动，请核对当前分集。')
+  }, [visit, visible])
   function speak(role: 'user' | 'assistant', text: string) {
     update({ messages: [...current.current.messages, { role, text }] })
   }
@@ -363,8 +548,17 @@ export function Canvas({
   }, [])
 
   async function send(question: string, range?: { start: number; end: number }, resume = false) {
-    if (controller.current || !question) return
-    const abort = new AbortController()
+    if (agentBusy || controller.current || !question) return
+    const task = background.begin(p.id, {
+      title: range ? '逐集审阅' : chatNames[target.kind] + '对话',
+      kind: 'chat',
+      episode: index + 1,
+      pausable: !!range,
+      model: labels[p.agents[chatRoles[target.kind]]],
+    })
+    if (!task) return
+    const abort = task.controller
+    let failure: string | undefined
     controller.current = abort
     const source = current.current
     if (!resume || instruction.trim() === question) setInstruction('')
@@ -377,7 +571,6 @@ export function Canvas({
         minutes: textLimit,
       })
     setPaused(true)
-    onBusy(true)
     let queue: ReviewQueue | undefined =
       range && target.kind === 'script'
         ? resume
@@ -396,6 +589,10 @@ export function Canvas({
         while (queue) {
           abort.signal.throwIfAborted()
           const n: number = queue.next
+          await task.step(
+            { episode: n, percent: Math.floor((100 * (n - queue.start)) / (queue.end - queue.start + 1)) },
+            false,
+          )
           waiting()
           setProgress(
             '正在审阅第 ' + n + ' 集 · ' + (n - queue.start + 1) + ' / ' + (queue.end - queue.start + 1),
@@ -422,18 +619,19 @@ export function Canvas({
       const text = queue
         ? '第 ' + queue.next + ' 集审阅中断，已完成 ' + (queue.next - queue.start) + ' 集。' + reason
         : reason
+      failure = text
       if (!resume && (!queue || queue.next === queue.start)) setInstruction(question)
       update({ messages: [...current.current.messages, { role: 'assistant', text, thread }] })
     } finally {
       controller.current = null
       setRender(undefined)
       setProgress('')
-      onBusy(false)
+      task.end(failure)
     }
   }
 
   function resolve(selected: number[], decision: 'applied' | 'discarded', renderNow = false) {
-    if (review === undefined || controller.current) return
+    if (agentBusy || review === undefined || controller.current) return
     try {
       const project = decide(current.current, review, selected, decision)
       const change = project.messages[review].chat!.changes[selected[0]]
@@ -456,7 +654,7 @@ export function Canvas({
   }
 
   function startImages(options: BatchOptions, units: ImageUnit[], preview: boolean) {
-    if (controller.current || !units.length) return
+    if (agentBusy || controller.current || !units.length) return
     const { scope } = options
     const i = scope.kind === 'episode' ? scope.episode - 1 : index
     const jobs = imageSteps(current.current, i, units)
@@ -508,19 +706,33 @@ export function Canvas({
     setVideoBatch({ index, id, retake, replace: !bulk && !id && !videos && !!previews })
   }
 
-  async function drawFrames(jobs: FrameStep[], signal: AbortSignal) {
+  async function drawFrames(jobs: FrameStep[], task: TaskHandle) {
+    const { signal } = task
     const service = storyboardService(current.current, connections)
     if (!service.ready) throw Error(service.notice)
     let completed = 0
     for (const { index: i, pos, id, kind } of jobs) {
+      const label =
+        '第 ' + (i + 1) + ' 集 · 镜头 ' + (pos + 1) + ' · ' + (kind === 'first' ? '首帧' : '关键帧')
+      await task.step(
+        {
+          episode: i + 1,
+          shotId: id,
+          detail: label,
+          remaining: jobs.slice(completed).map((j) => j.id + ':' + j.kind),
+          model: service.label,
+          percent: Math.floor((completed * 100) / jobs.length),
+        },
+        service.local,
+      )
       signal.throwIfAborted()
       const project = current.current
       const shot = project.episodes[i]?.shots[pos]
       if (!shot || shot.id !== id) throw Error('分镜已变化，请重新选择。')
-      const label =
-        '第 ' + (i + 1) + ' 集 · 镜头 ' + (pos + 1) + ' · ' + (kind === 'first' ? '首帧' : '关键帧')
-      setIndex(i)
-      select(pos)
+      if (followTask.current) {
+        setIndex(i)
+        select(pos)
+      }
       setProgress(label + ' · ' + (completed + 1) + ' / ' + jobs.length + ' 张')
       setRender({ since: Date.now(), service: service.label, minutes: imageTimeout, queued: service.local })
       try {
@@ -559,43 +771,79 @@ export function Canvas({
   }
 
   async function fillFrames(jobs: FrameStep[]) {
-    if (controller.current || !jobs.length) return
+    if (agentBusy || controller.current || !jobs.length) return
+    const task = background.begin(p.id, {
+      title: '分镜配图',
+      kind: 'frames',
+      batch: jobs.length > 1,
+      pausable: jobs.length > 1,
+      episode: jobs[0].index + 1,
+      shotId: jobs[0].id,
+    })
+    if (!task) return
+    let failure: string | undefined
+    followTask.current = true
     setFrameBatch(undefined)
-    const abort = new AbortController()
+    const abort = task.controller
     controller.current = abort
     setHelper(true)
     setError('')
-    onBusy(true)
     speak('user', '制作分镜画面 · ' + jobs.length + ' 张')
     try {
-      const count = await drawFrames(jobs, abort.signal)
+      const count = await drawFrames(jobs, task)
       speak('assistant', storyboard.label + ' · 已生成 ' + count + ' 张分镜画面。可以逐镜查看首帧和关键帧。')
     } catch (e) {
       const reason = abort.signal.aborted
         ? '已停止配图，完成的画面已保留。可在分镜页补齐剩余画面。'
         : message(e)
+      failure = reason
       setError(reason)
       speak('assistant', reason)
     } finally {
       controller.current = null
       setProgress('')
       setRender(undefined)
-      onBusy(false)
+      task.end(failure)
     }
   }
 
   async function execute(request: Request) {
-    if (controller.current) return
+    if (agentBusy || controller.current) return
+    followTask.current = true
     const { jobs, note } = request
     const { action } = jobs[0]
-    const abort = new AbortController()
+    const titles = {
+      image: '制作资产',
+      video: '生成视频',
+      shots: '制作分镜',
+      body: '编写正文',
+      outline: '生成大纲',
+      analyze: '分析剧本',
+    }
+    const task = background.begin(p.id, {
+      title: titles[action],
+      kind: action,
+      episode: jobs[0].index + 1,
+      imageMode: request.batch?.mode,
+      pausable: jobs.length > 1 || (action === 'shots' && storyboard.enabled),
+      batch: jobs.length > 1,
+    })
+    if (!task) return
+    const abort = task.controller
+    let failure: string | undefined
+    abort.signal.addEventListener(
+      'abort',
+      () => {
+        if (activeRun.current) void receipt(activeRun.current, 'cancel').catch(() => {})
+      },
+      { once: true },
+    )
     controller.current = abort
     setPending(undefined)
     setHelper(true)
     setError('')
     setPaused(false)
     if (!request.retake && !request.preview) setInstruction('')
-    onBusy(true)
     const providers = new Set(jobs.map((job) => providerFor(current.current, action, job)))
     let provider = providerFor(current.current, action, jobs[0])
     let demos = 0
@@ -625,17 +873,41 @@ export function Canvas({
     try {
       for (const job of jobs) {
         provider = providerFor(current.current, action, job)
-        abort.signal.throwIfAborted()
-        if (action === 'image') setActiveAssets(job.unit ? imageIds(job.unit) : [job.id!])
-        if (action === 'video' && provider !== 'demo') {
-          setIndex(job.index)
-          select(current.current.episodes[job.index].shots.findIndex((s) => s.id === job.id))
-        }
         const target =
           action === 'video'
             ? current.current.episodes[job.index].shots.find((s) => s.id === job.id)
             : undefined
         const chosenAgent = target ? shotVideoAgent(current.current, target) : mediaAgents.video
+        const activeModel = job.recover ? target?.pendingRun?.model : job.localModel
+        const renderingAgent = activeModel
+          ? { ...chosenAgent, model: activeModel, provider: 'comfyui' as const }
+          : chosenAgent
+        await task.step(
+          {
+            episode: job.index + 1,
+            shotId: action === 'video' ? job.id : undefined,
+            assetId: action === 'image' ? job.id : undefined,
+            remaining:
+              (action === 'video' && jobs.length > 1) || job.unit
+                ? jobs.slice(done + skipped).flatMap((j) => (j.unit ? imageIds(j.unit) : j.id ? [j.id] : []))
+                : undefined,
+            model:
+              action === 'video'
+                ? mediaSummary(renderingAgent, 'video', connections)
+                : action === 'image'
+                  ? mediaSummary(mediaAgents.image, 'image', connections)
+                  : providerLabel(provider),
+            detail: job.label,
+            percent: jobs.length > 1 ? Math.floor(((done + skipped) * 100) / jobs.length) : undefined,
+          },
+          provider === 'comfyui' && !job.unit?.reuse,
+        )
+        abort.signal.throwIfAborted()
+        if (action === 'image') setActiveAssets(job.unit ? imageIds(job.unit) : [job.id!])
+        if (followTask.current && action === 'video' && provider !== 'demo') {
+          setIndex(job.index)
+          select(current.current.episodes[job.index].shots.findIndex((s) => s.id === job.id))
+        }
         if (target && !job.recover && provider === 'comfyui' && jobs.length > 1) {
           const list = current.current.episodes[job.index].shots
           const prev = list[list.indexOf(target) - 1]
@@ -656,10 +928,6 @@ export function Canvas({
         const completed: string[] = []
         if (job.recover && target?.pendingRun) completed.push(target.pendingRun.id)
         const status = job.label + ' · ' + (done + skipped + 1) + ' / ' + jobs.length
-        const activeModel = job.recover ? target?.pendingRun?.model : job.localModel
-        const renderingAgent = activeModel
-          ? { ...chosenAgent, model: activeModel, provider: 'comfyui' as const }
-          : chosenAgent
         const mode =
           action === 'video' && supportsLightX2V(renderingAgent)
             ? wanAcceleration(
@@ -814,18 +1082,20 @@ export function Canvas({
           if (quality?.warnings.length || quality?.review?.issues.length) flagged++
         }
         done++
-        if (action !== 'video') setIndex(job.index)
-        if (action === 'body' || action === 'outline') {
-          go('script')
-          setOutline(action === 'outline')
+        if (followTask.current) {
+          if (action !== 'video') setIndex(job.index)
+          if (action === 'body' || action === 'outline') {
+            go('script')
+            setOutline(action === 'outline')
+          }
+          if (action === 'shots') {
+            go('shots')
+            select(0)
+          }
+          if (action === 'analyze' || action === 'image') go('assets')
         }
-        if (action === 'shots') {
-          go('shots')
-          select(0)
-          if (storyboard.enabled)
-            drawn += await drawFrames(frameSteps(current.current, { episodes: [job.index] }), abort.signal)
-        }
-        if (action === 'analyze' || action === 'image') go('assets')
+        if (action === 'shots' && storyboard.enabled)
+          drawn += await drawFrames(frameSteps(current.current, { episodes: [job.index] }), task)
       }
       const report = batchLabel
         ? batchLabel +
@@ -871,6 +1141,7 @@ export function Canvas({
         reason +
         (done ? ' 已保留前 ' + done + ' 项结果。' : '') +
         (checking ? ' 当前镜头的视频已保留，质检未完成。' : '')
+      failure = text
       setError(text)
       if (!request.retake) setInstruction(note)
       speak('assistant', text)
@@ -880,11 +1151,11 @@ export function Canvas({
       setProgress('')
       setRender(undefined)
       setActiveAssets([])
-      onBusy(false)
+      task.end(failure)
     }
   }
   function run(action: Action, id?: string, all = false, retake = false) {
-    if (controller.current) return
+    if (agentBusy || controller.current || background.current(p.id)) return
     if (action === 'image' && !id) return setImageBatch(allImages)
     if (action === 'video') return openVideos(id, retake)
     const project = current.current
@@ -949,7 +1220,11 @@ export function Canvas({
           {button('返回剧本', () => go('script'), true)}
         </>
       )
-    if (tab === 'shots' && p.assets.length)
+    if (tab === 'shots' && p.assets.length) {
+      const targetSeconds = p.audioPlan
+        ? Math.round(p.audioPlan.duration)
+        : episodeTargetSeconds(p.episodeMinutes)
+      const episodeSeconds = episode.shots.reduce((n, s) => n + s.seconds, 0)
       return (
         <>
           <strong>分镜制作</strong>
@@ -960,6 +1235,17 @@ export function Canvas({
               </option>
             ))}
           </select>
+          {p.audioPlan ? (
+            <small>
+              音频成片 · {formatTimecode(p.audioPlan.duration)} · {p.audioPlan.bpm} BPM
+            </small>
+          ) : (
+            <EpisodeDurationField
+              value={p.episodeMinutes}
+              disabled={busy}
+              onChange={(episodeMinutes) => update({ episodeMinutes })}
+            />
+          )}
           <label className="row spread">
             单镜最长
             <select
@@ -982,6 +1268,12 @@ export function Canvas({
               <small>
                 正式视频 {finished} / {episode.shots.length} · 离线预演 {previews} · 待生成 {videos}
               </small>
+              {targetSeconds && (
+                <small>
+                  本集分镜 {episodeSeconds} 秒 / 目标 {targetSeconds} 秒
+                  {p.audioPlan ? '（原声轨）' : `（${formatEpisodeMinutes(p.episodeMinutes)}）`}
+                </small>
+              )}
               {oldShots && <small className="warn">本集正文已经修改，请先核对分镜。</small>}
               {demoVideo && <small className="warn">当前为离线预演，仅用于检查节奏。</small>}
               {demoVideo &&
@@ -997,6 +1289,7 @@ export function Canvas({
           {missingShots > 1 && button('补齐全部分镜', () => run('shots', undefined, true))}
         </>
       )
+    }
     if (tab === 'assets' && p.assets.length) {
       const byEpisode = assetView.scope.kind === 'episode'
       const start = assetView.scope.kind === 'episode' ? assetView.scope.episode : 1
@@ -1050,6 +1343,13 @@ export function Canvas({
         <>
           <strong>全剧正文已完成</strong>
           <small>分析会提取角色、不同造型、场景和道具。这一步不会生成图片。</small>
+          {tab === 'script' && !p.audioPlan && (
+            <EpisodeDurationField
+              value={p.episodeMinutes}
+              disabled={busy}
+              onChange={(episodeMinutes) => update({ episodeMinutes })}
+            />
+          )}
           {!!p.assets.length && button('查看制作资产', () => go('assets'), !p.stale)}
           {button(
             p.assets.length ? '重新分析剧本' : '分析剧本',
@@ -1070,6 +1370,13 @@ export function Canvas({
       <>
         <strong>{ready ? (outline ? '大纲已就绪' : '接下来写哪一集？') : '从故事大纲开始'}</strong>
         {!ready && <small>先确定每一集的剧情走向，也可手动编辑。</small>}
+        {!p.audioPlan && (
+          <EpisodeDurationField
+            value={p.episodeMinutes}
+            disabled={busy}
+            onChange={(episodeMinutes) => update({ episodeMinutes })}
+          />
+        )}
         {ready &&
           button(
             (next === 0 ? '生成' : '继续写') + '第 ' + (next + 1) + ' 集正文',
@@ -1087,7 +1394,7 @@ export function Canvas({
   }
   return (
     <div className="canvas">
-      <aside className="tools">
+      <aside className="tools" onClickCapture={browse}>
         {panels.map(([id, label, Icon]) => (
           <button
             key={id}
@@ -1129,7 +1436,7 @@ export function Canvas({
             >
               {p.title}
             </button>
-            <small>{saved}</small>
+            <small>{agentBusy ? '制作中 · 只读' : saved}</small>
           </div>
           <div className="row">
             {(tab === 'script' || tab === 'shots') && localVideo && (
@@ -1193,26 +1500,33 @@ export function Canvas({
                   解除记录，保留旧片
                 </button>
               ) : (
-                <button
-                  className="btn"
-                  disabled={receiptStatus.state !== 'done'}
-                  onClick={() =>
-                    void execute({
-                      jobs: [
-                        {
-                          action: 'video',
-                          label: '找回本机视频并复核',
-                          index: waitingRun.index,
-                          id: waitingRun.shot.id,
-                          recover: true,
-                        },
-                      ],
-                      note: '',
-                    })
-                  }
-                >
-                  找回并复核
-                </button>
+                <div className="row">
+                  {receiptStatus.state !== 'done' && (
+                    <button className="soft" onClick={() => void abandonRun(waitingRun)}>
+                      放弃原任务
+                    </button>
+                  )}
+                  <button
+                    className="btn"
+                    disabled={receiptStatus.state !== 'done'}
+                    onClick={() =>
+                      void execute({
+                        jobs: [
+                          {
+                            action: 'video',
+                            label: '找回本机视频并复核',
+                            index: waitingRun.index,
+                            id: waitingRun.shot.id,
+                            recover: true,
+                          },
+                        ],
+                        note: '',
+                      })
+                    }
+                  >
+                    找回并复核
+                  </button>
+                </div>
               ))}
           </div>
         )}
@@ -1224,11 +1538,12 @@ export function Canvas({
             </button>
           </div>
         )}
-        <div className="work-area">
+        <div className="work-area" onClickCapture={browse} onChangeCapture={browse} onPlayCapture={browse}>
           {tab === 'script' ? (
             <ScriptEditor {...{ p, index, setIndex, update, busy, outline, setOutline }} />
           ) : (
             <Production
+              {...{ visible, exporting, onSound, focusShot }}
               connections={connections}
               openAgents={settings}
               assetView={assetView}
@@ -1281,13 +1596,27 @@ export function Canvas({
                   <Bubble key={i} item={m} busy={busy} review={() => setReview(i)} />
                 ),
             )}
-            {busy ? (
+            {agentBusy ? (
+              <div className="stack choices">
+                <small>制作期间可以切换页面、查看素材和播放视频。暂停 Agent 任务后即可编辑。</small>
+                <button className="btn" onClick={openTasks}>
+                  查看制作队列
+                </button>
+              </div>
+            ) : status ? (
               <div className="stack choices">
                 <span className="row">
                   <LoaderCircle size={16} className="spin" />
-                  {progress}
+                  {status.state === 'queued'
+                    ? '等待本机显卡'
+                    : status.state === 'paused'
+                      ? '已暂停'
+                      : progress || status.title}
                 </span>
-                {render && <RenderTime {...render} />}
+                {status.state === 'running' && render && <RenderTime {...render} />}
+                <button className="btn" onClick={openTasks}>
+                  查看制作队列
+                </button>
                 <button className="btn" onClick={stopJob}>
                   <Square size={12} />
                   停止
@@ -1335,6 +1664,7 @@ export function Canvas({
           />
         </aside>
       )}
+      {soundPanel}
       {review !== undefined && p.messages[review]?.chat && (
         <Review p={p} chat={p.messages[review].chat} close={() => setReview(undefined)} resolve={resolve} />
       )}
@@ -1385,7 +1715,7 @@ export function Canvas({
           </div>
         </Modal>
       )}
-      {visible && modal === 'portrait' && (
+      {visible && tab === 'assets' && modal === 'portrait' && (
         <Modal title="选择角色形象形式" wide close={() => setModal(null)}>
           <div className="stack">
             <small>为下一步生成的角色选择默认构图，已有图片保持不变。</small>
@@ -1512,7 +1842,7 @@ export function Canvas({
           start={startImages}
         />
       )}
-      {visible && samples.length > 0 && (
+      {visible && tab === 'assets' && samples.length > 0 && (
         <Modal title="查看试生成效果" wide close={() => setSampleIds([])}>
           <div className="stack">
             <div className="ib-preview">
@@ -1597,7 +1927,9 @@ export function Canvas({
             )}
             <button
               className="primary"
-              disabled={pendingProvider === 'custom' && !connections?.media?.customImage?.ready}
+              disabled={
+                agentBusy || (pendingProvider === 'custom' && !connections?.media?.customImage?.ready)
+              }
               onClick={() => void execute(pending)}
             >
               确认生成

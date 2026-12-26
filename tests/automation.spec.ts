@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Route } from '@playwright/test'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { stat, readFile } from 'node:fs/promises'
@@ -32,7 +32,7 @@ async function connect(config: Config) {
   })
   send({ method: 'notifications/initialized' })
   const { tools } = await request('tools/list', {})
-  expect(tools).toHaveLength(20)
+  expect(tools).toHaveLength(25)
   return {
     async call(name: string, args: object = {}) {
       const reply = await request('tools/call', { name, arguments: args })
@@ -44,7 +44,18 @@ async function connect(config: Config) {
 }
 test('MCP 实际连接桌面工程，权限隔离、暂停、重启、接续制作及导出', async ({ page, request }) => {
   test.setTimeout(220000)
-  const click = async (name: string) => page.getByRole('button', { name, exact: true }).click()
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const click = (name: string) => button(name).click()
+  async function checkTaskCenter(state: '已暂停' | '制作中') {
+    await click('任务中心')
+    const center = page.getByRole('dialog', { name: '任务中心' })
+    const task = center.getByRole('article').filter({ hasText: '自动导演' })
+    await expect(task.getByText('Agent', { exact: true })).toBeVisible()
+    await expect(task.getByText(state, { exact: true })).toBeVisible()
+    await expect(task.getByRole('button', { name: state === '已暂停' ? '继续' : '暂停' })).toBeEnabled()
+    await click('收起任务中心')
+    await expect(center).not.toBeVisible()
+  }
   const failures: string[] = []
   page.on('pageerror', (e) => failures.push(String(e)))
   await page.addInitScript(() =>
@@ -63,7 +74,11 @@ test('MCP 实际连接桌面工程，权限隔离、暂停、重启、接续制�
   await click('Agent 任务')
   await page.getByLabel('下次启动记住授权').check()
   await click('开启本机 MCP')
-  await page.getByText('连接 Codex 或其他 MCP 客户端').click()
+  await page.getByText('连接 Codex、Gemini CLI、Antigravity 或其他 MCP 客户端').click()
+  await page.getByLabel('配置格式').selectOption('antigravity')
+  await expect(page.locator('.automation details')).toContainText('mcp_config.json')
+  await page.getByLabel('配置格式').selectOption('gemini')
+  await expect(page.locator('.automation details')).toContainText('gemini mcp add --scope user')
   await page.getByLabel('配置格式').selectOption('json')
   const config = JSON.parse(await page.locator('.automation pre').first().innerText()).mcpServers.muxu
   const session = JSON.parse(await readFile(resolve('.local/automation-playwright/session.json'), 'utf8'))
@@ -98,6 +113,8 @@ test('MCP 实际连接桌面工程，权限隔离、暂停、重启、接续制�
     await expect
       .poll(async () => (await bridge.call('get_job_status', lookup)).state, { timeout: 20000 })
       .toBe('paused')
+    await click('关闭')
+    await checkTaskCenter('已暂停')
     bridge.close()
     await page.reload()
     await click('Agent 任务')
@@ -105,16 +122,54 @@ test('MCP 实际连接桌面工程，权限隔离、暂停、重启、接续制�
     await expect(page.locator('.automation article small')).toHaveText('已暂停')
     bridge = await connect(config)
     expect((await bridge.call('get_job_status', lookup)).state).toBe('paused')
+    // Keep the real job running with playable clips until the browsing checks finish.
+    let pendingExport: Route | undefined
+    await page.route(
+      '**/api/automation-export',
+      (route) => {
+        pendingExport = route
+      },
+      { times: 1 },
+    )
     await bridge.call('resume_job', lookup)
     bridge.close()
     await page.waitForTimeout(1200)
     bridge = await connect(config)
-    let result
-    for (let i = 0; i < 144; i++) {
-      result = await bridge.call('get_job_status', lookup)
-      if (!['running', 'queued'].includes(result.state)) break
-      await page.waitForTimeout(1000)
+    try {
+      for (let i = 0; i < 144 && !pendingExport; i++) {
+        const status = await bridge.call('get_job_status', lookup)
+        expect(['running', 'queued'], JSON.stringify(status)).toContain(status.state)
+        await page.waitForTimeout(1000)
+      }
+      expect(pendingExport).toBeDefined()
+      await test.step('Agent 制作中可浏览资产、分镜并播放成片，仍禁止修改或重复制作', async () => {
+        await click('关闭')
+        await expect(button('Agent 任务')).toContainText('制作中')
+        await checkTaskCenter('制作中')
+        await page.locator('.project-card').click()
+        await expect(page.getByLabel('第 1 集标题')).toBeDisabled()
+        await click('制作资产库')
+        await page.getByLabel('资产查看范围').selectOption('1')
+        await expect(button('添加资产')).toBeDisabled()
+        await click('分镜')
+        await click('查看分镜')
+        await expect(button('编辑镜头')).toBeDisabled()
+        await click('剪辑')
+        await expect(page.getByLabel('选择分集')).toBeEnabled()
+        await page.locator('.pr-strip button').nth(1).click()
+        await expect(page.getByTitle('下载此镜头')).toHaveAttribute('download', /镜头02\./)
+        await expect(button('前移')).toBeDisabled()
+        await expect(button('批量生成视频')).toBeDisabled()
+        await click('从头连播')
+        const player = page.locator('.pr-player video')
+        await expect.poll(() => player.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0)
+        await click('停止连播')
+      })
+    } finally {
+      await pendingExport?.continue()
     }
+    await expect(button('批量生成视频')).toBeEnabled({ timeout: 20000 })
+    const result = await bridge.call('get_job_status', lookup)
     expect(result.state, JSON.stringify(result)).toBe('completed')
     expect((await stat(result.output)).size).toBeGreaterThan(5000)
     expect(result.output.startsWith(resolve('.local/automation-playwright/Exports'))).toBe(true)
@@ -128,6 +183,7 @@ test('MCP 实际连接桌面工程，权限隔离、暂停、重启、接续制�
     await expect(
       bridge.call('repair_shot', { ...target, shot: 1, requestId: 'repair', overwrite: true }),
     ).rejects.toThrow(/未授权/)
+    await click('Agent 任务')
     await click('关闭接入')
     await expect(page.locator('.automation h3').first()).toContainText('已关闭')
     await expect(bridge.call('list_projects')).rejects.toThrow(/请打开/)
