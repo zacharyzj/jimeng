@@ -3,6 +3,7 @@ import { Box, Check, Clapperboard, GalleryHorizontal, Images, MapPin, UserRound,
 import { Modal } from './ui.tsx'
 import { inImageScope, planImages, type ImageMode, type ImageScope, type ImageUnit } from './imagePlan.ts'
 import type { Project } from './types.ts'
+import { imageGroups } from './productionWork.ts'
 import './imageBatch.css'
 
 export type BatchOptions = { scope: ImageScope; mode: ImageMode; extras: boolean; omitted?: string[] }
@@ -35,7 +36,8 @@ type Props = {
   setup: () => void
   configureImageApi?: () => void
   close: () => void
-  start: (options: BatchOptions, units: ImageUnit[], preview: boolean) => void
+  allowParallel: boolean
+  start: (options: BatchOptions, units: ImageUnit[], preview: boolean, parallel?: boolean) => void
 }
 
 export function ImageBatch({
@@ -50,7 +52,9 @@ export function ImageBatch({
   configureImageApi,
   close,
   start,
+  allowParallel,
 }: Props) {
+  const [parallel, setParallel] = useState(false)
   const [scope, setScope] = useState(initial.scope)
   const [mode, setMode] = useState(initial.mode)
   const [extras, setExtras] = useState(initial.extras)
@@ -79,6 +83,13 @@ export function ImageBatch({
     (a) => inImageScope(a, scope) && a.image && (mode !== 'sample' || a.kind === 'character'),
   ).length
   const calls = units.filter((u) => !u.reuse).length
+  const canSplit =
+    allowParallel &&
+    calls > 1 &&
+    imageGroups(
+      p,
+      units.filter((u) => !u.reuse),
+    ).length > 1
   const pairs = units.filter((u) => u.second).length
   const reused = selected.size - calls - pairs
   const tags = new Map<string, string>()
@@ -243,6 +254,12 @@ export function ImageBatch({
           </div>
         </div>
         {instruction && <small className="ib-note">本次补充要求 · {instruction}</small>}
+        {canSplit && (
+          <label className="row">
+            <input type="checkbox" checked={parallel} onChange={(e) => setParallel(e.target.checked)} />
+            并行生图 · 最多同时 2 张，同一角色按顺序制作。各组独立执行，可在任务中心分别停止。
+          </label>
+        )}
         <div className="ib-bottom">
           <div>
             <b>{calls ? model : '本机处理'}</b>
@@ -272,7 +289,7 @@ export function ImageBatch({
                 <button
                   className="primary"
                   disabled={!units.length}
-                  onClick={() => start(options, units, false)}
+                  onClick={() => start(options, units, false, canSplit && parallel)}
                 >
                   {calls || !units.length ? '确认生成' : '确认复用'}
                 </button>

@@ -88,6 +88,13 @@ async function generate(page: Page, mode: 'local' | 'review' | 'failure' | 'prev
   if (mode === 'preview') {
     const preview = page.getByRole('dialog', { name: '确认镜头首帧' })
     await expect(preview).toBeVisible()
+    await click('稍后确认')
+    await click('多窗口制作')
+    await click('打开分集')
+    await expect(button('拆分镜')).toBeDisabled()
+    await click('返回画布')
+    await click('查看待确认首帧')
+    await expect(preview).toBeVisible()
     expect(calls.map((c) => c.path)).toEqual(['/api/text', '/api/image'])
     await click('重画首帧')
     await expect.poll(() => calls.length).toBe(3)

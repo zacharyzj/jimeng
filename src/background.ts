@@ -25,10 +25,14 @@ export type TaskTarget = {
   remaining?: string[]
   imageMode?: 'single' | 'pair' | 'sample'
 }
+type Slot = 'gpu' | 'text' | 'cloudImage'
+type StepResource = boolean | Exclude<Slot, 'gpu'>
 type Options = Omit<TaskTarget, 'projectId'> & {
   title: string
   model?: string
-  gpu?: boolean
+  gpu?: StepResource
+  locks?: string[]
+  desk?: boolean
   pausable?: boolean
   reveal?: () => void
 }
@@ -36,6 +40,8 @@ export type ManualTask = TaskTarget & {
   id: string
   title: string
   model?: string
+  desk?: boolean
+  slot?: Slot
   state:
     | 'running'
     | 'queued'
@@ -54,17 +60,26 @@ export type ManualTask = TaskTarget & {
   pausedMs: number
   pausedAt?: number
 }
-type Waiter = { projectId: string; enter: () => void }
+type Waiter = { id: string; enter: () => void }
+type Lane = { available: number; waiting: Waiter[] }
 
 const prefix = 'muxu.work.v1.'
 const limit = 50
 const failure = (e: unknown) => (e instanceof Error ? e.message : '任务失败，请重试。')
 
+// A reference can be shared while its source asset remains unchanged.
+function conflicts(held: ReadonlySet<string>, key: string) {
+  return key.startsWith('read:') ? held.has(key.slice(5)) : held.has(key) || held.has('read:' + key)
+}
+
 export class BackgroundTasks {
   private listeners = new Set<() => void>()
   private live = new Map<string, TaskHandle>()
-  private waiting: Waiter[] = []
-  private occupied = false
+  private lanes: Record<Slot, Lane> = {
+    gpu: { available: 1, waiting: [] },
+    text: { available: 2, waiting: [] },
+    cloudImage: { available: 2, waiting: [] },
+  }
   private revision = 0
   records: ManualTask[] = []
   notify?: (message: string) => void
@@ -80,8 +95,29 @@ export class BackgroundTasks {
     this.revision++
     for (const listen of this.listeners) listen()
   }
-  current(id: string) {
-    return this.live.get(id)
+  byId(taskId: string) {
+    return this.live.get(taskId)
+  }
+  forProject(projectId: string) {
+    return [...this.live.values()].filter((task) => task.record.projectId === projectId)
+  }
+  current(projectId: string) {
+    let desk: TaskHandle | undefined
+    for (const task of this.live.values()) {
+      if (task.record.projectId !== projectId) continue
+      if (!task.desk) return task
+      desk ??= task
+    }
+    return desk
+  }
+  canBegin(projectId: string, locks?: readonly string[]) {
+    if (this.blocked?.(projectId)) return false
+    // A missing or empty set of keys reserves the whole project.
+    for (const task of this.live.values()) {
+      if (task.record.projectId !== projectId) continue
+      if (!locks?.length || !task.locks.size || locks.some((key) => conflicts(task.locks, key))) return false
+    }
+    return true
   }
   get active() {
     return this.live.size
@@ -90,11 +126,11 @@ export class BackgroundTasks {
     this.current(id)?.stop()
   }
   begin(projectId: string, options: Options) {
-    if (this.live.has(projectId) || this.blocked?.(projectId)) {
+    if (!this.canBegin(projectId, options.locks)) {
       this.notify?.('该项目正在制作，请在任务中心查看进度。')
       return
     }
-    const { reveal, gpu, ...fields } = options
+    const { reveal, gpu, locks, ...fields } = options
     const entry: ManualTask = {
       ...fields,
       projectId,
@@ -104,8 +140,8 @@ export class BackgroundTasks {
       detail: '准备中',
       pausedMs: 0,
     }
-    const task = new TaskHandle(this, entry, reveal)
-    this.live.set(projectId, task)
+    const task = new TaskHandle(this, entry, reveal, locks)
+    this.live.set(entry.id, task)
     this.records.unshift(entry)
     this.remember(entry)
     this.changed()
@@ -117,7 +153,7 @@ export class BackgroundTasks {
     let error: string | undefined
     let result: string | void = undefined
     try {
-      if (options.gpu) await task.step({}, true)
+      if (options.gpu) await task.step({}, options.gpu)
       task.signal.throwIfAborted()
       result = await work(task)
     } catch (e) {
@@ -132,8 +168,8 @@ export class BackgroundTasks {
   }
   finish(task: TaskHandle) {
     const record = task.record
-    if (this.current(record.projectId) !== task) return
-    this.live.delete(record.projectId)
+    if (this.byId(record.id) !== task) return
+    this.live.delete(record.id)
     this.remember(record)
     this.trim()
     this.changed()
@@ -180,6 +216,7 @@ export class BackgroundTasks {
           since,
           panel,
           batch,
+          desk: record.desk,
           remaining: record.remaining,
           imageMode: record.imageMode,
           ended,
@@ -229,43 +266,55 @@ export class BackgroundTasks {
     }
   }
 
-  // Manual and Agent work share one local GPU slot. A paused batch gives
-  // the slot back between shots. Network-only and export work need no slot.
+  // Manual work queues by task ID. Agent work still uses the project ID
+  // and shares the GPU lane with manual work.
+  private queueEntry(id: string) {
+    let task = this.byId(id)
+    if (!task && !this.lanes.gpu.waiting.some((item) => item.id === id)) {
+      // Accept the old project key only when the manual task is unambiguous.
+      const tasks = this.forProject(id)
+      if (tasks.length === 1) task = tasks[0]
+    }
+    const waiting = this.lanes[task?.record.slot ?? 'gpu'].waiting
+    const key = task?.record.id ?? id
+    return { waiting, index: waiting.findIndex((item) => item.id === key) }
+  }
   position(id: string) {
-    return this.waiting.findIndex((item) => item.projectId === id) + 1
+    return this.queueEntry(id).index + 1
   }
   prioritize(id: string) {
-    const pos = this.position(id)
-    if (pos < 2) return
-    this.waiting.unshift(...this.waiting.splice(pos - 1, 1))
+    const { waiting, index } = this.queueEntry(id)
+    if (index < 1) return
+    waiting.unshift(...waiting.splice(index, 1))
     this.changed()
   }
-  acquire(id: string, signal: AbortSignal): Promise<() => void> {
+  acquire(id: string, signal: AbortSignal, slot: Slot = 'gpu'): Promise<() => void> {
     signal.throwIfAborted()
+    const lane = this.lanes[slot]
     return new Promise((resolve, reject) => {
       const cancel = () => {
-        this.waiting = this.waiting.filter((item) => item !== waiter)
+        lane.waiting = lane.waiting.filter((item) => item !== waiter)
         this.changed()
         reject(signal.reason)
       }
       const waiter = {
-        projectId: id,
+        id,
         enter: () => {
           signal.removeEventListener('abort', cancel)
-          this.occupied = true
+          lane.available--
           let released = false
           resolve(() => {
             if (released) return
             released = true
-            this.occupied = false
-            this.waiting.shift()?.enter()
+            lane.available++
+            lane.waiting.shift()?.enter()
             this.changed()
           })
         },
       }
-      if (!this.occupied) return waiter.enter()
+      if (lane.available) return waiter.enter()
       signal.addEventListener('abort', cancel, { once: true })
-      this.waiting.push(waiter)
+      lane.waiting.push(waiter)
       this.changed()
     })
   }
@@ -285,14 +334,19 @@ export class TaskHandle {
   signal = this.controller.signal
   record: ManualTask
   reveal?: () => void
+  readonly locks: ReadonlySet<string>
   private owner: BackgroundTasks
   private release?: () => void
   private waiting?: AbortController
   private wake?: () => void
-  constructor(owner: BackgroundTasks, record: ManualTask, reveal?: () => void) {
+  constructor(owner: BackgroundTasks, record: ManualTask, reveal?: () => void, locks: string[] = []) {
     this.owner = owner
     this.record = record
     this.reveal = reveal
+    this.locks = new Set(locks)
+  }
+  get desk() {
+    return !!this.record.desk
   }
   progress(detail: string, percent?: number) {
     const r = this.record
@@ -320,14 +374,19 @@ export class TaskHandle {
     this.wake?.()
     this.owner.changed()
   }
+  releaseSlot() {
+    const release = this.release
+    this.release = undefined
+    this.record.slot = undefined
+    release?.()
+  }
   async step(
     fields: Partial<
       Pick<ManualTask, 'episode' | 'shotId' | 'assetId' | 'model' | 'percent' | 'detail' | 'remaining'>
     >,
-    gpu: boolean,
+    gpu: StepResource,
   ) {
-    this.release?.()
-    this.release = undefined
+    this.releaseSlot()
     this.signal.throwIfAborted()
     const r = this.record
     Object.assign(r, fields)
@@ -347,18 +406,18 @@ export class TaskHandle {
       }
       if (!gpu) break
       r.state = 'queued'
+      r.slot = gpu === true ? 'gpu' : gpu
       const wait = (this.waiting = new AbortController())
       try {
-        this.release = await this.owner.acquire(r.projectId, AbortSignal.any([this.signal, wait.signal]))
+        this.release = await this.owner.acquire(r.id, AbortSignal.any([this.signal, wait.signal]), r.slot)
       } catch (err) {
         if (!wait.signal.aborted) throw err
       } finally {
         this.waiting = undefined
       }
+      if (wait.signal.aborted || this.signal.aborted) this.releaseSlot()
       this.signal.throwIfAborted()
       if (!wait.signal.aborted) break
-      this.release?.()
-      this.release = undefined
     }
     r.state = 'running'
     this.owner.changed()
@@ -370,8 +429,7 @@ export class TaskHandle {
     r.state = this.signal.aborted ? 'cancelled' : error ? 'failed' : 'completed'
     r.detail = this.signal.aborted ? error || '已停止，保留已完成的结果。' : error || detail || '制作完成'
     if (r.state === 'completed') r.percent = 100
-    this.release?.()
-    this.release = undefined
+    this.releaseSlot()
     this.owner.finish(this)
   }
 }

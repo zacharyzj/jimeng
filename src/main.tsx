@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client'
-import { useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   Blocks,
   ChevronRight,
@@ -35,6 +35,9 @@ import { useAutomation } from './Automation.tsx'
 import { background } from './background.ts'
 import { TaskCenter, type VisitTask } from './TaskCenter.tsx'
 
+const ProjectCanvas = memo(Canvas)
+const activeCount = () => background.active
+
 type DesktopMessages = {
   postMessage: (command: 'open-project-folder') => void
   addEventListener: (type: 'message', handler: (event: MessageEvent) => void) => void
@@ -54,9 +57,7 @@ function App() {
   const [page, setPage] = useState('studio')
   const [opened, setOpened] = useState<string[]>([])
   const [initial, setInitial] = useState('')
-  const [, refreshTasks] = useState(0)
-  useEffect(() => background.subscribe(() => refreshTasks(background.snapshot())), [])
-  const active = background.active
+  const active = useSyncExternalStore(background.subscribe, activeCount)
   const [tasks, showTasks] = useState(false)
   const [visit, setVisit] = useState<VisitTask>()
   const [saves, setSaves] = useState<Record<string, string>>({})
@@ -77,6 +78,22 @@ function App() {
     )
   }
   const saving = useRef(new Map<string, Project>())
+  // Draft text belongs to its editor. Track only which open panes would lose
+  // it, including minimized panes and those in inactive projects.
+  const draftPanes = useRef(new Map<string, Set<string>>())
+  const [hasDeskDrafts, setHasDeskDrafts] = useState(false)
+  const deskDirty = useCallback((projectId: string, paneId: string, dirty: boolean) => {
+    const panes = draftPanes.current.get(projectId) ?? new Set<string>()
+    if (dirty) panes.add(paneId)
+    else panes.delete(paneId)
+    if (panes.size) draftPanes.current.set(projectId, panes)
+    else draftPanes.current.delete(projectId)
+    setHasDeskDrafts(draftPanes.current.size > 0)
+  }, [])
+  function draftWarning(id: string) {
+    const count = draftPanes.current.get(id)?.size
+    return count ? '工作台有 ' + count + ' 个窗口的草稿尚未保存，未保存的编辑和制作要求会丢失。' : ''
+  }
   const automation = useAutomation({
     projects,
     connections,
@@ -96,7 +113,7 @@ function App() {
   const [reading, setReading] = useState(false)
   const section = menu.find(([id]) => id === page)
   const SectionIcon = section?.[2] || House
-  const sorted = [...projects].sort((a, b) => b.updated - a.updated)
+  const sorted = useMemo(() => [...projects].sort((a, b) => b.updated - a.updated), [projects])
   const linked = inCanvas ? sorted.find((item) => item.sourceProjectId === page) : undefined
   function notify(text: string) {
     setHint(text)
@@ -156,6 +173,7 @@ function App() {
     document.documentElement.dataset.busy = String(
       !!automation.running ||
         active > 0 ||
+        hasDeskDrafts ||
         saving.current.size > 0 ||
         Object.values(saves).includes('未保存'),
     )
@@ -163,6 +181,7 @@ function App() {
       if (
         automation.running ||
         background.active ||
+        draftPanes.current.size ||
         saving.current.size ||
         Object.values(saves).includes('未保存')
       ) {
@@ -172,7 +191,7 @@ function App() {
     }
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
-  }, [active, saves, automation.running])
+  }, [active, saves, automation.running, hasDeskDrafts])
 
   // Coalesce editor input during an in-flight IndexedDB transaction.
   async function persist(p: Project) {
@@ -203,16 +222,23 @@ function App() {
     const current = { ...p, updated: Math.max(Date.now(), p.updated + 1) }
     setProjects((ps) => [current, ...ps.filter((item) => item.id !== p.id)])
     void persist(current)
+    return current
   }
   function open(id: string) {
     setOpened((ids) => (ids.includes(id) ? ids : [...ids, id]))
     setPage(id)
   }
+  function detach(id: string) {
+    setOpened((ids) => ids.filter((item) => item !== id))
+    if (page === id) setPage('studio')
+  }
   function close(id: string) {
     if (background.current(id)) return notify('请先在任务中心停止此项目中正在运行的任务。')
     if (saves[id] === '未保存') return notify('请先将未保存的内容另存为副本。')
-    setOpened((ids) => ids.filter((item) => item !== id))
-    if (page === id) setPage('studio')
+    const warning = draftWarning(id)
+    const title = projects.find((p) => p.id === id)?.title
+    if (warning && !confirm(warning + '确认关闭《' + title + '》？')) return
+    detach(id)
   }
   function create(p: Project, generate: boolean) {
     const imported = p.cutId && projects.find((item) => item.cutId === p.cutId)
@@ -241,6 +267,8 @@ function App() {
     }
   }
   async function duplicate(p: Project) {
+    const warning = draftWarning(p.id)
+    if (warning && !confirm(warning + '确认另存副本并关闭《' + p.title + '》？')) return
     const copy = { ...p, id: crypto.randomUUID(), title: p.title + '（副本）', updated: Date.now() }
     try {
       await saveProject(copy)
@@ -266,7 +294,7 @@ function App() {
     try {
       await removeProject(p.id)
       for (const entry of background.records) if (entry.projectId === p.id) background.clear(entry.id)
-      close(p.id)
+      detach(p.id)
       setProjects((ps) => ps.filter((item) => item.id !== p.id))
       setDeleting(undefined)
     } catch (e) {
@@ -278,6 +306,23 @@ function App() {
     setSettings(section ?? 'normal')
   }
   const common = { projects: sorted, open, styles, notify, connections, configure }
+  // Project commands use state setters and refs. Only the Agent lock depends on
+  // the current queue. Keeping these stable lets unrelated canvases stay idle.
+  const canvasCommands = useMemo(
+    () => ({
+      openTasks: () => showTasks(true),
+      visited: () => setVisit(undefined),
+      started: () => setInitial(''),
+      commit,
+      checkpoint,
+      deskDirty,
+      duplicate,
+      configure,
+      notify,
+      refresh,
+    }),
+    [automation.queue, deskDirty],
+  )
   const compact = collapsed || inCanvas
   return (
     <div className={'shell ' + (compact ? 'compact ' : '') + (inCanvas ? 'working' : '')}>
@@ -520,20 +565,15 @@ function App() {
                 return (
                   p && (
                     <div key={id} className="page" hidden={id !== page}>
-                      <Canvas
+                      <ProjectCanvas
+                        {...canvasCommands}
                         p={p}
+                        connections={connections}
                         visible={page === id}
                         agentBusy={automation.locked(id)}
-                        openTasks={() => showTasks(true)}
                         visit={visit?.projectId === id ? visit : undefined}
-                        visited={() => setVisit(undefined)}
-                        commit={commit}
-                        checkpoint={() => checkpoint(id)}
-                        duplicate={() => void duplicate(p)}
                         initial={initial === id}
-                        started={() => setInitial('')}
                         saved={saves[id] || '已保存'}
-                        {...{ connections, configure, notify, refresh }}
                       />
                     </div>
                   )
@@ -570,6 +610,7 @@ function App() {
         <Modal title="删除项目" close={() => setDeleting(undefined)}>
           <div className="stack">
             <p>将从本机移除《{deleting.title}》的剧本、历史和全部素材。删除后无法恢复。</p>
+            {draftWarning(deleting.id) && <p className="warn">{draftWarning(deleting.id)}</p>}
             <button className="btn warn" onClick={() => void remove(deleting)}>
               确认删除
             </button>

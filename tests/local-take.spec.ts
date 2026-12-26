@@ -199,6 +199,12 @@ test('本机断联后刷新，从已提交的任务找回原视频，工程写�
   const { requests, beforeAck, checks, count, button, click, complete } = await studio(page, true)
   const id = requests[0].localRun.id
   await expect(button('找回并复核')).toBeDisabled()
+  await click('重新拆分本集')
+  await expect(page.getByText('请先处理本集待找回的镜头，再重新拆分。')).toBeVisible()
+  await click('多窗口制作')
+  await click('打开分集')
+  await expect(button('拆分镜')).toBeDisabled()
+  await click('返回画布')
   expect((await stored(page)).pending?.id).toBe(id)
   expect(checks).toContainEqual({ id, action: 'status' })
   expect(beforeAck).toHaveLength(0)

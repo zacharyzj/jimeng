@@ -83,8 +83,15 @@
   background: #edc28013;
   padding: 8px 16px;
 }
+.work-stack {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
 .work-area {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow: auto;
 }

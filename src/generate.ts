@@ -226,13 +226,13 @@ export async function inspectTake(
   hooks?: Pick<GenerationHooks, 'onStage' | 'onRendered'>,
 ) {
   if (!rendered.video) throw Error('本镜缺少视频，无法复核。')
-  hooks?.onStage?.('quality')
+  await hooks?.onStage?.('quality')
   const { report, sheet } = await inspectVideo(rendered.video, rendered, signal)
   signal.throwIfAborted()
   let quality: VideoQuality = report
   if (vision && sheet) {
     hooks?.onRendered?.({ ...rendered, quality })
-    hooks?.onStage?.('review')
+    await hooks?.onStage?.('review')
     try {
       const prev = episode.shots[pos - 1]
       const evidence = await boundarySheet(prev, rendered, signal)
@@ -423,7 +423,7 @@ async function produce(
       return videoBlob(data)
     }
     if (recovered) {
-      hooks?.onStage?.('video')
+      await hooks?.onStage?.('video')
       const status = await receipt(recovered.id, 'fetch', signal)
       if (status.state !== 'done' || !status.video)
         throw Error(status.detail || '原任务尚未完成，未重新投递。')
@@ -432,7 +432,7 @@ async function produce(
       source.direction = run.direction
       step = { ...step, vision: run.vision && run.director === p.agents.director, autoTiming: run.autoTiming }
     } else if (step.cloudJob) {
-      hooks?.onStage?.('video')
+      await hooks?.onStage?.('video')
       source.direction = shot.draftDirection ?? shot.direction
       video = await render({ job: step.cloudJob })
     } else if (provider === 'demo') {
@@ -449,7 +449,7 @@ async function produce(
         if (shot.draftDirection?.key === key) source.direction = shot.draftDirection
         else if (shot.direction?.key === key) source.direction = shot.direction
         else {
-          if (p.agents.director !== 'demo') hooks?.onStage?.('director')
+          if (p.agents.director !== 'demo') await hooks?.onStage?.('director')
           source.direction = await directVideo(p, visible, designs, instruction, signal)
           signal.throwIfAborted()
           hooks?.onDirection?.(source.direction)
@@ -476,7 +476,7 @@ async function produce(
         let reviewPrompt = plan.prompt
         const draw = async (prompt: string, retry: boolean, picked = plan.picked) => {
           reviewPrompt = prompt
-          hooks?.onStage?.(retry ? 'reframe' : 'frame')
+          await hooks?.onStage?.(retry ? 'reframe' : 'frame')
           const prepared = await composeFrame(p, prompt, picked, signal)
           signal.throwIfAborted()
           changedFrame = true
@@ -492,7 +492,7 @@ async function produce(
               initial: frame,
               signal,
               async review(candidate, attempts) {
-                hooks?.onStage?.('frameCheck')
+                await hooks?.onStage?.('frameCheck')
                 const evidence = await frameProof(candidate, step.frameMetrics !== false, vision, signal)
                 return inspectCandidate(
                   p,
@@ -568,7 +568,7 @@ async function produce(
           ? source.direction.frame + '\n' + source.direction.motion
           : videoPrompt(p, visible) + '\n' + instruction
       }
-      hooks?.onStage?.('video')
+      await hooks?.onStage?.('video')
       signal.throwIfAborted()
       refs = await mediaRefs(refs)
       signal.throwIfAborted()
@@ -772,7 +772,7 @@ async function produce(
         rendered = inspected
         if (rendered.autoTiming !== false) {
           cache(rendered)
-          if (rendered.dubbing) hooks?.onStage?.('timing')
+          if (rendered.dubbing) await hooks?.onStage?.('timing')
           const timing = await calibrateShot(p, episode, pos, rendered, signal, {
             vision: rendered.timingVision,
             sheet,
@@ -825,7 +825,7 @@ async function produce(
               .filter(Boolean)
               .join(' ')
           }
-          hooks?.onStage?.('video')
+          await hooks?.onStage?.('video')
           video = await submit(reason)
           continue
         }

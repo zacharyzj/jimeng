@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import {
   ArrowUpToLine,
   CircleCheck,
   CirclePause,
   CircleAlert,
+  Clock3,
   ListVideo,
   LoaderCircle,
   LocateFixed,
@@ -21,7 +22,8 @@ import type { Project } from './types.ts'
 import { Modal } from './ui.tsx'
 import './tasks.css'
 
-export type VisitTask = TaskTarget & { review?: boolean }
+export type VisitTask = TaskTarget & { id?: string; desk?: boolean; review?: boolean }
+const resources = { gpu: '显卡', text: '文字模型', cloudImage: '云端生图' }
 const states = {
   queued: '排队中',
   running: '制作中',
@@ -115,6 +117,7 @@ export function TaskCenter({
   visit: (target: VisitTask) => void
   configure: () => void
 }) {
+  useSyncExternalStore(background.subscribe, background.snapshot)
   const [filter, setFilter] = useState(0)
   const [scope, setScope] = useState('')
   const [now, tick] = useState(Date.now)
@@ -138,7 +141,7 @@ export function TaskCenter({
   const position = (row: Row) => {
     if (group(row.state) !== 1) return 0
     if (row.agent?.state === 'queued') return queued.indexOf(row.agent) + 1
-    return background.position(row.target.projectId)
+    return background.position(row.manual?.id ?? row.target.projectId)
   }
   visible.sort((a, b) => group(a.state) - group(b.state) || position(a) - position(b) || b.since - a.since)
   async function control(job: WorkflowJob, op: 'pause_job' | 'resume_job' | 'top') {
@@ -192,14 +195,16 @@ export function TaskCenter({
               episode && shotId
                 ? (project.episodes[episode - 1]?.shots.findIndex((s) => s.id === shotId) ?? -1) + 1
                 : 0
-            const live = background.current(projectId)
-            const handle = live?.record.id === row.id ? live : undefined
+            const asset = target.assetId ? project.assets.find((a) => a.id === target.assetId) : undefined
+            const handle = manual && background.byId(manual.id)
             const place = position(row)
-            const waitingGpu = place > 0 && agent?.state !== 'queued'
+            const waitingFor = place && agent?.state !== 'queued' ? resources[manual?.slot ?? 'gpu'] : ''
             const active = group(state) === 1
             const problem = group(state) === 2 && state !== 'paused'
             const Icon = active
-              ? LoaderCircle
+              ? place
+                ? Clock3
+                : LoaderCircle
               : state === 'completed'
                 ? CircleCheck
                 : problem
@@ -214,21 +219,24 @@ export function TaskCenter({
                 : 0
             const canControl = queue?.canControl(projectId)
             return (
-              <article key={row.id}>
-                <div className="row spread">
+              <article key={row.id} data-task-id={row.id}>
+                <div className="row spread wrap">
                   <div className="row task-title">
-                    <Icon size={17} className={active ? 'spin' : problem ? 'warn' : ''} />
+                    <Icon size={17} className={active && !place ? 'spin' : problem ? 'warn' : ''} />
                     <b>{row.title}</b>
-                    <small>{agent ? 'Agent' : '手动'}</small>
+                    <small>{agent ? 'Agent' : manual?.desk ? '工作台' : '手动'}</small>
                   </div>
-                  <b className={problem ? 'warn' : active ? 'live' : ''}>
-                    {place ? (waitingGpu ? '等待显卡' : '排队中') + ' · 第 ' + place + ' 位' : states[state]}
+                  <b className={problem ? 'warn' : place ? 'waiting' : active ? 'live' : ''}>
+                    {place
+                      ? (waitingFor ? '等待' + waitingFor : '排队中') + ' · 第 ' + place + ' 位'
+                      : states[state]}
                   </b>
                 </div>
                 <div className="task-location">
                   {project.title}
                   {episode ? ' · 第 ' + episode + ' 集' : ''}
                   {shot ? ' · 镜头 ' + shot : ''}
+                  {asset && ' · ' + [asset.name, asset.variant].filter(Boolean).join(' · ')}
                   {row.model && ' · ' + row.model}
                 </div>
                 <p>{state === 'pausing' ? '当前步骤完成并保存后暂停' : row.detail}</p>
@@ -250,7 +258,9 @@ export function TaskCenter({
                         className="btn"
                         disabled={!!agent && !canControl}
                         onClick={() =>
-                          agent && !waitingGpu ? void control(agent, 'top') : background.prioritize(projectId)
+                          agent?.state === 'queued'
+                            ? void control(agent, 'top')
+                            : background.prioritize(manual?.id ?? projectId)
                         }
                       >
                         <ArrowUpToLine size={14} />
@@ -278,7 +288,7 @@ export function TaskCenter({
                     {manual && manual.kind !== 'receipt' && !active && (problem || state === 'cancelled') && (
                       <button
                         className="btn"
-                        disabled={!!live || !!queue?.locked(projectId)}
+                        disabled={!background.canBegin(projectId) || !!queue?.locked(projectId)}
                         onClick={() => visit({ ...target, review: true })}
                       >
                         核对重试

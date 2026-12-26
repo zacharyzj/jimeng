@@ -328,14 +328,30 @@ test('只允许排队任务提前一位或置顶，不打断当前工作，不�
   await assert.rejects(queue.moveQueued(d.jobId), /排队/)
 })
 
+test('自动制作的云端形象、分镜配图和离线视频不占用其他工程的本机显卡队列', async () => {
+  const ran: string[] = []
+  const { queue, a, args, host } = setup(async (p, ctx) => {
+    ran.push(ctx.request.action)
+    return p
+  })
+  a.mediaAgents!.image = { provider: 'custom' }
+  host.withGpu = async () => assert.fail('不应等待本机显卡')
+  for (const action of ['generate_assets', 'generate_frames', 'generate_video']) {
+    const job = (await queue.call(action, { ...args, requestId: action })) as JobView
+    await finish(queue, job.jobId, 'completed')
+  }
+  assert.deepEqual(ran, ['generate_assets', 'generate_frames', 'generate_video'])
+})
+
 test('等待 GPU 时暂停会取消等待，即使刚好拿到资源也不会提交；恢复后只执行一次', async () => {
   const hold = gate()
   const entered = gate()
   let calls = 0
-  const { queue, args, host } = setup(async (p) => {
+  const { queue, args, host, a } = setup(async (p) => {
     calls++
     return p
   })
+  a.mediaAgents!.video = { provider: 'comfyui' }
   let waiting: AbortSignal | undefined
   host.withGpu = async (id, signal, work) => {
     assert.equal(id, args.projectId)
@@ -361,7 +377,7 @@ test('GPU 包装仅用于本机制作阶段，已开始的工作仍等检查点�
   const entered = gate()
   const order: string[] = []
   let reserved = false
-  const { queue, args, host } = setup(async (p, ctx) => {
+  const { queue, args, host, a } = setup(async (p, ctx) => {
     order.push(ctx.request.action + (reserved ? ' gpu' : ''))
     if (ctx.request.action === 'generate_assets' && !ctx.done('first')) {
       entered.open()
@@ -371,6 +387,7 @@ test('GPU 包装仅用于本机制作阶段，已开始的工作仍等检查点�
     }
     return p
   })
+  a.mediaAgents = { image: { provider: 'comfyui' }, video: { provider: 'comfyui' } }
   host.withGpu = async (_id, _signal, work) => {
     reserved = true
     try {
@@ -391,6 +408,8 @@ test('GPU 包装仅用于本机制作阶段，已开始的工作仍等检查点�
   assert.deepEqual(order, [
     'generate_assets gpu',
     'generate_assets gpu',
+    'generate_voice gpu',
+    'generate_frames gpu',
     'generate_video gpu',
     'generate_audio',
     'export_episode',

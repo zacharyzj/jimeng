@@ -2,15 +2,19 @@
 
 在同一个本地工作区里写短剧、整理角色和场景、拆分镜头、预演和导出视频。项目可在顶部标签间切换。每个项目分别指定编剧、美术统筹和分镜导演使用的模型，独立保存对话、剧本历史和全局提示词。
 
-> [下载 Windows x64 v0.5.28](https://github.com/zacharyzj/jimeng/releases/download/v0.5.28/MuxuStudio-0.5.28-win-x64.exe) · [可选本机组件安装工具包](https://github.com/zacharyzj/jimeng/releases/download/v0.5.28/MuxuStudio-0.5.28-local-tools.zip) · [版本说明及 SHA-256 校验文件](https://github.com/zacharyzj/jimeng/releases/tag/v0.5.28)
+> [下载 Windows x64 v0.5.30](https://github.com/zacharyzj/jimeng/releases/download/v0.5.30/MuxuStudio-0.5.30-win-x64.exe) · [可选本机组件安装工具包](https://github.com/zacharyzj/jimeng/releases/download/v0.5.30/MuxuStudio-0.5.30-local-tools.zip) · [版本说明及 SHA-256 校验文件](https://github.com/zacharyzj/jimeng/releases/tag/v0.5.30)
 
-v0.5.28 新增统一的「任务中心」。制作期间可以切换页签、预览已有视频，并从任务列表回到对应镜头。桌面端可在「Agent 任务」中配置 MCP 客户端与[导演 Skill](skills/muxu-director/SKILL.md)。从 v0.5.22 升级时，已登记的本机组件可以继续使用。
+v0.5.30 支持在同一项目里同时打开多个分镜和形象设计窗口。制作期间可从「任务中心」管理各项任务。大项目按需加载资产卡片、镜头和视频，减少切换页签与连续预览时的等待。详见[新版使用说明](docs/releases/v0.5.30.md)和[大项目性能测试](docs/large-project-performance.md)。
 
 ## Windows 桌面版
 
 从 v0.5.7 起，点击右上角「本地工作区」旁的「打开本地路径」，即可在 Windows 资源管理器中定位到当前工作区的 `IndexedDB` 目录。窄窗口下按钮只显示文件夹图标。剧本、分镜和素材由所有项目共用的数据库管理，没有按项目命名的独立文件夹。请勿直接修改数据库文件。
 
-先退出旧版窗口，再双击 `MuxuStudio-0.5.28-win-x64.exe` 打开工作室。重复双击会唤回已打开的窗口。关闭窗口会同时停止内置服务。正常启动不会打开浏览器或控制台。只有主动选择 CLI 登录时，第三方登录流程可能需要浏览器或终端。
+先退出旧版窗口，再双击 `MuxuStudio-0.5.30-win-x64.exe` 打开工作室。重复双击会唤回已打开的窗口。关闭窗口会同时停止内置服务。正常启动不会打开浏览器或控制台。只有主动选择 CLI 登录时，第三方登录流程可能需要浏览器或终端。
+
+### 多窗口制作（v0.5.30）
+
+点画布左侧「多窗口」同时打开分集和角色设计，或从分镜、资产卡片直接进入。批量制作时可以勾选「分集并行」和「并行生图」。文字分镜和外部生图各最多同时处理 2 项，本机视频和本机配图共用 1 个显卡队列。参见[多窗口操作与调度规则](docs/releases/v0.5.30.md)。
 
 ### 后台任务中心（v0.5.28）
 

@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { observeCards } from './observeCards.ts'
 import {
   ArrowUpRight,
   Box,
@@ -35,6 +36,7 @@ type Item = {
   description: string
   type: Reference['type']
   source?: string | Blob
+  cover?: string
 }
 
 const labels = {
@@ -52,7 +54,7 @@ function collect(projects: Project[]) {
   for (const project of projects) {
     for (const a of project.assets) {
       items.push({
-        key: a.id,
+        key: `${project.id}:asset:${a.id}`,
         project,
         kind: a.kind,
         name: [a.name, a.variant].filter(Boolean).join(' · '),
@@ -65,11 +67,12 @@ function collect(projects: Project[]) {
       e.shots.forEach((s, j) => {
         if (s.video)
           items.push({
-            key: s.id,
+            key: `${project.id}:video:${i}:${s.id}`,
             project,
             kind: 'video',
             type: 'video',
             source: s.video,
+            cover: s.videoOutdated || s.framesOutdated ? undefined : s.firstFrame || s.keyFrame,
             name: `第 ${i + 1} 集 · 镜头 ${j + 1} · ${s.scene}` + (isPreview(s) ? ' · 离线预演' : ''),
             description: [s.camera, s.description, s.dialogue].filter(Boolean).join('\n'),
           })
@@ -77,7 +80,7 @@ function collect(projects: Project[]) {
     )
     project.references.forEach((ref, i) =>
       items.push({
-        key: project.id + '-' + i,
+        key: `${project.id}:reference:${i}`,
         project,
         kind: 'reference',
         name: ref.name,
@@ -102,22 +105,39 @@ function save(item: Item, media?: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-function Thumbnail({ item }: { item: Item }) {
+function ThumbnailMedia({ item }: { item: Item }) {
+  const [failed, setFailed] = useState<string>()
+  const cover = item.cover !== failed ? item.cover : undefined
+  const url = useMediaUrl(cover || item.source)
+  if (cover) return <img src={cover} alt="" onError={() => setFailed(cover)} />
+  if (item.type === 'image') return <img loading="lazy" src={url} alt="" />
+  return url ? <video muted preload="metadata" src={url} /> : null
+}
+
+const Thumbnail = memo(function Thumbnail({
+  item,
+  watch,
+}: {
+  item: Item
+  watch: ReturnType<typeof observeCards>
+}) {
   const Icon = icons[item.kind]
-  const url = useMediaUrl(item.source)
+  const target = useRef<HTMLDivElement>(null)
+  const [near, show] = useState(false)
+  useEffect(() => {
+    if (item.type === 'video' && target.current) return watch(target.current, show)
+  }, [item.type, watch])
   return (
-    <div className="lib-thumb">
+    <div className="lib-thumb" ref={target}>
       {item.source ? (
-        item.type === 'image' ? (
-          <img loading="lazy" src={url} alt="" />
-        ) : (
-          <>
-            <video muted preload="metadata" src={url} />
+        <>
+          {(item.type !== 'video' || near) && <ThumbnailMedia item={item} />}
+          {item.type === 'video' && (
             <span className="lib-play">
               <Play size={18} fill="currentColor" />
             </span>
-          </>
-        )
+          )}
+        </>
       ) : (
         <>
           <Icon size={28} strokeWidth={1.4} />
@@ -127,10 +147,11 @@ function Thumbnail({ item }: { item: Item }) {
       <span className="lib-tag">{labels[item.kind]}</span>
     </div>
   )
-}
+})
 
 export function Library({ projects, styles, open, choose, removeStyle }: Props) {
   const items = useMemo(() => collect(projects), [projects])
+  const watch = useMemo(() => observeCards('.lib', 220), [])
   const themes = [...styles, ...presets]
   const [showStyles, setShowStyles] = useState(items.length === 0)
   const [kind, setKind] = useState<keyof typeof labels>('all')
@@ -251,7 +272,7 @@ export function Library({ projects, styles, open, choose, removeStyle }: Props) 
         <div className="lib-grid">
           {filtered.map((a) => (
             <button key={a.key} className="lib-card" onClick={() => inspect(a)}>
-              <Thumbnail item={a} />
+              <Thumbnail item={a} watch={watch} />
               <div className="lib-caption">
                 <b>{a.name}</b>
                 <small>{a.project.title}</small>

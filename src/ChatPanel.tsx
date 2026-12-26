@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUp, MessageSquareText, Settings2 } from 'lucide-react'
 import { chatNames, chatRoles, conflicting, targetName, threadKey } from './chat.ts'
 import { labels, roles } from './project.ts'
@@ -64,7 +64,17 @@ export function ChatInput({
   const sequential = target.kind === 'script' && target.scope === 'all' && p.episodes.length > 1
   const checkpoint = sequential ? p.scriptReview : undefined
   const question = resuming && checkpoint ? p.messages[checkpoint.questionIndex].text : instruction.trim()
-  const shots = 'episode' in target ? p.episodes[target.episode - 1].shots : []
+  const episode = 'episode' in target ? target.episode : undefined
+  const shots = episode ? p.episodes[episode - 1].shots : undefined
+  const shotOptions = useMemo(
+    () =>
+      shots?.map((s, i) => (
+        <option key={s.id} value={s.id}>
+          {episode} 集 · 镜头 {i + 1}
+        </option>
+      )),
+    [shots, episode],
+  )
   const needsModel = provider === 'demo' || invalidOptions(provider, options, connections)
   const offline = !canUse(provider, connections)
   function submit(continuing = false) {
@@ -164,11 +174,7 @@ export function ChatInput({
           ) : (
             <>
               <option value="all">第 {target.episode} 集全部</option>
-              {shots.map((s, i) => (
-                <option key={s.id} value={s.id}>
-                  {target.episode} 集 · 镜头 {i + 1}
-                </option>
-              ))}
+              {shotOptions}
             </>
           )}
         </select>
@@ -300,6 +306,55 @@ export function ChatInput({
     </div>
   )
 }
+
+const pageSize = 60
+// Preserve the original message index: proposals and review checkpoints refer to it.
+export const MessageHistory = memo(function MessageHistory({
+  messages,
+  thread,
+  busy,
+  review,
+}: {
+  messages: ProjectMessage[]
+  thread: string
+  busy: boolean
+  review: (index: number) => void
+}) {
+  const [expanded, expand] = useState<{ thread: string; limit: number }>()
+  const limit = expanded?.thread === thread ? expanded.limit : pageSize
+  const anchor = useRef<{ feed: HTMLElement; bottom: number } | undefined>(undefined)
+  const indexes: number[] = []
+  for (let i = messages.length - 1; i >= 0 && indexes.length <= limit; i--) {
+    if (!messages[i].thread || messages[i].thread === thread) indexes.push(i)
+  }
+  const more = indexes.length > limit
+  if (more) indexes.pop()
+  useLayoutEffect(() => {
+    if (!anchor.current) return
+    const { feed, bottom } = anchor.current
+    feed.scrollTop = feed.scrollHeight - bottom
+    anchor.current = undefined
+  }, [limit])
+  return (
+    <>
+      {more && (
+        <button
+          className="soft"
+          onClick={(e) => {
+            const feed = e.currentTarget.parentElement!
+            anchor.current = { feed, bottom: feed.scrollHeight - feed.scrollTop }
+            expand({ thread, limit: limit + pageSize })
+          }}
+        >
+          查看更早的记录
+        </button>
+      )}
+      {indexes.reverse().map((i) => (
+        <Bubble key={i} item={messages[i]} busy={busy} review={() => review(i)} />
+      ))}
+    </>
+  )
+})
 
 export function Bubble({ item, busy, review }: { item: ProjectMessage; busy: boolean; review: () => void }) {
   const { chat } = item

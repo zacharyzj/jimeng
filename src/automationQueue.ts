@@ -1,5 +1,5 @@
 import { loadAgentDefaults } from './agentSettings.ts'
-import { h3Model, wan14Model, wanSoundModel } from './media.ts'
+import { h3Model, mediaAgent, shotVideoAgent, wan14Model, wanSoundModel } from './media.ts'
 import { emptyEpisode, episodeTargetSeconds, makeProject, presets } from './project.ts'
 import {
   actionLabels,
@@ -15,7 +15,6 @@ import type { Connections } from './api.ts'
 import type { Project } from './types.ts'
 import {
   workflowActions,
-  type WorkflowAction,
   type WorkflowRequest,
   type WorkflowContext,
   type WorkflowLedger,
@@ -44,14 +43,23 @@ const closed = '请先在幕序「Agent 任务」开启本机 MCP。'
 const blocked = '工程未共享或已删除。'
 const stale = '工程已更改。请重新读取分镜和计划，使用新的 requestId。'
 const pause = new Error('暂停')
-const gpuStages = new Set<WorkflowAction>([
-  'generate_assets',
-  'generate_voice',
-  'generate_frames',
-  'generate_video',
-  'repair_shot',
-  'postprocess',
-])
+// Agent and manual jobs share a GPU queue only for local inference. Remote
+// artwork and offline previews can run alongside a different project's render.
+function needsLocalGpu(p: Project, r: WorkflowRequest) {
+  switch (r.action) {
+    case 'generate_assets':
+    case 'generate_frames':
+      return mediaAgent(p, 'image').provider === 'comfyui'
+    case 'generate_video':
+    case 'repair_shot':
+      return selected(p, r).some((s) => s.pendingRun || shotVideoAgent(p, s).provider === 'comfyui')
+    case 'generate_voice':
+    case 'postprocess':
+      return true
+    default:
+      return false
+  }
+}
 const stable = (o: object) => JSON.stringify(o, Object.keys(o).sort())
 const inFlight = (j: WorkflowJob) => ['running', 'pausing', 'queued'].includes(j.state)
 const sanitize = (s: string) =>
@@ -549,7 +557,7 @@ export class WorkflowQueue {
     })
   }
   private async runStage(p: Project, ctx: WorkflowContext, boundary: () => void) {
-    if (!this.host.withGpu || !gpuStages.has(ctx.request.action)) return this.host.run(p, ctx)
+    if (!this.host.withGpu || !needsLocalGpu(p, ctx.request)) return this.host.run(p, ctx)
     this.waitingForGpu = true
     try {
       ctx.progress(actionLabels[ctx.request.action] + ' · 等待本机资源')
